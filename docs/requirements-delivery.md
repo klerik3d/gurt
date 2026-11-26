@@ -205,7 +205,9 @@ tree, no update and no merge runs: the delivery waits for eligibility or calls.
 - **Watch**: `gh pr view --json
   state,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,mergeCommit`,
   saved as `PrFacts` (§10). A `poll` entry is journaled only when the facts
-  change.
+  change (`pollChanged`, core): measured against the fold's `facts`, which a
+  push, a forge update and a rerun clear, so the first poll after them is
+  always journaled.
   - Polls every 60 s while checks are pending or the delivery is in the merge
     queue, every 10 min otherwise.
   - Backs off on rate limits.
@@ -364,7 +366,7 @@ type CallReason =
   | 'uncovered' | 'no-commit-text' | 'wrong-branch' | 'fix-limit' | 'fix-no-change'
   | 'external' | 'ci-timeout' | 'changes-requested' | 'no-merge-rights'
   | 'session-gone' | 'git-failed' | 'forge-failed'
-type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge'
+type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge' | 'conflict'   // conflict: an update met one (T3)
 type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
 type EndReason = 'merged' | 'closed' | 'stopped' | 'scope-deleted' | 'archived'
 type Actor = 'dpm' | 'you' | 'forge'
@@ -399,11 +401,12 @@ interface Facts {
   rpmEnabled: Record<string, boolean>
   queueHead: boolean                // this delivery heads its repo's queue
   now: number
+  local?: { behind: boolean; merged: boolean }  // local method: the local default has commits tip lacks / contains tip (T3)
 }
 type Next =
   | { do: 'wait'; why: 'ended' | 'paused' | 'called' | 'step-running' | 'busy' | 'nothing'
       | 'needs-review' | 'needs-approval' | 'blocked-by-session' | 'checks' | 'queue' | 'ready' | 'blocked' }
-  | { do: 'commit'; chain: string[]; config: DpmConfig }
+  | { do: 'commit'; chain: string[]; config: DpmConfig; onto?: CommitTree }   // onto: ends with a merge commit (§5.1)
   | { do: 'push' } | { do: 'open-pr' } | { do: 'rerun' }
   | { do: 'fix'; why: 'ci' | 'conflict' }
   | { do: 'update' } | { do: 'merge' } | { do: 'reset' }
@@ -420,12 +423,16 @@ renames them. As code (T2): `delivered`, `sources`, `approval?`, `commits`,
 `facts?` (the last `poll`), `reruns` (head → runs), `fixes: Fix[]` (each with
 its `answer?`), `openFix?`, `onto?`, `step?` (the running one), `lastStep`,
 `paused`, `called?`, `ended?`, `config?`, plus the unit (`ws`, `task`, `repo`,
-`n`, `method`).
+`n`, `method`). Added by T3: `used` (committed source ids), `adopted`, `force`
+(the next push may force), `attempts` (fixes since the start or the last
+`retry`), `retried?`, `noChange?` (a fix answered without changes, until a
+source, a new fix or your command), `updateConflict`, `merged?`, `reset?`,
+`unmarked` (an adopt brought in a tree no mark covers).
 
 Also in `core/model.ts` since T2 (names for shapes used above, and the types
 §11/§12 need to compile): `CommitTree {commit, tree}`, `FixWhy`,
 `WaitReason`, `EntryHead`, `NewEntry`, `Fix`, `RunningStep`; `Coverage`, the
-result of `coverage` (`{ok: true, chain, config}` or `{ok: false, why}`, where
+result of `coverage` (`{ok: true, chain, config, onto?}` or `{ok: false, why}`, where
 `blocked-by-session` carries the `sessions`); `DpmNotifyKind` (§12);
 `DpmChatLine`; `DeliveryStatus`, `DeliveryView`, `UnitView`, `QueueView`
 (§12). Task 4 builds the views and chat lines and may add fields to them.
@@ -446,7 +453,8 @@ result of `coverage` (`{ok: true, chain, config}` or `{ok: false, why}`, where
 8. `local` method: committed → autoMerge ? (queueHead ? merge (or update when
    behind) : wait queue) : wait ready.
 
-`coverage(state, facts)` is exported on its own for the UI ("why not yet").
+`coverage(state, facts)` is exported on its own for the UI ("why not yet"),
+with `effectiveConfig(configs)` (§3) and `chainConfig(sources, configs)`.
 
 ## 11. Ports (task 2; adapters in `src/main/dpmPorts/`)
 
@@ -662,6 +670,45 @@ needs-review vs uncovered, no-commit-text, blocked-by-session, prefer latest);
 → new source → commit; conflict → fix → merge commit chain; behind not head;
 head behind → update; merged outside; closed; head moved; fix-limit;
 fix-no-change; ci-timeout; paused/called/resume; local path).
+
+Deviations (T3): the effective config is `core/config.ts`; a session with no
+known config counts as the defaults (so it blocks, `blocked-by-session`).
+Chain choice (§4.2): the review rule is judged per candidate chain (invalid
+when one of its sessions requires review and one of its sources is a turn);
+the first valid chain in "latest" order wins, where "latest" walks back from
+the latest source ending at the working tree, taking the latest fitting source
+at each link. No valid chain, but one if turns counted → `needs-review`. Sources already
+committed are not used again (`used`). `onto` lasts from a conflict fix until
+a commit, update or reset lands (not "until answered": the mark arrives after
+the answer); a chain whose s₁ starts at `onto.tree` and not at tip's returns
+`onto` in `Coverage`/`Next.commit` (§10). Approval: the fold drops it at a
+source of another tree and whenever tip moves to another tree; T9 journals
+`unapprove` (by dpm) when it sees the clone's tree leave the approval's tree
+outside a session. `facts` is the last poll since the last push or rerun:
+`pushed`, a forge `updated` and `rerun` drop it (a rerun is judged only by a
+poll after it), and a forge `updated` also sets `pushed` to the update's sha
+(no false `external`, no judging the old head's checks). "Facts change"
+(§5.3) is `pollChanged(state, facts)`, measured against that `facts`, so the
+first poll after a push, update or rerun is always journaled, even when it
+reads the same as the poll before (T10 polls through it). Calls:
+any command clears `called`; a source clears `uncovered`, `no-commit-text`
+and `fix-no-change`. `retry` restarts the fix budget (`attempts`) and the
+ci-timeout clock (from the later of the push and the retry), and on
+`external` sets `force`; `adopt` sets `delivered` and tip and `force`; an adopt of another tree than tip's sets `unmarked`, and
+an `unmarked` delivery is never merged by the queue (`wait ready`, you merge;
+§3 "nothing is merged without a mark", §15.6) for the rest of the delivery,
+since later commits cover only their own diffs. `force`
+(pr method only) makes rule 4 push once even when tip equals the last pushed
+sha; `pushed` clears it. `next`: rule 2 counts a head move only against a poll after
+the last push, and with `force` answers `push`; rules 4/8 need content
+(`commits` or an adopt), else `wait nothing`; rule 7 with no poll yet, or
+`mergeable: unknown`, waits `checks`; checks `none` count as green. For the
+local method `Facts.local {behind, merged}` is new (answers T2's open point:
+T9/T11 fill it from `localMerge`/`defaultContains`; `merged` counts only with
+content). An update that meets a conflict journals `fail {reason:
+'conflict'}` (new `FailReason`; T10, both methods), and `next` answers
+fix(conflict) or fix-limit. `git`/`forge` fails are not `next`'s call: it
+decides the step again, and the engine journals `git-failed`/`forge-failed`.
 
 **T4 — core: view, texts, chat lines.**
 - `core/view.ts`: `DeliveryView`, `UnitView`, `QueueView`, status texts;

@@ -1,7 +1,7 @@
 // DPM — the model and the journal (docs/requirements-delivery.md §3, §4, §10,
-// §12). Types only, plus the defaults: the logic over them (fold, coverage,
-// next, the view, the texts) comes in later tasks, next to this file, and is
-// exported through ./index.ts.
+// §12). Types only, plus the defaults: the logic over them (fold.ts,
+// coverage.ts, next.ts; the view and the texts in task 4) lives next to this
+// file and is exported through ./index.ts.
 //
 // Pure TypeScript: no Node, no DOM. From RPM it takes types only, and only
 // through src/rpm/core/index.ts (scripts/lib/pm-boundaries.mjs).
@@ -81,8 +81,9 @@ export type CallReason =
   | 'external' | 'ci-timeout' | 'changes-requested' | 'no-merge-rights'
   | 'session-gone' | 'git-failed' | 'forge-failed'
 
-/** Why a step produced no result. */
-export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge'
+/** Why a step produced no result. `conflict`: an update met a conflict (forge
+ *  update-branch, or the local `mergeTree`) — `next` answers with fix(conflict). */
+export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge' | 'conflict'
 
 export type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
 
@@ -177,7 +178,8 @@ export interface DeliveryState {
   fixes: Fix[]
   /** The last fix while it has no answer. */
   openFix?: Fix
-  /** The default-branch commit of the last unanswered conflict fix (§4.2). */
+  /** The default-branch commit of the last conflict fix, until a commit, an
+   *  update or a reset lands (§4.2: a chain may start at its tree). */
   onto?: CommitTree
   /** The running step, if any. */
   step?: RunningStep
@@ -188,6 +190,29 @@ export interface DeliveryState {
   ended?: EndReason
   /** The effective config of the last `committed` (§3). */
   config?: DpmConfig
+
+  // Added by task 3 ------------------------------------------------------------------
+  /** Sources already committed (the chains of `committed` steps): each is used once (§4.2). */
+  used: string[]
+  /** An `adopt` is in the journal: tip has content to deliver even without commits of DPM's. */
+  adopted: boolean
+  /** The next push may force (`--force-with-lease`): after `adopt`, or `retry` on `external`; until `pushed` (§5.2). */
+  force: boolean
+  /** Fix messages since the start or your last `retry`; `fixAttempts` caps it (§5.4). */
+  attempts: number
+  /** When you last chose `retry` (ISO): ci-timeout counts from it when it is later than the push. */
+  retried?: string
+  /** The last fix answered with an outcome other than `changes`, until a source, a new fix or your command (§10 rule 3). */
+  noChange?: Fix
+  /** An update of the current tip met a conflict (`fail conflict`); cleared by a new tip or a conflict fix. */
+  updateConflict: boolean
+  /** An `adopt` brought in a tree no mark covers (another tree than tip's): the
+   *  delivery is never merged by the queue — `ready`, you merge (§3, §15.6). Sticky. */
+  unmarked: boolean
+  /** The sha DPM merged as (`merged`). */
+  merged?: string
+  /** The commit the clone was reset to after the merge (`reset`). */
+  reset?: string
 }
 
 // --- next (§10) -------------------------------------------------------------------------
@@ -205,6 +230,9 @@ export interface Facts {
   queueHead: boolean
   /** ms since epoch */
   now: number
+  /** `local` method only (§7), from the local origin's default branch: it has
+   *  commits tip lacks (`behind`), or it contains tip (`merged`, by you). */
+  local?: { behind: boolean; merged: boolean }
 }
 
 export type WaitReason =
@@ -213,7 +241,8 @@ export type WaitReason =
 
 export type Next =
   | { do: 'wait'; why: WaitReason }
-  | { do: 'commit'; chain: string[]; config: DpmConfig }
+  /** `onto`: the chain starts at a conflict fix's default-branch commit and ends with a merge commit (§5.1). */
+  | { do: 'commit'; chain: string[]; config: DpmConfig; onto?: CommitTree }
   | { do: 'push' }
   | { do: 'open-pr' }
   | { do: 'rerun' }
@@ -226,7 +255,7 @@ export type Next =
 
 /** `coverage(state, facts)` (§4.2): commit, or why not yet. */
 export type Coverage =
-  | { ok: true; chain: string[]; config: DpmConfig }
+  | { ok: true; chain: string[]; config: DpmConfig; onto?: CommitTree }
   | { ok: false; why: 'busy' | 'nothing' | 'needs-review' | 'needs-approval' }
   /** The non-delivering sessions in the chain. */
   | { ok: false; why: 'blocked-by-session'; sessions: string[] }
