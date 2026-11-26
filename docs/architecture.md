@@ -338,6 +338,19 @@ the loop's phase, round and findings and a "Stop loop" button; the operator
 cannot write `check` or `review` (Settings only). A clean result is delivered on
 the host (`src/main/delivery.ts`); nothing is ever merged on a forge.
 
+### Delivery (DPM)
+
+The delivery process manager ([requirements-delivery.md](requirements-delivery.md))
+is a work order, **not implemented yet**. It is planned as RPM's sibling
+(`src/dpm`: a pure core over an append-only journal, a host engine behind
+ports, a React layer). It delivers the changes of executor sessions configured
+to deliver, once they carry the required marks (RPM's review mark, your
+tree-bound approval): commit → push → PR → watch → fixes for red CI and
+conflicts sent back to a session → a per-repo merge queue. Everything runs on
+the host, and the container still gets no credential. The unit is (scope,
+repo), one PR at a time. Once built, it replaces the rule above that nothing is
+merged on a forge, but only for sessions that opt in to `autoMerge`.
+
 ## How a session starts
 
 Provisioning drives the docker CLI directly; there is no wrapper in between.

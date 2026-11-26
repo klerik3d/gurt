@@ -24,6 +24,7 @@
 import { test, after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 import dns from 'node:dns'
 import path from 'node:path'
@@ -260,6 +261,11 @@ function connect(authority) {
 }
 
 before(async () => {
+  // The proxy under test dials its upstreams itself. A machine that runs these
+  // tests behind an HTTP proxy (`NODE_USE_ENV_PROXY` + `HTTP_PROXY`, as a gurt
+  // session container does) would otherwise send them through that proxy.
+  http.globalAgent = new http.Agent()
+  https.globalAgent = new https.Agent()
   upstreamPort = await listen(upstream)
   originPort = await listen(origin)
   echoPort = await listen(echo, '0.0.0.0')
