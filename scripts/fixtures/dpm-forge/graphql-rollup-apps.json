@@ -1,0 +1,64 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "1f0c3a9e5b7d2c4a6e8f0b1d3c5e7a9b2d4f6a8c",
+                "statusCheckRollup": {
+                  "contexts": {
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "Y3Vyc29yOjU="
+                    },
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90041",
+                        "startedAt": "2026-11-20T10:01:00Z",
+                        "completedAt": "2026-11-20T10:03:00Z",
+                        "isRequired": true,
+                        "checkSuite": {
+                          "app": {
+                            "slug": "ci-a"
+                          },
+                          "workflowRun": {
+                            "databaseId": 7001,
+                            "workflow": {
+                              "name": "CI"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build",
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "detailsUrl": "https://ci-b.example/checks/77",
+                        "startedAt": "2026-11-20T10:05:00Z",
+                        "completedAt": "2026-11-20T10:09:00Z",
+                        "isRequired": false,
+                        "checkSuite": {
+                          "app": {
+                            "slug": "ci-b"
+                          },
+                          "workflowRun": null
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

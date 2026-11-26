@@ -1,0 +1,40 @@
+{
+  "headRefOid": "1f0c3a9e5b7d2c4a6e8f0b1d3c5e7a9b2d4f6a8c",
+  "mergeCommit": null,
+  "mergeStateStatus": "UNSTABLE",
+  "mergeable": "MERGEABLE",
+  "reviewDecision": "",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:04:12Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90011",
+      "name": "test (ubuntu-latest)",
+      "startedAt": "2026-11-20T10:01:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "0001-01-01T00:00:00Z",
+      "conclusion": "",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90031",
+      "name": "test (ubuntu-latest)",
+      "startedAt": "0001-01-01T00:00:00Z",
+      "status": "QUEUED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:02:40Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90012",
+      "name": "lint",
+      "startedAt": "2026-11-20T10:01:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "headRefOid": "1f0c3a9e5b7d2c4a6e8f0b1d3c5e7a9b2d4f6a8c",
+  "mergeCommit": null,
+  "mergeStateStatus": "BLOCKED",
+  "mergeable": "MERGEABLE",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:04:12Z",
+      "conclusion": "FAILURE",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90011",
+      "name": "test (ubuntu-latest)",
+      "startedAt": "2026-11-20T10:01:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:02:40Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90012",
+      "name": "lint",
+      "startedAt": "2026-11-20T10:01:03Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:03:00Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7001/job/90013",
+      "name": "deploy-preview",
+      "startedAt": "2026-11-20T10:03:00Z",
+      "status": "COMPLETED",
+      "workflowName": "CI"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-11-20T10:05:30Z",
+      "conclusion": "TIMED_OUT",
+      "detailsUrl": "https://github.com/acme/app/actions/runs/7002/job/90021",
+      "name": "e2e",
+      "startedAt": "2026-11-20T09:59:30Z",
+      "status": "COMPLETED",
+      "workflowName": "Nightly-ish"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "ci/circleci: build",
+      "startedAt": "2026-11-20T10:01:10Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://circleci.com/gh/acme/app/4242"
+    }
+  ]
+}

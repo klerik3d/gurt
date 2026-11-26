@@ -71,6 +71,9 @@ const github: ForgeProvider = {
       const env: Record<string, string> = { GH_TOKEN: cred.data['secret'] ?? '' }
       // gh defaults to github.com; only GitHub Enterprise hosts need GH_HOST.
       if (host !== 'github.com') env['GH_HOST'] = host
+      // gh reads GH_TOKEN for github.com and *.ghe.com only; an Enterprise Server host takes its token from
+      // GH_ENTERPRISE_TOKEN — without it, gh falls back to whatever login the host has (go-gh auth.TokenForHost).
+      if (host !== 'github.com' && !host.endsWith('.ghe.com') && env['GH_TOKEN']) env['GH_ENTERPRISE_TOKEN'] = env['GH_TOKEN']
       return env['GH_TOKEN'] ? env : null
     }
     // git-app minting lands in phase 3 behind this same seam.

@@ -861,6 +861,142 @@ Tests (`dpm-forge.test.mjs`) with a fake `gh` on PATH (recorded JSON
 fixtures): argv (always `--repo`, never cwd-based), mappings and error
 classes.
 
+Deviations (T6): `createDpmForgePort({remote?, backoffMs?, sleep?})`. `remote`
+is the `DpmRemote` lookup of T5, and tests inject it. By default it reads the
+`RepoConfig` from `workspace.json` and the access from `requireForgeAccess`. A
+`blocked` or `local` access, or a URL that is not exactly `<owner>/<name>` on
+a host, throws before `gh` runs. The fixtures are in `scripts/fixtures/dpm-forge/`.
+
+**Naming the repo.** Some calls have no `--repo`:
+- `defaultBranch` is `gh repo view <owner/name>`;
+- `updateBranch` and `merge` are `gh api --hostname <host> … repos/<owner>/<name>/…`;
+- the required-check rollup is `gh api graphql` with `owner` and `name` as
+  variables.
+
+`GH_HOST` and `GH_REPO` are pinned to the URL's identity on every call, so an
+inherited value cannot redirect one. `GH_DEBUG`, the repo-locating `GIT_*`
+variables and the browser variables are dropped. `gh` runs in a new empty temp
+dir, with `GIT_CEILING_DIRECTORIES` at that dir's parent so git finds no
+repository, and the dir is removed afterwards. Values go as `--flag=value`, so a
+title that starts with `-` stays a value. The PR body goes in a 0600 temp file
+(`--body-file`), which avoids argv limits and keeps it off the process list.
+
+**Credentials.** A managed access gets nothing of the host's `gh`: the
+inherited `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+`GITHUB_ENTERPRISE_TOKEN` are dropped, and `GH_CONFIG_DIR` is an empty
+per-call dir, so no stored login can stand in for the token or outrank it.
+The github provider (`providers.ts`) now also sets `GH_ENTERPRISE_TOKEN` for
+an Enterprise Server host: `gh` reads `GH_TOKEN` only for github.com and
+`*.ghe.com`. This also fixes the MCP tools' `gh`. An ambient access keeps the
+host's `gh` as it is.
+
+**No `runHost`.** All calls go through the port's own spawn runner, which keeps
+only the end of stdout (10 MB for JSON, 256 KB for a log) and of stderr.
+`runHost`'s failure text starts with `Command failed: gh <argv>`, so a PR title
+or the GraphQL query would be classified as if `gh` had said it ("rate limit"
+in a title is not a rate limit).
+
+**Calls:**
+- `findPr`: `gh pr list --head=<task> --state all`. A fork's PR from a branch of
+  the same name is dropped (`isCrossRepository`). An open PR is preferred, else
+  the newest one.
+- `openPr`: on "already exists", the open PR of that head is returned.
+- `merge` is **not `gh pr merge`** (§6 named it). It is the REST call `PUT
+  repos/<o>/<n>/pulls/<n>/merge` with `merge_method=squash` and `sha=<pushed>`,
+  the same check as `--match-head-commit`. `gh pr merge` puts the PR in the
+  forge's own merge queue when the branch requires one, a side effect §13
+  leaves out that merges without DPM. The REST call only merges now. Its
+  answer carries the merge commit.
+  - On no merge: if a `pr view --json state,mergeCommit` shows the PR merged
+    (an earlier try), the answer is `{sha}`.
+  - Otherwise, no-rights messages (permissions, "resource not accessible",
+    "not authorized", 403) give `no-rights`.
+  - A refusal (409 head modified, 405 not mergeable or "through the merge
+    queue", rules, 422) gives `refused`, and so does a 200 with `merged:
+    false`. Anything else throws.
+  - `--delete-branch` is a separate best-effort step after the merge, and it
+    never changes the answer. A deletion refused by a ruleset still answers
+    `{sha}`. It deletes only this repo's head branch (not a fork's), only
+    while `git/ref/heads/<branch>` is still the merged sha, without retries.
+- `updateBranch`:
+  - GitHub answers 202 and writes the update later. So after a 202 the port
+    reads `pr view --json headRefOid,mergeable` (waits 1, 2, 4, 8, 15, 30 s,
+    `updateWaitMs`). It answers `ok` once the head has moved, and `conflict`
+    when `mergeable` turns CONFLICTING. If the head has not moved after the
+    waits, it throws, because the engine's `fetchBranch` would read the old
+    head;
+  - "merge conflict" gives `conflict`;
+  - "no new commits" gives `ok`;
+  - an `expected_head_sha` mismatch **throws** instead of answering `ok`.
+    Otherwise the engine's `fetchBranch` would adopt someone else's push as
+    its update and hide the `external`.
+
+**PrFacts.**
+- The rollup is deduplicated per (kind, app, workflow, name), because a rerun
+  adds a check of the same name. A pending one wins, else the latest.
+- CheckRun:
+  - not `COMPLETED`, or no conclusion → pending;
+  - SUCCESS, NEUTRAL or SKIPPED → pass;
+  - every other conclusion (CANCELLED, TIMED_OUT, ACTION_REQUIRED, STALE, …)
+    → fail.
+- StatusContext: SUCCESS → pass, FAILURE/ERROR → fail, PENDING/EXPECTED →
+  pending.
+- **Pending wins over red**, so a failed run is rerun and its log read only
+  once all counted checks have finished.
+- `failed[].run` is the workflow run's id, or else parsed from the check's
+  `…/actions/runs/<id>` URL.
+- "Required when the forge reports them": `gh pr view --json` has no
+  `isRequired`, and matching `gh pr checks --required` back by name would mix
+  two apps' checks of the same name. So for an open PR with checks, the port
+  reads the head commit's rollup with GraphQL: `isRequired(pullRequestNumber)`
+  per context, the check run's app, and its workflow run. It reads 100 per
+  page, up to 10 pages.
+  - Those contexts replace the view's rollup. When any is required, only the
+    required ones count; when none is, every check counts.
+  - The rollup's commit must be the view's `headRefOid`. On a push in
+    between, both are read once more, and then the port throws.
+  - Only a schema without `isRequired` (an older Enterprise Server) falls back
+    to the view's rollup with every check counting. Any other failure of the
+    lookup throws, after the read retries.
+  - A required check that has not reported yet is not visible. The forge's
+    BLOCKED merge state (`blocked`) covers it.
+- `mergeable`:
+  - CONFLICTING or DIRTY → `conflict`; BEHIND → `behind`;
+  - CLEAN, HAS_HOOKS or UNSTABLE → `clean` (`unknown` while `mergeable` is
+    UNKNOWN);
+  - BLOCKED or DRAFT → `blocked`; anything else → `unknown`.
+- `reviewDecision` maps APPROVED/CHANGES_REQUESTED/REVIEW_REQUIRED, and
+  empty → `none`.
+
+**Errors and retry.** The output is classified as `rate-limit`, `auth` or
+`transient`:
+- `rate-limit`: rate limit, secondary limit, 429, "submitted too quickly";
+- `auth`: 401, bad credentials, `gh auth login`;
+- `transient`: 5xx, network, timeouts.
+
+Rate-limit and auth failures are retried inside the port after 2 s, 10 s and
+30 s. Writes are retried too, because a refused request had no effect. Then the
+port throws `ForgeError {retry}`, and T9/T10 keep backing off. A transient
+failure is retried only for reads. A write may have happened, so it throws
+without `retry`, and the step's probe decides on recovery (§12). `ForgeError`
+lets no transient failure past its retries: after them, a forge outage still
+calls you (`forge-failed`). Every other failure throws `ForgeError` with the
+output's last 800 chars as `tail`. A missing `gh` says so.
+
+**Logs.** `failedLogs` dedupes the runs. Each part is `--- run <id> ---` plus
+the log's end, cut at a line start, and is ≤ `CI_LOG_RUN_MAX_CHARS` (8 KB)
+headers included. All parts together are ≤ `maxChars`, and a run with no room
+left is not fetched.
+- The log is streamed, and only its last 256 KB is kept.
+- ANSI/OSC escapes, control characters, bidi and zero-width characters are
+  stripped.
+- A run whose log is not there (gh says "log not found", expired, still in
+  progress, HTTP 404/410) gives a `(no log: …)` line, not an error. Any other
+  failure throws `ForgeError`: an outage after the read retries, or a missing
+  `gh`. A fix without its log would waste an attempt, while `forge-failed`
+  reports the outage.
+- Lengths are in JS chars, like T4's caps.
+
 **T7 — sessions and RPM for DPM.**
 - `origin: { dpm: string; line? }` on queued prompts. `TurnOrigin` and
   `SettledTurn.origin` gain `'dpm'`. `keptWhenTyping` keeps DPM messages. A
