@@ -3,7 +3,7 @@ import globals from 'globals'
 import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
 import agentPluginBoundaries from './scripts/lib/agent-plugin-boundaries.mjs'
-import rpmBoundaries from './scripts/lib/rpm-boundaries.mjs'
+import { dpmBoundaries, rpmBoundaries } from './scripts/lib/pm-boundaries.mjs'
 
 export default tseslint.config(
   { ignores: ['out/**', 'dist/**', 'node_modules/**', 'resources/**'] },
@@ -51,12 +51,12 @@ export default tseslint.config(
   },
 
   {
-    files: ['src/main/**/*.ts', 'src/preload/**/*.ts', 'src/shared/**/*.ts', 'src/rpm/main/**/*.ts', 'electron.vite.config.ts'],
+    files: ['src/main/**/*.ts', 'src/preload/**/*.ts', 'src/shared/**/*.ts', 'src/rpm/main/**/*.ts', 'src/dpm/main/**/*.ts', 'electron.vite.config.ts'],
     languageOptions: { globals: globals.node }
   },
 
   {
-    files: ['src/renderer/**/*.{ts,tsx}', 'src/rpm/ui/**/*.{ts,tsx}'],
+    files: ['src/renderer/**/*.{ts,tsx}', 'src/rpm/ui/**/*.{ts,tsx}', 'src/dpm/ui/**/*.{ts,tsx}'],
     plugins: { 'react-hooks': reactHooks },
     languageOptions: { globals: globals.browser },
     rules: {
@@ -85,6 +85,15 @@ export default tseslint.config(
     files: ['src/**/*.{ts,tsx}'],
     plugins: { rpm: { rules: { boundaries: rpmBoundaries } } },
     rules: { 'rpm/boundaries': 'error' }
+  },
+
+  // DPM (requirements-delivery.md §14 T2): the same boundaries as RPM's, and
+  // from RPM only types of src/rpm/core — nothing of rpm/main or rpm/ui. RPM
+  // imports nothing of DPM. One shared rule module, one rule per manager.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    plugins: { dpm: { rules: { boundaries: dpmBoundaries } } },
+    rules: { 'dpm/boundaries': 'error' }
   },
 
   // Test and smoke scripts: plain ESM run straight through node, not part of a

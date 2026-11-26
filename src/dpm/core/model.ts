@@ -1,0 +1,299 @@
+// DPM — the model and the journal (docs/requirements-delivery.md §3, §4, §10,
+// §12). Types only, plus the defaults: the logic over them (fold, coverage,
+// next, the view, the texts) comes in later tasks, next to this file, and is
+// exported through ./index.ts.
+//
+// Pure TypeScript: no Node, no DOM. From RPM it takes types only, and only
+// through src/rpm/core/index.ts (scripts/lib/pm-boundaries.mjs).
+
+import type { TurnOutcome } from '../../rpm/core'
+
+// --- configuration (§3) ------------------------------------------------------------
+
+export interface DpmConfig {
+  deliver: boolean
+  requires: { review: boolean; approve: boolean }
+  /** Open the PR as a draft. */
+  draft: boolean
+  /** §6: merge through the repo's queue. Refused without a mark (`requires` all false). */
+  autoMerge: boolean
+  /** 1..5: fix messages per delivery before you are called. */
+  fixAttempts: number
+}
+
+/** The defaults of every new session — nothing is inherited (§3). */
+export const DEFAULT_DPM_CONFIG: DpmConfig = {
+  deliver: false,
+  requires: { review: true, approve: true },
+  draft: false,
+  autoMerge: false,
+  fixAttempts: 3
+}
+
+// --- terms (§2, §4.1, §5.3) ----------------------------------------------------------
+
+/** Per repo, from `hostGitAccessForRepo(...).mode`: `local` → local, managed/ambient → pr. */
+export type Method = 'pr' | 'local'
+
+/** A commit and its git tree. */
+export interface CommitTree {
+  commit: string
+  tree: string
+}
+
+/** A point where a session left the repo in a known tree with a commit text (§4.1). */
+export interface Source {
+  /** `mark:<session>:<run>` | `turn:<turnId>` */
+  id: string
+  session: string
+  kind: 'mark' | 'turn'
+  base: string
+  /** `tree(base)`: what the chain compares (§4.2). */
+  baseTree: string
+  head: string
+  /** A git tree (`mark.repos[].tree`, not the mark's TreeId). */
+  tree: string
+  commit?: { subject: string; body?: string }
+  pr?: { title: string; body?: string }
+  /** Mark sources only: RPM's counts for the PR body (§5.3). */
+  review?: { reviews: number; closed: number; rejected: number; deferred: number }
+  at: string
+}
+
+/** `gh pr view`, mapped (§5.3). */
+export interface PrFacts {
+  state: 'open' | 'closed' | 'merged'
+  /** headRefOid */
+  head: string
+  mergeable: 'clean' | 'behind' | 'conflict' | 'blocked' | 'unknown'
+  checks: 'none' | 'pending' | 'green' | 'red'
+  failed: { name: string; run?: number }[]
+  review: 'approved' | 'changes' | 'required' | 'none'
+  mergeCommit?: string
+}
+
+// --- the journal (§10) ----------------------------------------------------------------
+
+export type StepWhat = 'commit' | 'push' | 'open-pr' | 'rerun' | 'fix' | 'update' | 'merge' | 'reset'
+
+export type CallReason =
+  | 'uncovered' | 'no-commit-text' | 'wrong-branch' | 'fix-limit' | 'fix-no-change'
+  | 'external' | 'ci-timeout' | 'changes-requested' | 'no-merge-rights'
+  | 'session-gone' | 'git-failed' | 'forge-failed'
+
+/** Why a step produced no result. */
+export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge'
+
+export type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
+
+export type EndReason = 'merged' | 'closed' | 'stopped' | 'scope-deleted' | 'archived'
+
+export type Actor = 'dpm' | 'you' | 'forge'
+
+export type FixWhy = 'ci' | 'conflict'
+
+export type EntryBody =
+  | { kind: 'start'; ws: string; task: string; repo: string; n: number; method: Method; delivered: CommitTree }
+  | { kind: 'source'; source: Source }
+  | { kind: 'approve'; head: string; tree: string } // you
+  | { kind: 'unapprove' } // you
+  | { kind: 'step'; step: number; what: StepWhat; key: string; chain?: string[]; why?: FixWhy } // dpm, BEFORE the effect
+  | { kind: 'committed'; step: number; commits: { sha: string; tree: string; source: string }[]; config: DpmConfig }
+  | { kind: 'pushed'; step: number; sha: string }
+  | { kind: 'pr'; step: number; number: number; url: string }
+  | { kind: 'poll'; facts: PrFacts } // forge
+  | { kind: 'rerun'; step: number; head: string; runs: number[] }
+  | { kind: 'fix'; step: number; why: FixWhy; to: string; drafted?: true; key: string; attempt: number; onto?: CommitTree }
+  | { kind: 'answer'; key: string; outcome: TurnOutcome } // dpm: the fix turn settled
+  | { kind: 'updated'; step: number; sha: string; tree: string } // the clone's new tip: default-branch content came in
+  | { kind: 'merged'; step: number; sha: string }
+  | { kind: 'reset'; step: number; commit: string }
+  | { kind: 'fail'; step: number; reason: FailReason; detail: string }
+  | { kind: 'call'; why: CallReason; detail?: string }
+  | { kind: 'command'; cmd: DpmCommand; adopt?: CommitTree } // you
+  | { kind: 'end'; why: EndReason }
+
+export interface EntryHead {
+  seq: number
+  /** ISO */
+  at: string
+  by: Actor
+  comment?: string
+}
+
+export type Entry = EntryHead & EntryBody
+
+/** An entry before the journal numbers and stamps it. */
+export type NewEntry = { by: Actor; comment?: string } & EntryBody
+
+// --- the fold (§10) --------------------------------------------------------------------
+
+/** A fix message and, once its turn settled, the answer (§5.4). */
+export interface Fix {
+  step: number
+  why: FixWhy
+  /** The session it went to (or the draft). */
+  to: string
+  drafted?: true
+  key: string
+  attempt: number
+  onto?: CommitTree
+  answer?: TurnOutcome
+}
+
+/** A step journaled and not answered yet by its result or a `fail`. */
+export interface RunningStep {
+  step: number
+  what: StepWhat
+  key: string
+  chain?: string[]
+  why?: FixWhy
+}
+
+/** `fold(entries)`. Task 3 may add fields, but never renames these. */
+export interface DeliveryState {
+  ws: string
+  task: string
+  repo: string
+  n: number
+  method: Method
+  /** From `start`, or the last `adopt`. */
+  delivered: CommitTree
+  /** In journal order. */
+  sources: Source[]
+  /** Holds only while the working tree equals its tree (§4.1). */
+  approval?: { head: string; tree: string }
+  /** Every commit DPM made, in order. */
+  commits: { sha: string; tree: string; source: string; step: number }[]
+  /** The last commit (DPM's or an `updated` one), or `delivered`. */
+  tip: CommitTree
+  /** The last pushed sha and when (ISO; ci-timeout counts from it). */
+  pushed?: { sha: string; at: string }
+  pr?: { number: number; url: string }
+  /** The last `poll`. */
+  facts?: PrFacts
+  /** Head sha → the runs rerun for it (once per head, §5.4). */
+  reruns: Record<string, number[]>
+  fixes: Fix[]
+  /** The last fix while it has no answer. */
+  openFix?: Fix
+  /** The default-branch commit of the last unanswered conflict fix (§4.2). */
+  onto?: CommitTree
+  /** The running step, if any. */
+  step?: RunningStep
+  /** The highest step number used so far (0: none). */
+  lastStep: number
+  paused: boolean
+  called?: { why: CallReason; detail?: string }
+  ended?: EndReason
+  /** The effective config of the last `committed` (§3). */
+  config?: DpmConfig
+}
+
+// --- next (§10) -------------------------------------------------------------------------
+
+/** What `next` needs beyond the fold. */
+export interface Facts {
+  quiet: boolean
+  /** The clone now. */
+  head: string
+  tree: string
+  /** Per source session. */
+  configs: Record<string, DpmConfig & { exists: boolean }>
+  rpmEnabled: Record<string, boolean>
+  /** This delivery heads its repo's queue. */
+  queueHead: boolean
+  /** ms since epoch */
+  now: number
+}
+
+export type WaitReason =
+  | 'ended' | 'paused' | 'called' | 'step-running' | 'busy' | 'nothing'
+  | 'needs-review' | 'needs-approval' | 'blocked-by-session' | 'checks' | 'queue' | 'ready' | 'blocked'
+
+export type Next =
+  | { do: 'wait'; why: WaitReason }
+  | { do: 'commit'; chain: string[]; config: DpmConfig }
+  | { do: 'push' }
+  | { do: 'open-pr' }
+  | { do: 'rerun' }
+  | { do: 'fix'; why: FixWhy }
+  | { do: 'update' }
+  | { do: 'merge' }
+  | { do: 'reset' }
+  | { do: 'call'; why: CallReason }
+  | { do: 'end'; why: 'merged' | 'closed' }
+
+/** `coverage(state, facts)` (§4.2): commit, or why not yet. */
+export type Coverage =
+  | { ok: true; chain: string[]; config: DpmConfig }
+  | { ok: false; why: 'busy' | 'nothing' | 'needs-review' | 'needs-approval' }
+  /** The non-delivering sessions in the chain. */
+  | { ok: false; why: 'blocked-by-session'; sessions: string[] }
+  /** Both call you (§4.2). */
+  | { ok: false; why: 'uncovered' | 'no-commit-text' }
+
+// --- notifications, chat lines (§12) ------------------------------------------------------
+
+export type DpmNotifyKind = 'needs-approval' | 'pr-opened' | 'ready' | 'called' | 'merged' | 'closed'
+
+/** DPM's service line in a session's chat (`ChatSystem.dpm`, task 7). Task 4 (`core/chatLines.ts`) may add fields. */
+export interface DpmChatLine {
+  ws: string
+  task: string
+  repo: string
+  /** The delivery. */
+  n: number
+  /** The journal entry the line comes from. */
+  seq: number
+  kind: 'committed' | 'pr-opened' | 'fix-sent' | 'merged' | 'called'
+  /** «committed 2 changes · PR #12», «CI red → fix sent», «merged #12» */
+  label: string
+  /** The full text the agent received (▾): fix messages. */
+  text?: string
+}
+
+// --- views (§12). Built by task 4 (`core/view.ts`), which may add fields. -----------------
+
+export interface DeliveryStatus {
+  next: Next
+  /** One line for the user, with the reason. */
+  text: string
+}
+
+export interface DeliveryView {
+  state: DeliveryState
+  status: DeliveryStatus
+  /** `coverage` of now; undefined while the working tree equals tip's tree. */
+  coverage?: Coverage
+  journal: Entry[]
+  pr?: { number: number; url: string }
+  /** The diff target for Approve: tip → working tree. */
+  tip: string
+}
+
+/** One repo of a scope that has any delivery. */
+export interface UnitView {
+  ws: string
+  task: string
+  repo: string
+  method: Method
+  /** The last delivery's number. */
+  n: number
+  /** That delivery is not ended. */
+  open: boolean
+  status: DeliveryStatus
+  pr?: { number: number; url: string }
+}
+
+/** `<ws>/dpm-queue.json`, with every open delivery of the workspace. */
+export interface QueueView {
+  ws: string
+  repos: {
+    repo: string
+    paused: boolean
+    /** `<task>#<n>`, in queue order. */
+    order: string[]
+  }[]
+  open: UnitView[]
+}

@@ -1,6 +1,6 @@
 // The import boundaries around RPM (t3v2 §1), per import and on the whole graph.
 //
-// The ESLint rule (scripts/lib/rpm-boundaries.mjs) judges one import at a time,
+// The ESLint rule (scripts/lib/pm-boundaries.mjs) judges one import at a time,
 // on its resolved path. This file:
 //
 //   - pins the rule on what it must refuse (however the specifier is spelled)
@@ -15,14 +15,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
 import { Linter } from 'eslint'
 import tseslint from 'typescript-eslint'
-import rule, { rpmViolation } from './lib/rpm-boundaries.mjs'
+import { rpmBoundaries as rule, violation } from './lib/pm-boundaries.mjs'
+import { ROOT, at, closure, filesUnder, imports, inside, leaks, specifiers } from './lib/import-graph.mjs'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const at = (rel) => path.join(ROOT, rel)
+const rpmViolation = (file, spec, typeOnly = false) => violation('rpm', file, spec, typeOnly)
 
 // --- the rule, one import at a time -------------------------------------------
 
@@ -71,7 +69,13 @@ test('the rule refuses what t3v2 §1 forbids', () => {
     // core and ui stay free of Node, core of React.
     ['src/rpm/core/model.ts', "import { createHash } from 'node:crypto'", 'node'],
     ['src/rpm/ui/index.ts', "import fs from 'fs/promises'", 'node'],
-    ['src/rpm/core/model.ts', "import { useState } from 'react'", 'react']
+    ['src/rpm/core/model.ts', "import { useState } from 'react'", 'react'],
+    // RPM imports nothing of DPM, not even types.
+    ['src/rpm/main/api.ts', "import type { DpmConfig } from '../../dpm/core'", 'sibling'],
+    ['src/rpm/ui/index.ts', "import { DEFAULT_DPM_CONFIG } from '../../dpm/core/index.ts'", 'sibling'],
+    // A template literal is read like a string; a computed specifier is refused outright.
+    ['src/rpm/main/api.ts', "void import(`../../main/sessions`)", 'app'],
+    ['src/rpm/main/api.ts', "const x = '../../main/sessions'; void import(x)", 'dynamic']
   ]
   for (const [rel, code, expected] of cases)
     assert.deepEqual(lint(rel, code), [expected], `${rel}: ${code}`)
@@ -96,69 +100,11 @@ test('what the layout allows stays allowed', () => {
   ]
   for (const [rel, code] of cases) assert.deepEqual(lint(rel, code), [], `${rel}: ${code}`)
   assert.equal(rpmViolation(at('scripts/x.test.mjs'), '../src/rpm/core/model'), undefined, 'tests may reach any file')
+  // DPM's files are judged by dpm/boundaries (scripts/dpm-boundaries.test.mjs), not here.
+  assert.equal(rpmViolation(at('src/dpm/core/model.ts'), '../../rpm/core/model'), undefined, 'left to the DPM rule')
 })
 
 // --- the graph ------------------------------------------------------------------
-
-/** Every relative import in `file`, resolved, with whether it is erased. */
-function imports(file) {
-  const text = fs.readFileSync(file, 'utf8')
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
-  /** @type {{ spec: string; typeOnly: boolean }[]} */
-  const specs = []
-  const visit = (node) => {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier))
-      specs.push({ spec: node.moduleSpecifier.text, typeOnly: !!node.importClause?.isTypeOnly })
-    else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier))
-      specs.push({ spec: node.moduleSpecifier.text, typeOnly: node.isTypeOnly })
-    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
-      specs.push({ spec: node.argument.literal.text, typeOnly: true })
-    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-      (ts.isIdentifier(node.expression) && node.expression.text === 'require')) && node.arguments[0] && ts.isStringLiteral(node.arguments[0]))
-      specs.push({ spec: node.arguments[0].text, typeOnly: false })
-    ts.forEachChild(node, visit)
-  }
-  visit(sf)
-  return specs.flatMap(({ spec, typeOnly }) => {
-    if (!spec.startsWith('.')) return []
-    const base = path.resolve(path.dirname(file), spec)
-    const hit = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]
-      .find((p) => fs.existsSync(p) && fs.statSync(p).isFile())
-    return hit ? [{ spec, file: hit, typeOnly }] : []
-  })
-}
-
-/** Every file reachable at runtime from `entry`, each with one path that reaches it. */
-function closure(entry) {
-  const via = new Map([[entry, [entry]]])
-  const queue = [entry]
-  while (queue.length) {
-    const file = queue.shift()
-    for (const next of imports(file))
-      if (!next.typeOnly && !via.has(next.file)) {
-        via.set(next.file, [...via.get(file), next.file])
-        queue.push(next.file)
-      }
-  }
-  return via
-}
-
-/** All .ts/.tsx files under `dir`. */
-const filesUnder = (dir) =>
-  fs.existsSync(dir)
-    ? fs.readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((f) => /\.tsx?$/.test(f)).map((f) => path.join(dir, f))
-    : []
-
-const inside = (p, dir) => p === dir || p.startsWith(dir + path.sep)
-
-/** The chains from `entries` that reach a file `bad` accepts, spelled out. */
-function leaks(entries, bad) {
-  const out = []
-  for (const entry of entries)
-    for (const [file, chain] of closure(entry))
-      if (bad(file)) out.push(chain.map((f) => path.relative(ROOT, f)).join(' → '))
-  return [...new Set(out)]
-}
 
 test('the three layers and their index files exist', () => {
   for (const layer of ['core', 'main', 'ui']) assert.ok(fs.existsSync(at(`src/rpm/${layer}/index.ts`)), layer)
@@ -171,6 +117,12 @@ test('every import in src/ obeys the rule', () => {
       const v = rpmViolation(file, spec, typeOnly)
       if (v) bad.push(`${path.relative(ROOT, file)}: ${spec} (${v})`)
     }
+  assert.deepEqual(bad, [])
+})
+
+test('no RPM file names a module with a computed specifier', () => {
+  const bad = filesUnder(at('src/rpm')).flatMap((file) =>
+    specifiers(file).filter((s) => s.spec === undefined).map(() => path.relative(ROOT, file)))
   assert.deepEqual(bad, [])
 })
 

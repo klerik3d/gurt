@@ -251,7 +251,7 @@ tree, no update and no merge runs: the delivery waits for eligibility or calls.
   turn source at once, or a mark when RPM's run passes.
 - **update** (`behind`, PR is at the head of its queue, §6): forge
   update-branch (`PUT /repos/{o}/{r}/pulls/{n}/update-branch` with
-  `expected_head_sha`). Then the host fetches the branch and fast-forwards the
+  `expected_head_sha`). Then the host fetches the branch (`git.fetchBranch`) and fast-forwards the
   clone to it under a hold (ref, index and working tree, §8). No marks are
   needed: only default-branch content came in. A conflict answer means
   `fix(conflict)`.
@@ -338,7 +338,7 @@ config, hooks, filters, `core.fsmonitor`, remotes and alternates are hostile.
 ## 10. Model (as code in task 2)
 
 ```ts
-// src/dpm/core/model.ts — ReviewMark, SettledTurn and TurnOutcome are imported (types) from src/rpm/core
+// src/dpm/core/model.ts — TurnOutcome is imported (type) from src/rpm/core; ReviewMark and SettledTurn by main/ports.ts
 type Method = 'pr' | 'local'
 interface Source {
   id: string               // `mark:<session>:<run>` | `turn:<turnId>`
@@ -382,7 +382,7 @@ type EntryBody =
   | { kind: 'rerun'; step: number; head: string; runs: number[] }
   | { kind: 'fix'; step: number; why: 'ci' | 'conflict'; to: string; drafted?: true; key: string; attempt: number; onto?: { commit: string; tree: string } }
   | { kind: 'answer'; key: string; outcome: TurnOutcome }               // dpm: the fix turn settled
-  | { kind: 'updated'; step: number; sha: string }
+  | { kind: 'updated'; step: number; sha: string; tree: string }      // the new tip and its tree
   | { kind: 'merged'; step: number; sha: string }
   | { kind: 'reset'; step: number; commit: string }
   | { kind: 'fail'; step: number; reason: FailReason; detail: string }
@@ -415,11 +415,24 @@ type Next =
 sources, approval, commits, tip, pushed, pr, last facts, reruns per head,
 fixes, the open fix and its answer, `onto`, step,
 paused, called, ended, effective config. Task 3 may add fields, but never
-renames them.
+renames them. As code (T2): `delivered`, `sources`, `approval?`, `commits`,
+`tip`, `pushed? {sha, at}` (ci-timeout counts from `at`), `pr? {number, url}`,
+`facts?` (the last `poll`), `reruns` (head → runs), `fixes: Fix[]` (each with
+its `answer?`), `openFix?`, `onto?`, `step?` (the running one), `lastStep`,
+`paused`, `called?`, `ended?`, `config?`, plus the unit (`ws`, `task`, `repo`,
+`n`, `method`).
+
+Also in `core/model.ts` since T2 (names for shapes used above, and the types
+§11/§12 need to compile): `CommitTree {commit, tree}`, `FixWhy`,
+`WaitReason`, `EntryHead`, `NewEntry`, `Fix`, `RunningStep`; `Coverage`, the
+result of `coverage` (`{ok: true, chain, config}` or `{ok: false, why}`, where
+`blocked-by-session` carries the `sessions`); `DpmNotifyKind` (§12);
+`DpmChatLine`; `DeliveryStatus`, `DeliveryView`, `UnitView`, `QueueView`
+(§12). Task 4 builds the views and chat lines and may add fields to them.
 
 `next(state, facts)`, rules in this order:
 1. ended / paused / called / step-running → wait.
-2. `pr.state` is merged → reset, then end merged. Closed → end closed. Head moved → call external.
+2. `facts.state` is merged → reset, then end merged. Closed → end closed. Head moved → call external.
 3. An open fix (no `answer` yet) → wait busy. Answered with no changes and no
    source since → call fix-no-change.
 4. `pr` method, tip ≠ pushed → push.
@@ -467,12 +480,15 @@ interface DpmPorts {
     chatLine(id: string, line: DpmChatLine): void
   }
   git: {
+    method(ws, repo): Promise<{ method: Method } | { blocked: string }>  // §2, from hostGitAccessForRepo; asked before `start`
     tree(ws, task, repo): Promise<{ head: string; tree: string; branchRef: string | undefined }>
     treeOf(ws, task, repo, commit): Promise<string>
     mergeBase(ws, task, repo, a, b): Promise<string | undefined>
     commitTrees(ws, task, repo, c: { parent: string; commits: { tree: string; message: string; extraParent?: string }[]; expectTree: string }): Promise<string[] | 'tree-moved'>
     push(ws, task, repo, sha: string, lease?: string): Promise<'ok' | 'rejected'>
+    remoteHead(ws, task, repo): Promise<string | undefined>          // ls-remote refs/heads/<task> on the RepoConfig URL: the push probe
     fetchDefault(ws, task, repo): Promise<{ commit: string; tree: string }>
+    fetchBranch(ws, task, repo): Promise<{ commit: string; tree: string } | undefined>  // refs/heads/<task> objects into the clone, no ref moves
     fastForward(ws, task, repo, to: string): Promise<'ok' | 'tree-moved'>
     resetSoft(ws, task, repo, to: string): Promise<'ok' | 'tree-differs'>
     localMerge(ws, task, repo, sha: string): Promise<'ok' | 'behind'>
@@ -491,12 +507,20 @@ interface DpmPorts {
   }
   notify: { notify(n: { ws; task; repo; sessionId?: string; kind: DpmNotifyKind; text: string }): void }
   store: { dir(ws: string, task: string): string; wsDir(ws: string): string }
-  mask: (text: string) => string
 }
 ```
 
+There is no `mask` port (T2). The session manager already PII-masks every
+outbound prompt per session (`PiiMask.encode` in `turns.ts`), which covers the
+`send` messages and a draft's start prompt; `forge.failedLogs` only caps the
+size. As code, each port group is its own interface (`RpmPort`,
+`SessionsPort`, `GitPort`, `ForgePort`, `NotifyPort`, `StorePort`), with
+`SessionFacts` for `info` (`role: SessionRole`, `state` as RPM's) and
+`RepoProposalTexts` for `proposal`.
+
 `ws`, `task` and `repo` are the same strings everywhere. Forge errors throw
-`Error` carrying a short `tail` of the output. The engine journals them as
+`ForgeError`: an `Error` carrying a short `tail` of the output, and `retry:
+'auth' | 'rate-limit'` for the failures below that do not call you. The engine journals them as
 `fail { reason: 'forge' }` and then calls you with `forge-failed`. An auth or
 rate-limit failure is retried with backoff and does not call you.
 
@@ -528,6 +552,8 @@ interface Dpm {
   stepRunning(ws: string, task: string): boolean
   onChange(fn: (e: { ws: string; task: string; repo: string }) => void): () => void
 }
+function createDpm(ports: DpmPorts, opts?: { clock?: Clock }): Dpm
+interface Clock { now(): number; after(ms: number, fn: () => void): () => void }  // one-shot: the poller, backoff
 ```
 `DeliveryView` = the fold, the status (the `next` decision and its reason),
 `coverage` of now, the journal, the PR link, and the diff target for
@@ -540,7 +566,7 @@ its effect, and repeats it only when the effect is not there:
 | step | probe |
 |---|---|
 | commit | branch ref is a commit whose tree is the chain's last tree and whose first-parent chain reaches tip |
-| push | remote branch sha = tip |
+| push | remote branch sha = tip (`git.remoteHead`) |
 | open-pr | `findPr` |
 | rerun | none: repeat |
 | fix | `sent(key)`, or a draft with that key |
@@ -603,6 +629,28 @@ points here (next to "Review loop" / RPM).
 
 Done when: it typechecks, and the boundary tests fail on a planted bad import
 and pass without it.
+
+Deviations (T2): the rule module is now `scripts/lib/pm-boundaries.mjs`
+(`rpm/boundaries` and `dpm/boundaries`, one rule per manager; RPM imports
+nothing of DPM), the graph walk is shared in `scripts/lib/import-graph.mjs`,
+and the test is `scripts/dpm-boundaries.test.mjs`. Contracts: the `mask` port
+is dropped (§11; T6, T7, T12 provide none). `ForgeError {tail, retry?}` (§11;
+T6 throws it, T9/T10 retry on it). `git.method` gives the repo's method or the `blocked`
+reason (§11; T5 maps `hostGitAccessForRepo`, T9 asks it before `start`: while
+blocked no delivery opens, DPM notifies `called` with the reason once per
+reason and asks again on the next source). `git.fetchBranch` brings the
+updated task branch into the clone before `fastForward`, which fetches nothing
+(§11; T5, T10). `updated` carries the new tip's `tree`, so the fold
+knows tip's tree after an update without git (§10; T3 folds it into `tip`, T10
+journals it from the fast-forward or `mergeTree`). `git.remoteHead` added as the read-only push probe
+(§11, §12; T5 implements it with `ls-remote` on the RepoConfig URL, T9 probes
+with it). `Clock` is `now` + one-shot `after` (§12;
+T9/T10). `DeliveryState` field names are fixed and `next` rule 2 reads
+`facts.state` (§10; T3). `Coverage`, `DpmChatLine`, `DpmNotifyKind` and the
+view types already exist in `core/model.ts` (§10; T3 returns `Coverage`, T4
+implements and may extend the rest). Open for T3/T11: `Facts` has no input
+for "the local default branch contains tip" (§7, merged by you). T11 has to
+add one, or journal an entry for it.
 
 **T3 — core: fold, coverage, next.**
 - `core/fold.ts`, `core/coverage.ts`, `core/next.ts` exactly per §4.2, §5 and §10;
