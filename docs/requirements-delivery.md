@@ -760,6 +760,94 @@ Tests (`dpm-git.test.mjs`) on real temp repos:
 - an unborn repo;
 - `mergeTree` unsupported on old git.
 
+Deviations (T5): `git/isolated.ts` has `isolated(clone, fn, {workTree,
+access})`, the shared `snapshotTree`, and `readHead` now gives `{sha, ref}`.
+The clone's store is always attached read-only (alternates). **git never
+writes into the clone's `.git`**, and `GIT_OBJECT_DIRECTORY` is not used: a
+background agent process can swap a directory for a symlink between any check
+of a path and a write by path (review F1). New objects, the index and refs go
+in through `publish` instead. It is a child Node (`ELECTRON_RUN_AS_NODE`) that
+`chdir`s into each directory, checks with `realpath('.')` that it is still
+inside the clone, and then works only with relative names, which stay
+anchored to that directory however the path changes. Objects are written to a
+temp file, then `link`ed (an existing object is kept). The index and refs use
+git's lock protocol: `<name>.lock` created exclusively, then `rename`. A lock
+that already exists is refused, never broken. This rests on the clone dir
+being its own bind-mount root (the agent cannot replace it) and on POSIX
+relative path resolution. On Windows, `publish` throws.
+Every call pins:
+- `gc.auto=0`, `maintenance.auto=false` and `fetch.writeCommitGraph=false`;
+- `core.alternateRefsCommand=true`: fetch's connectivity check would otherwise
+  run `git --git-dir=<clone>/.git for-each-ref`, which reads the clone's
+  config;
+- `core.splitIndex`, `core.untrackedCache` and `index.skipHash` off, so the
+  index it installs is one plain file.
+
+An access's env keeps only its transport `GIT_*` (`GIT_SSH_COMMAND`,
+`GIT_SSH`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`). `.git` must be a real directory
+(RPM now refuses a symlinked one). `provision.run` gained an `exitCode`
+callback.
+
+**The working tree is not written by the host** (§8's fast-forward, stopped
+short). git's checkout (`read-tree -u`) writes work-tree files by path, so it
+has the same race, with names and content from the branch. `fastForward`
+returns `tree-moved` when the work tree is neither the old tree nor the target
+tree. When it is the old tree, it throws `WORK_TREE_UNSAFE` and changes
+nothing. When the work tree already is the target's tree, it publishes the
+index and the ref and answers `ok`. T7/T10 have to bring the update into the
+work tree safely before T10 can use the step. Either the clone hold freezes
+(`docker pause`) every container that mounts the clone, or the checkout runs
+inside the session container. The same freeze would also close the read-side
+race: host `add -A` reads the work tree by path, so a swap during a snapshot
+could pull a host file into a tree, and through the published objects or a
+push, out to the agent or the forge. RPM's snapshots have the same race. It is
+not handled here.
+
+**Trees in the store**: `git.tree` publishes its snapshot's objects, so a turn
+source's tree exists. RPM's `trees` does not, so a mark source's tree exists
+only if something wrote it. `commitTrees` checks every chain tree first and
+throws "not in the clone's object store". The last tree is written by its own
+tree check. T9 should call `git.tree` when it records a source while the clone
+is at that tree, or T7 has RPM publish.
+
+`commitTrees`:
+- throws when HEAD is not on `refs/heads/<task>` (the engine reads `branchRef`
+  first, for `wrong-branch`);
+- does not compare the branch ref with `parent`, because agent commits are
+  orphaned by design;
+- checks the tree before and after the commit-trees;
+- takes the identity from the access (managed: the token owner), else the host
+  config, else `gurt <gurt@localhost>`, never from the clone. The host's
+  `commit.gpgSign` applies.
+
+`fastForward` throws when `to` does not descend from HEAD. `resetSoft`
+compares HEAD's tree, not the work tree, with `to`'s, so undelivered edits stay
+unstaged.
+
+`push --porcelain`: `[rejected]` (non-fast-forward, stale lease) → `rejected`,
+while `[remote rejected]` (hook, protection) throws. The remote calls refuse a
+`blocked` access with its reason, and `method` answers `blocked` for an
+unregistered repo.
+
+`fetchDefault`/`fetchBranch` fetch into a throwaway ref, with the clone's HEAD
+and old `origin/<default>` as negotiation tips. An empty remote has no
+default, so `fetchDefault` throws.
+
+`localMerge` needs `local` access. It pushes `<sha>:refs/heads/<default>`
+without force. On a refusal it fetches the default: if that contains the sha
+the answer is `ok`, else `behind`. The bare origin is gurt's, and its receive
+hooks run.
+
+`mergeTree` merges HEAD with `onto`, publishes the result's objects, and
+answers `unsupported` below `git version` 2.38. **Open for T10**: the port has
+no way to make a commit object without moving refs. The local update needs one
+(a merge commit `[tip, onto]`), and `commitTrees` cannot serve, because it
+requires work tree = tree. T10 adds e.g. `commitTree`.
+
+Reftable clones fail on ref writes. `createDpmGitPort({remote?})` takes the
+RepoConfig/access lookup for tests (default: `workspace.json` +
+`hostGitAccess`).
+
 **T6 — forge port.**
 - `src/main/dpmPorts/forge.ts` on top of `git/pullRequest.ts` (`runHost`,
   `forgeCliEnv`, `requireForgeAccess`);

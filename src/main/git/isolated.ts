@@ -1,0 +1,320 @@
+// Host git over a clone the agent writes, without reading the clone's git metadata
+// (docs/requirements-git-access.md §12; DPM: docs/requirements-delivery.md §8).
+//
+// Every call runs against a throwaway git dir (`init --bare --template=`): its own config, no hooks,
+// `core.hooksPath` pinned to an empty dir, no inherited `GIT_*`. The clone is the work tree only when a call
+// asks for it. The clone's object store is attached read-only (`objects/info/alternates`): whatever git
+// writes lands in the scratch dir.
+//
+// git never writes into the clone's `.git`. When DPM must (§8: new objects, refs, the index), `publish` does
+// it from a child process that enters each directory by `chdir`, proves with `realpath('.')` that it is still
+// inside the clone, and then works only with names relative to that directory. Such a write is anchored to
+// the directory it checked: an agent process that swaps a path component for a symlink while it runs can
+// make the step fail, but not move the write out of the clone. A check of the path followed by a write by
+// path could not promise that (T5 review F1).
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { run } from '../provision'
+
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+export interface Head {
+  /** HEAD's commit; '' — unborn or unreadable. */
+  sha: string
+  /** HEAD's symbolic ref (`refs/heads/x`); undefined when detached or unreadable. */
+  ref: string | undefined
+}
+
+/** HEAD read from the clone's files, without running git on them: `.git/HEAD`, then the loose ref, then
+ *  `packed-refs`. TODO(rpm): a reftable clone reads as unborn. */
+export async function readHead(gitDir: string): Promise<Head> {
+  const head = (await readGitFile(gitDir, 'HEAD')).trim()
+  if (SHA.test(head)) return { sha: head, ref: undefined }
+  const ref = /^ref: (refs\/[^\s]+)$/.exec(head)?.[1]
+  if (!ref || !safeRefName(ref)) return { sha: '', ref: undefined }
+  return { sha: await readRef(gitDir, ref), ref }
+}
+
+/** A ref's sha read by hand (loose file, then `packed-refs`); '' when absent. */
+export async function readRef(gitDir: string, ref: string): Promise<string> {
+  if (!safeRefName(ref)) return ''
+  const loose = (await readGitFile(gitDir, ref)).trim()
+  if (SHA.test(loose)) return loose
+  for (const line of (await readGitFile(gitDir, 'packed-refs')).split('\n')) {
+    const [sha, name] = line.trim().split(' ')
+    if (name === ref && sha && SHA.test(sha)) return sha
+  }
+  return ''
+}
+
+const readGitFile = (gitDir: string, f: string): Promise<string> =>
+  fs.readFile(path.join(gitDir, f), 'utf8').catch(() => '')
+
+/** A ref name we are willing to turn into a path under `.git`: `refs/…`, no empty, `.`/`..` or `.lock`
+ *  components, none of git's forbidden characters. `check-ref-format` is stricter; this is the path guard. */
+export function safeRefName(ref: string): boolean {
+  if (!ref.startsWith('refs/') || ref.endsWith('/')) return false
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(ref) || ref.includes('@{')) return false
+  return ref
+    .split('/')
+    .every((c) => c !== '' && c !== '.' && c !== '..' && !c.startsWith('.') && !c.endsWith('.lock') && !c.endsWith('.'))
+}
+
+export interface GitCall {
+  /** Exit codes to treat as success (default [0]). */
+  okCodes?: number[]
+  timeoutMs?: number
+  /** Run over the clone as `GIT_WORK_TREE`; default: the session's `workTree`. */
+  workTree?: boolean
+  /** Told the exit code (with `okCodes`, to tell them apart). */
+  exitCode?: (code: number | null) => void
+  /** Every output line (stdout and stderr), e.g. to judge a rejected push. */
+  sink?: (line: string) => void
+}
+
+export type Git = (args: string[], call?: GitCall) => Promise<string>
+
+export interface IsolatedOpts {
+  /** Default for each call: the clone is the work tree. Default true. */
+  workTree?: boolean
+  /** The repo's host access (`hostGitAccess`): its `-c` args and env, for calls that reach a remote. Its
+   *  `GIT_*` variables are dropped except the transport ones it sets (`GIT_SSH_COMMAND`, …). */
+  access?: { gitArgs: string[]; env: NodeJS.ProcessEnv }
+}
+
+export interface Isolated {
+  git: Git
+  head: Head
+  /** The clone (the work tree). */
+  clone: string
+  /** The clone's `.git` directory: read by hand, never written by git. */
+  cloneGit: string
+  /** The throwaway git dir; its `objects` holds what git wrote. */
+  gitDir: string
+  /** The throwaway dir's index (`GIT_INDEX_FILE`). */
+  index: string
+  /** A private scratch directory, deleted afterwards. */
+  scratch: string
+}
+
+/** `GIT_*` variables an access may carry: transport and prompting, nothing that relocates a repository. */
+const ACCESS_GIT_VARS = new Set(['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT', 'GIT_ASKPASS'])
+
+/** Pinned on every call, after the access's args so they win. */
+const pins = (hooks: string): string[] =>
+  [
+    'core.fsmonitor=false',
+    `core.hooksPath=${hooks}`,
+    // Never maintain the store: refs here are the throwaway dir's, so a gc would prune the clone's objects.
+    'gc.auto=0',
+    'maintenance.auto=false',
+    'fetch.writeCommitGraph=false',
+    // Advertising the alternate's refs would run `git --git-dir=<clone>/.git for-each-ref`: a git that reads
+    // the clone's config. Our own negotiation tips are refs of the throwaway dir.
+    'core.alternateRefsCommand=true',
+    // An index we may install into the clone must be one plain file any git reads.
+    'core.splitIndex=false',
+    'core.untrackedCache=false',
+    'index.skipHash=false'
+  ].flatMap((p) => ['-c', p])
+
+/** Run `fn` with git bound to a throwaway git dir over the clone. */
+export async function isolated<T>(clone: string, fn: (iso: Isolated) => Promise<T>, opts: IsolatedOpts = {}): Promise<T> {
+  const cloneGit = path.join(clone, '.git')
+  // TODO(rpm): a `.git` file (linked worktree, submodule) is not followed.
+  const st = await fs.lstat(cloneGit)
+  if (!st.isDirectory()) throw new Error(`${clone}: .git is not a directory`)
+  const head = await readHead(cloneGit)
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'gurt-git-'))
+  try {
+    const gitDir = path.join(scratch, 'git')
+    const hooks = path.join(scratch, 'no-hooks')
+    const work = path.join(scratch, 'cwd')
+    await fs.mkdir(hooks)
+    await fs.mkdir(work)
+    const plain: NodeJS.ProcessEnv = {}
+    for (const [k, v] of Object.entries(opts.access?.env ?? process.env))
+      if (!k.startsWith('GIT_') || (opts.access && ACCESS_GIT_VARS.has(k))) plain[k] = v
+    plain['GIT_TERMINAL_PROMPT'] = '0'
+    const index = path.join(gitDir, 'index')
+    const base: NodeJS.ProcessEnv = { ...plain, GIT_DIR: gitDir, GIT_INDEX_FILE: index }
+    const pinned = [...(opts.access?.gitArgs ?? []), ...pins(hooks)]
+    const git: Git = (args, call = {}) => {
+      const tree = call.workTree ?? opts.workTree ?? true
+      // Without a work tree git would take its cwd as one (GIT_DIR set, core.bare false): run bare, elsewhere.
+      const env = tree ? { ...base, GIT_WORK_TREE: clone } : base
+      return run('git', [...pinned, ...(tree ? [] : ['-c', 'core.bare=true']), ...args], call.sink ?? (() => {}), {
+        cwd: tree ? clone : work,
+        env,
+        ...(call.okCodes ? { okCodes: call.okCodes } : {}),
+        ...(call.timeoutMs ? { timeoutMs: call.timeoutMs } : {}),
+        ...(call.exitCode ? { exitCode: call.exitCode } : {})
+      })
+    }
+    const config = await readGitFile(cloneGit, 'config')
+    const sha256 = head.sha.length === 64 || /^\s*objectformat\s*=\s*sha256\s*$/im.test(config)
+    const format = sha256 ? ['--object-format=sha256'] : []
+    await run('git', ['init', '-q', '--bare', '--template=', ...format, gitDir], () => {}, { env: plain, cwd: work })
+    await git(['config', 'core.bare', 'false'], { workTree: false })
+    await fs.mkdir(path.join(gitDir, 'info'), { recursive: true })
+    await fs.writeFile(path.join(gitDir, 'objects', 'info', 'alternates'), path.join(cloneGit, 'objects') + '\n')
+    await fs.copyFile(path.join(cloneGit, 'info', 'exclude'), path.join(gitDir, 'info', 'exclude')).catch(() => {})
+    return await fn({ git, head, clone, cloneGit, gitDir, index, scratch })
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true })
+  }
+}
+
+/** HEAD and the working tree's tree id, as a commit (`add -A`) would record it. Leaves the throwaway index
+ *  holding exactly that tree, with the work tree's stat data. */
+export async function snapshotTree(git: Git, head: string): Promise<{ head: string; tree: string }> {
+  const commit = head ? (await git(['rev-parse', '--verify', '--quiet', `${head}^{commit}`], { okCodes: [0, 1] })).trim() : ''
+  await git(commit ? ['read-tree', commit] : ['read-tree', '--empty'])
+  await git(['add', '-A'])
+  return { head: commit, tree: (await git(['write-tree'])).trim() }
+}
+
+// --- writing into the clone's .git (DPM, §8) --------------------------------------------------------
+
+/** True when the clone keeps its refs in a reftable, which `publish` cannot write. */
+export async function isReftable(cloneGit: string): Promise<boolean> {
+  if (await fs.lstat(path.join(cloneGit, 'reftable')).then(() => true, () => false)) return true
+  return /^\s*refstorage\s*=\s*reftable\s*$/im.test(await readGitFile(cloneGit, 'config'))
+}
+
+export interface Publish {
+  /** Copy the objects git wrote into the throwaway store into the clone's store (absent ones only). */
+  objects?: boolean
+  /** Install the throwaway index as the clone's `.git/index`. */
+  index?: boolean
+  /** Point these refs at these shas with loose ref files (a loose ref shadows a packed one). */
+  refs?: { ref: string; sha: string }[]
+}
+
+interface Manifest {
+  clone: string
+  objects: { dir: string[]; files: { name: string; src: string }[] }[]
+  index?: string
+  refs: { dir: string[]; name: string; sha: string }[]
+}
+
+/** The anchored writer, run as a child Node (see the header). Objects: a temp file, then `link` (an object
+ *  that is already there is kept, as git does). Index and refs: git's lock protocol, `<name>.lock` created
+ *  exclusively, then `rename`. An existing lock is someone else's write: refused, never broken. */
+const PUBLISHER = String.raw`'use strict'
+const fs = require('fs'), path = require('path'), C = fs.constants
+const m = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const root = fs.realpathSync.native(m.clone)
+const NOFOLLOW = C.O_NOFOLLOW || 0
+function inside() {
+  const here = fs.realpathSync.native('.')
+  if (here !== root && !here.startsWith(root + path.sep)) throw new Error('refusing to write outside the clone: ' + here)
+}
+function enter(parts, create) {
+  process.chdir(root)
+  inside()
+  for (const p of parts) {
+    if (create) try { fs.mkdirSync(p) } catch (e) { if (e.code !== 'EEXIST') throw e }
+    process.chdir(p)
+    inside()
+  }
+}
+function exists(name) {
+  try { fs.lstatSync(name); return true } catch (e) { if (e.code === 'ENOENT') return false; throw e }
+}
+function createIfAbsent(name, src) {
+  if (exists(name)) return
+  const tmp = 'tmp_gurt_' + process.pid + '_' + Math.random().toString(36).slice(2)
+  const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, 0o444)
+  try { fs.writeFileSync(fd, fs.readFileSync(src)); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  try { fs.linkSync(tmp, name) } catch (e) {
+    if (e.code !== 'EEXIST') { if (!exists(name)) fs.renameSync(tmp, name) }
+  }
+  try { fs.unlinkSync(tmp) } catch {}
+}
+function replaceLocked(name, data) {
+  const lock = name + '.lock'
+  let fd
+  try { fd = fs.openSync(lock, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, 0o644) } catch (e) {
+    if (e.code === 'EEXIST') throw new Error(path.join(fs.realpathSync.native('.'), lock) + ' exists: another git is writing it')
+    throw e
+  }
+  try {
+    fs.writeFileSync(fd, data)
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(lock, name)
+  } catch (e) {
+    if (fd !== undefined) fs.closeSync(fd)
+    try { fs.unlinkSync(lock) } catch {}
+    throw e
+  }
+}
+try {
+  for (const o of m.objects) {
+    enter(['.git', 'objects', ...o.dir], true)
+    for (const f of o.files) createIfAbsent(f.name, f.src)
+  }
+  if (m.index) { enter(['.git'], false); replaceLocked('index', fs.readFileSync(m.index)) }
+  for (const r of m.refs) { enter(['.git', ...r.dir], true); replaceLocked(r.name, r.sha + '\n') }
+} catch (e) {
+  process.stderr.write(String(e && e.message || e) + '\n')
+  process.exit(1)
+}
+`
+
+const PACK_ORDER = ['.pack', '.rev', '.bitmap', '.idx'] // `.idx` last: git sees a pack once its index exists
+
+/** What git wrote into the throwaway store: loose objects by fan-out dir, then packs. */
+async function newObjects(gitDir: string): Promise<Manifest['objects']> {
+  const root = path.join(gitDir, 'objects')
+  const out: Manifest['objects'] = []
+  for (const d of await fs.readdir(root, { withFileTypes: true })) {
+    if (!d.isDirectory() || !/^[0-9a-f]{2}$/.test(d.name)) continue
+    const files = (await fs.readdir(path.join(root, d.name), { withFileTypes: true }))
+      .filter((f) => f.isFile() && /^[0-9a-f]{38}(?:[0-9a-f]{24})?$/.test(f.name))
+      .map((f) => ({ name: f.name, src: path.join(root, d.name, f.name) }))
+    if (files.length) out.push({ dir: [d.name], files })
+  }
+  const packDir = path.join(root, 'pack')
+  const packs = (await fs.readdir(packDir).catch(() => [] as string[]))
+    .filter((f) => /^pack-[0-9a-f]+\.[a-z]+$/.test(f) && PACK_ORDER.includes(path.extname(f)))
+    .sort((a, b) => PACK_ORDER.indexOf(path.extname(a)) - PACK_ORDER.indexOf(path.extname(b)))
+    .map((f) => ({ name: f, src: path.join(packDir, f) }))
+  if (packs.length) out.push({ dir: ['pack'], files: packs })
+  return out
+}
+
+/** Write into the clone's `.git`, anchored (see the header): objects first, then the index, then the refs. */
+export async function publish(iso: Isolated, w: Publish): Promise<void> {
+  if (process.platform === 'win32')
+    // Relative paths resolve against the cwd's path string there, not its handle: no anchoring to be had.
+    throw new Error('writing into a clone is not supported on Windows yet')
+  const refs = w.refs ?? []
+  for (const r of refs) {
+    if (!safeRefName(r.ref)) throw new Error(`not a ref name: "${r.ref}"`)
+    if (!SHA.test(r.sha)) throw new Error(`not a sha: "${r.sha}"`)
+  }
+  if (refs.length && (await isReftable(iso.cloneGit))) throw new Error('reftable clones are not supported')
+  const manifest: Manifest = {
+    clone: iso.clone,
+    objects: w.objects ? await newObjects(iso.gitDir) : [],
+    ...(w.index ? { index: iso.index } : {}),
+    refs: refs.map((r) => {
+      const parts = r.ref.split('/')
+      return { dir: parts.slice(0, -1), name: parts[parts.length - 1] as string, sha: r.sha }
+    })
+  }
+  if (!manifest.objects.length && !manifest.index && !manifest.refs.length) return
+  const script = path.join(iso.scratch, 'publish.cjs')
+  const file = path.join(iso.scratch, 'publish.json')
+  await fs.writeFile(script, PUBLISHER)
+  await fs.writeFile(file, JSON.stringify(manifest))
+  // Electron runs as plain Node here; nothing of the host's NODE_* reaches it.
+  const env: NodeJS.ProcessEnv = { ELECTRON_RUN_AS_NODE: '1' }
+  if (process.env['PATH']) env['PATH'] = process.env['PATH']
+  await run(process.execPath, [script, file], () => {}, { cwd: iso.scratch, env, timeoutMs: 120_000 })
+}
