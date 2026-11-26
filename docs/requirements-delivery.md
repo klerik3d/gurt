@@ -718,6 +718,33 @@ decides the step again, and the engine journals `git-failed`/`forge-failed`.
 
 Tests: `dpm-texts.test.mjs`.
 
+Deviations (T4): the views take the `Facts` of now (`deliveryView(journal,
+facts, names?)`); the core reads nothing, so T8 has to keep the last facts it
+read per unit for the synchronous `units`/`state`. `names` maps a session id to
+its title for the status lines. `DeliveryView` gains `coverageText` (the
+coverage reason in words, for Approve and the Delivery block; it names the
+sessions with review required while their RPM is off, §3), `undelivered`,
+`canApprove`, `approvalHolds` and `checks` (a few words on the last poll, also
+on `UnitView`); `coverage` is also left out once the delivery ended. New in
+`core/model.ts`: `DpmQueueFile` (§12 disk shape), and the chat line kind
+`closed` («PR #12 closed without a merge»); the ends you chose yourself
+(stopped, scope deleted, archived) give no line. Chat lines carry no repo in
+the label; `dpmChatLineSummary` prefixes it. The PR's RPM facts line reads
+«Reviewed by gurt: 3 reviews · 2 closed / 1 rejected / 0 deferred», summed over
+the marks of the first chain (the PR is opened after the first commit step and
+not edited later, §5.3). A PR opened from adopted history before any commit of
+DPM's has the task name as its title and an empty body. A commit subject is
+made one line. A merge-commit chain (`onto`, §5.1) gets one message: s₁'s
+text (the conflict's resolution), then the later sources' subjects as a list.
+The texts for agents name the PR (number and its web URL), the repo, the
+commit, what failed and the masked log tail, and close with who commits and
+pushes (gurt, from the working tree: the agent does not push or fetch) and
+"End with `complete` as usual"; they carry no attempt counts or limits, as
+RPM's do not. The log tail is capped again to its last 24 KB
+(`CI_LOG_MAX_CHARS`, cut at a line start) and fenced longer than any backtick
+run inside it. `draftTitle` names the drafted executor (`draftExecutor`'s
+`title`).
+
 **T5 — host git for DPM (§8).**
 - `src/main/dpmPorts/git.ts` implementing `DpmPorts.git`;
 - extract the throwaway-dir helper from `rpmPorts/git.ts` into a shared

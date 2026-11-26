@@ -266,7 +266,7 @@ export type Coverage =
 
 export type DpmNotifyKind = 'needs-approval' | 'pr-opened' | 'ready' | 'called' | 'merged' | 'closed'
 
-/** DPM's service line in a session's chat (`ChatSystem.dpm`, task 7). Task 4 (`core/chatLines.ts`) may add fields. */
+/** DPM's service line in a session's chat (`ChatSystem.dpm`, task 7), built by `core/chatLines.ts`. */
 export interface DpmChatLine {
   ws: string
   task: string
@@ -275,14 +275,18 @@ export interface DpmChatLine {
   n: number
   /** The journal entry the line comes from. */
   seq: number
-  kind: 'committed' | 'pr-opened' | 'fix-sent' | 'merged' | 'called'
+  /** `closed`: the PR was closed on the forge without a merge (T4). */
+  kind: 'committed' | 'pr-opened' | 'fix-sent' | 'merged' | 'closed' | 'called'
   /** «committed 2 changes · PR #12», «CI red → fix sent», «merged #12» */
   label: string
   /** The full text the agent received (▾): fix messages. */
   text?: string
 }
 
-// --- views (§12). Built by task 4 (`core/view.ts`), which may add fields. -----------------
+// --- views (§12), built by `core/view.ts` -----------------------------------------------------
+
+/** `<ws>/dpm-queue.json`: per repo, the queue items (`<task>#<n>`, split at the last `#`) in order. */
+export type DpmQueueFile = Record<string, { order: string[]; paused: boolean }>
 
 export interface DeliveryStatus {
   next: Next
@@ -293,12 +297,24 @@ export interface DeliveryStatus {
 export interface DeliveryView {
   state: DeliveryState
   status: DeliveryStatus
-  /** `coverage` of now; undefined while the working tree equals tip's tree. */
+  /** `coverage` of now; undefined while the working tree equals tip's tree, and once ended. */
   coverage?: Coverage
+  /** `coverage` in words: the reason beside Approve and in the Delivery block (T4). */
+  coverageText?: string
   journal: Entry[]
   pr?: { number: number; url: string }
   /** The diff target for Approve: tip → working tree. */
   tip: string
+
+  // Added by task 4 -----------------------------------------------------------------
+  /** The working tree differs from tip's tree. */
+  undelivered: boolean
+  /** Approve is allowed now (§4.1): open, quiet, something undelivered, and no approval of this tree yet. */
+  canApprove: boolean
+  /** The approval is of the working tree as it is now: Withdraw is offered (§12). */
+  approvalHolds: boolean
+  /** The last poll's checks in a few words («checks red: build, test»); pr method with a PR only. */
+  checks?: string
 }
 
 /** One repo of a scope that has any delivery. */
@@ -313,6 +329,8 @@ export interface UnitView {
   open: boolean
   status: DeliveryStatus
   pr?: { number: number; url: string }
+  /** As `DeliveryView.checks` (T4). */
+  checks?: string
 }
 
 /** `<ws>/dpm-queue.json`, with every open delivery of the workspace. */

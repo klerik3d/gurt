@@ -1,0 +1,206 @@
+=== status · started ===
+nothing to deliver yet
+
+=== status · eligible ===
+about to commit 2 changes
+
+=== commitMessages ===
+Fix sum()
+
+It subtracted.
+---
+Test negative sums
+
+=== status · committing ===
+committing…
+
+=== chat line · seq 5 · app · committed 2 changes ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 5,
+  "kind": "committed",
+  "label": "committed 2 changes"
+}
+
+=== status · committed ===
+about to push
+
+=== status · pushed ===
+about to open the PR
+
+=== prTexts · title ===
+Fix sum() for negatives
+
+=== prTexts · body ===
+sum() subtracted its arguments.
+
+Closes #3.
+
+Reviewed by gurt: 3 reviews · 3 closed / 1 rejected / 1 deferred
+
+=== chat line · seq 9 · app · PR #12 opened ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 9,
+  "kind": "pr-opened",
+  "label": "PR #12 opened"
+}
+
+=== status · PR opened, no poll yet ===
+waiting for the checks of PR #12
+
+=== status · checks pending ===
+checks pending on PR #12
+
+=== status · red ===
+CI red → rerunning the failed jobs
+
+=== status · rerunning ===
+CI red → rerunning the failed jobs…
+
+=== status · still red ===
+CI still red → sending a fix
+
+=== view · checks ===
+checks red: test (ubuntu)
+
+=== fixCiMessage ===
+gurt delivery: CI is red on PR #12 (https://github.com/o/app/pull/12) in app (/workspaces/app), commit `k2`. It failed again after a rerun.
+
+Failed checks:
+- test (ubuntu) (run 8)
+
+The failed jobs' log:
+````
+npm test
+  FAIL src/sum.test.ts
+    ● sum › adds negatives
+      expected -3, got 1
+      ```js
+      sum(-1, -2)
+      ```
+````
+
+Fix it: make the failing checks pass, keeping the change's intent.
+gurt builds the delivered commits from your working tree and pushes them into the same PR: do not push or fetch.
+End with `complete` as usual.
+
+=== status · sending the CI fix ===
+CI red → sending a fix…
+
+=== chat line · seq 16 · app · CI red → fix sent ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 16,
+  "kind": "fix-sent",
+  "label": "CI red → fix sent",
+  "text": "gurt delivery: CI is red on PR #12 (https://github.com/o/app/pull/12) in app (/workspaces/app), commit `k2`. It failed again after a rerun.\n\nFailed checks:\n- test (ubuntu) (run 8)\n\nThe failed jobs' log:\n````\nnpm test\n  FAIL src/sum.test.ts\n    ● sum › adds negatives\n      expected -3, got 1\n      ```js\n      sum(-1, -2)\n      ```\n````\n\nFix it: make the failing checks pass, keeping the change's intent.\ngurt builds the delivered commits from your working tree and pushes them into the same PR: do not push or fetch.\nEnd with `complete` as usual."
+}
+
+=== status · fix open ===
+waiting for the CI fix in Fix sum()
+
+=== chat line · seq 20 · app · committed 1 change · PR #12 ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 20,
+  "kind": "committed",
+  "label": "committed 1 change · PR #12"
+}
+
+=== status · conflict ===
+conflict with the default branch → sending a fix
+
+=== fixConflictMessage ===
+gurt delivery: PR #12 (https://github.com/o/app/pull/12) in app (/workspaces/app) conflicts with `main`.
+gurt has fetched `main` into the clone as `origin/main` (`d0a1b2c3d4e5`).
+
+Merge `origin/main` (`d0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3`) into your branch, resolve the conflicts, and keep the change's intent.
+gurt builds the delivered commits from your working tree and pushes them into the same PR: do not push or fetch.
+End with `complete` as usual.
+
+=== chat line · seq 25 · app · conflict → fix sent ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 25,
+  "kind": "fix-sent",
+  "label": "conflict → fix sent",
+  "text": "gurt delivery: PR #12 (https://github.com/o/app/pull/12) in app (/workspaces/app) conflicts with `main`.\ngurt has fetched `main` into the clone as `origin/main` (`d0a1b2c3d4e5`).\n\nMerge `origin/main` (`d0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3`) into your branch, resolve the conflicts, and keep the change's intent.\ngurt builds the delivered commits from your working tree and pushes them into the same PR: do not push or fetch.\nEnd with `complete` as usual."
+}
+
+=== status · merge commit eligible ===
+about to commit 2 changes as a merge commit
+
+=== commitMessages · merge ===
+Merge main
+
+Kept both checks.
+
+- Rename after merge
+
+=== draftTitle ===
+Resolve conflict · app PR #12
+
+=== draftBrief ===
+gurt delivery: you continue the work of the scope `fix-sum` on PR #12 (https://github.com/o/app/pull/12) in app. The session that made the change is gone.
+
+## The task so far
+
+Fix sum(): it subtracts.
+
+---
+
+Also cover negatives.
+
+## What to do now
+
+gurt delivery: PR #12 (https://github.com/o/app/pull/12) in app (/workspaces/app) conflicts with `main`.
+gurt has fetched `main` into the clone as `origin/main` (`d0a1b2c3d4e5`).
+
+Merge `origin/main` (`d0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3`) into your branch, resolve the conflicts, and keep the change's intent.
+gurt builds the delivered commits from your working tree and pushes them into the same PR: do not push or fetch.
+End with `complete` as usual.
+
+=== chat line · seq 29 · app · delivery needs you · no rights to merge ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 29,
+  "kind": "called",
+  "label": "delivery needs you · no rights to merge",
+  "text": "gurt has no rights to merge PR #12 — gh: 403 Must have admin rights"
+}
+
+=== status · called ===
+needs you: gurt has no rights to merge PR #12 — gh: 403 Must have admin rights
+
+=== chat line · seq 31 · app · merged #12 ===
+{
+  "ws": "w",
+  "task": "fix-sum",
+  "repo": "app",
+  "n": 1,
+  "seq": 31,
+  "kind": "merged",
+  "label": "merged #12"
+}
+
+=== status · ended ===
+merged · PR #12
