@@ -3,6 +3,10 @@
 //   <store.dir(ws, task)>/<executorId>/
 //     config.json      RpmConfig — durable write (temp file, fsync, rename, fsync dir)
 //     runs/<n>.jsonl   run n's journal: one Entry per line; append + fsync per entry
+//     base-overrides.json  { [messageKey]: { repo, commit }[] } — DPM's base for the run its
+//                      message opens (requirements-delivery.md §5.4); durable write like config.json
+//     dpm-turn.json    { turnId } — the last settled DPM turn the engine handled: recovery replays a
+//                      later one it missed (a restart before its run's `start`)
 //
 // A torn last line (a crash mid-append) is dropped and cut off the file, so the
 // next append starts on a clean line. A broken line in the middle stops the
@@ -13,6 +17,11 @@ import { randomUUID } from 'node:crypto'
 import type { Entry, RpmConfig } from '../core'
 
 export const configFile = (dir: string): string => path.join(dir, 'config.json')
+export const overridesFile = (dir: string): string => path.join(dir, 'base-overrides.json')
+export const dpmSeenFile = (dir: string): string => path.join(dir, 'dpm-turn.json')
+
+/** One base override per message key, oldest first. */
+export type BaseOverrides = Record<string, { repo: string; commit: string }[]>
 export const runsDir = (dir: string): string => path.join(dir, 'runs')
 export const runFile = (dir: string, n: number): string => path.join(runsDir(dir), `${n}.jsonl`)
 
@@ -122,15 +131,62 @@ export function readConfig(dir: string, warn: (msg: string) => void): Partial<Rp
   }
 }
 
+/** The base overrides; a missing or unreadable file is none. */
+export function readOverrides(dir: string, warn: (msg: string) => void): BaseOverrides {
+  const file = overridesFile(dir)
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return {}
+  }
+  try {
+    const v = JSON.parse(text) as unknown
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object')
+    const out: BaseOverrides = {}
+    for (const [k, base] of Object.entries(v as Record<string, unknown>)) {
+      if (Array.isArray(base) && base.every((b) => b && typeof (b as { repo?: unknown }).repo === 'string' && typeof (b as { commit?: unknown }).commit === 'string')) {
+        out[k] = (base as { repo: string; commit: string }[]).map((b) => ({ repo: b.repo, commit: b.commit }))
+      }
+    }
+    return out
+  } catch {
+    warn(`rpm: ${file}: unreadable base overrides, ignored`)
+    return {}
+  }
+}
+
+/** The last DPM turn the engine handled (`{ turnId }`), if any. */
+export function readDpmSeen(dir: string): string | undefined {
+  try {
+    const v = JSON.parse(fs.readFileSync(dpmSeenFile(dir), 'utf8')) as { turnId?: unknown }
+    return typeof v?.turnId === 'string' ? v.turnId : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function writeDpmSeen(dir: string, turnId: string): Promise<void> {
+  await writeJsonDurable(dir, dpmSeenFile(dir), { turnId })
+}
+
+/** Durable write of the base overrides (as `writeConfig`). */
+export async function writeOverrides(dir: string, overrides: BaseOverrides): Promise<void> {
+  await writeJsonDurable(dir, overridesFile(dir), overrides)
+}
+
 /** Durable write: a complete temp file, fsync'd, renamed over the target, then the directory fsync'd. */
 export async function writeConfig(dir: string, config: RpmConfig): Promise<void> {
-  const file = configFile(dir)
+  await writeJsonDurable(dir, configFile(dir), config)
+}
+
+async function writeJsonDurable(dir: string, file: string, value: unknown): Promise<void> {
   await fs.promises.mkdir(dir, { recursive: true })
-  const tmp = path.join(dir, `.config.json.${process.pid}.${randomUUID()}.tmp`)
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomUUID()}.tmp`)
   const fh = await fs.promises.open(tmp, 'wx', 0o644)
   try {
     try {
-      await fh.writeFile(JSON.stringify(config, null, 2) + '\n')
+      await fh.writeFile(JSON.stringify(value, null, 2) + '\n')
       await fh.sync()
     } finally {
       await fh.close()

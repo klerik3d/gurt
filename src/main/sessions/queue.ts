@@ -19,6 +19,18 @@ export interface CloneHold {
 }
 type Holder = { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string }
 
+/** DPM's hold on one clone (docs/requirements-delivery.md §9): a queue-level
+ *  claim keyed by the clone (`Claim.key`), tied to no session. Memory only, so
+ *  a restart releases it. */
+export interface DpmHold {
+  ws: string
+  task: string
+  repo: string
+}
+
+/** The holder a DPM hold shows as, in the waits and refusals of others. */
+export const dpmHolder = (h: DpmHold): Holder['holder'] => ({ info: { id: `dpm:${h.ws}/${h.task}/${h.repo}`, title: 'delivery' } })
+
 const log = createLogger('sessions')
 
 // The queue and the clones: who waits for what, who holds which working tree, and
@@ -32,6 +44,8 @@ export interface QueueCtx {
   armLimitTimer(holds: PlanHold[], instants?: number[]): void
   readonly bus: Bus
   readonly cloneHolds: Map<string, CloneHold>
+  /** DPM's holds by clone key (`Claim.key`). */
+  readonly dpmHolds: Map<string, DpmHold>
   claims(s: Session): Claim[]
   drainPending(s: Session): Promise<void>
   earlierQueueItem(s: Session): Session | undefined
@@ -94,6 +108,8 @@ export function pendingBlocked(mgr: QueueCtx, s: Session): string | undefined {
   if (!s.pending.length || s.busy) return undefined
   const hold = s.info.state === 'started' ? mgr.limitHold(s) : undefined
   if (hold) return mgr.holdText(hold)
+  const dpm = dpmHoldConflict(mgr, s)
+  if (dpm) return dpmHoldText(dpm)
   const rpm = holdConflict(mgr, s)
   if (rpm) return holdText(rpm)
   const earlier = mgr.earlierQueueItem(s)
@@ -109,6 +125,8 @@ export function pendingBlocked(mgr: QueueCtx, s: Session): string | undefined {
 export function queuedWaiting(mgr: QueueCtx, s: Session): string | undefined {
   const hold = mgr.limitHold(s)
   if (hold) return mgr.holdText(hold)
+  const dpm = dpmHoldConflict(mgr, s)
+  if (dpm) return dpmHoldText(dpm)
   const rpm = holdConflict(mgr, s)
   if (rpm) return holdText(rpm)
   const earlier = mgr.earlierQueueItem(s)
@@ -246,6 +264,8 @@ export function claims(s: Session): Claim[] {
  * number of sessions may run the same env definition at once.
  */
 export function repoConflict(mgr: QueueCtx, s: Session): { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string } | undefined {
+  const dpm = dpmHoldConflict(mgr, s)
+  if (dpm) return dpm
   const mine = mgr.claims(s)
   if (!mine.length) return undefined
   const rpm = holdConflict(mgr, s)
@@ -295,6 +315,22 @@ export function holdConflict(mgr: QueueCtx, s: Session): Holder | undefined {
   }
   return undefined
 }
+
+/** A DPM hold over one of this session's clones (§9): it blocks every
+ *  session that mounts that clone in any mode — a `read` mount, which claims
+ *  nothing, included: no session starts on it or takes a queued prompt
+ *  while DPM writes its refs and index. */
+export function dpmHoldConflict(mgr: Pick<QueueCtx, 'dpmHolds'>, s: Session): Holder | undefined {
+  if (!mgr.dpmHolds.size) return undefined
+  for (const repo of s.info.repos) {
+    const h = mgr.dpmHolds.get(`${taskKey(s.ref.workspace, s.ref.task)}/${repo}`)
+    if (h) return { holder: dpmHolder(h), repo }
+  }
+  return undefined
+}
+
+/** The wait on a DPM hold, as the sessions see it. */
+export const dpmHoldText = (c: Holder): string => `delivery holds ${c.repo} for a moment`
 
 /** The wait on an RPM hold, as the others see it (t4v1 task 6). */
 export const holdText = (c: Holder): string => `review of "${c.holder.info.title}" holds ${c.repo}`
@@ -395,7 +431,8 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
       // sitting on is queueing in everything but the state: it wants exactly
       // what a queued draft wants, and the same handoff is what gives it.
       // Without this its message waits out the idle grace period instead.
-      if (s.pending.length && !s.busy && mgr.repoHolder(s)) want(s)
+      // Not behind a DPM hold: that lasts seconds and no container keeps it.
+      if (s.pending.length && !s.busy && mgr.repoHolder(s) && !dpmHoldConflict(mgr, s)) want(s)
       continue
     }
     want(s)
@@ -438,7 +475,8 @@ export function startNowOrQueue(mgr: QueueCtx, sessionId: string): void {
   }
   // Same for an account at its limit: the start would only be refused, so it
   // waits in the queue for the reset like everything else on that account.
-  if (mgr.limitHold(s)) {
+  // And for a clone DPM holds: it lets go within seconds (§9).
+  if (mgr.limitHold(s) || dpmHoldConflict(mgr, s)) {
     mgr.enqueue(sessionId)
     return
   }

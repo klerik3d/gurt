@@ -21,6 +21,8 @@ import type { Connection, PendingPrompt, Session } from './types'
 /** What prompts.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
 export interface PromptsCtx {
+  /** A DPM fix's "continue" was dropped: settle that fix as cancelled (`turns.abandonCarry`). */
+  abandonCarry(s: Session): Promise<void>
   assertSessionWritable(id: string): void
   readonly bus: Bus
   readonly connections: Map<string, Connection>
@@ -105,7 +107,9 @@ export function clearPending(mgr: PromptsCtx, sessionId: string): PendingPromptI
   // itself was never typed, so it does not go back to the composer.
   const out = s.pending.filter((p) => !p.auto).map(pendingInfo)
   const finalQueued = s.pending.some((p) => isWakeOrigin(p.origin) && !!p.origin.final)
+  const carried = s.pending.some((p) => p.continues)
   s.pending = []
+  if (carried) void mgr.abandonCarry(s)
   mgr.schedulePersist(s.ref)
   mgr.dropAuto(s, 'all', finalQueued)
   mgr.bus.emit('session.changed', { sessionId })
@@ -121,6 +125,7 @@ export function cancelPending(mgr: PromptsCtx, sessionId: string, promptId: stri
   const i = s.pending.findIndex((p) => p.id === promptId)
   if (i < 0) return undefined
   const [gone] = s.pending.splice(i, 1)
+  if (gone?.continues) void mgr.abandonCarry(s)
   mgr.schedulePersist(s.ref)
   // Cancelling the automatic "continue" is "do not resume this one by
   // yourself": the session-level hold goes with it (the account's stays).

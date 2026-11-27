@@ -136,20 +136,26 @@ export async function createReviewer(mgr: RpmCtx, r: {
   return info.id
 }
 
+/** The message that opened a logical turn: the user's, or DPM's
+ *  (requirements-delivery.md §5.4, which RPM treats like the user's). */
+const opensTurn = (e: ChatEntry): e is ChatEntry & { turn: string } =>
+  (e.kind === 'user' || (e.kind === 'system' && !!e.dpm)) && !!e.turn
+
 /** What the user typed to this session after turn `afterTurnId` (or from the
- *  start): the user messages that opened its logical turns. */
+ *  start): the user messages that opened its logical turns, and DPM's
+ *  messages that did (a fix is part of the task the reviewer reviews). */
 export function userPrompts(mgr: RpmCtx, sessionId: string, afterTurnId?: string): string[] {
   const s = mgr.sessions.get(sessionId)
   if (!s) return []
   const after = afterTurnId === undefined ? 0 : turnSeqOf(afterTurnId)
   // TODO(rpm): the texts are as the agent saw them — masked tokens stay tokens.
-  return s.entries.flatMap((e) => (e.kind === 'user' && e.turn && turnSeqOf(e.turn) > after ? [e.text] : []))
+  return s.entries.flatMap((e) => (opensTurn(e) && turnSeqOf(e.turn) > after && 'text' in e ? [e.text] : []))
 }
 
-/** The write clones' snapshot before the user message that opened this turn. */
+/** The write clones' snapshot before the message (the user's, or DPM's) that opened this turn. */
 export function checkpointBefore(mgr: RpmCtx, sessionId: string, turnId: string): { repo: string; commit: string }[] | undefined {
-  const e = mgr.sessions.get(sessionId)?.entries.find((x) => x.kind === 'user' && x.turn === turnId)
-  return e?.kind === 'user' && e.checkpoint?.length ? e.checkpoint.map((c) => ({ ...c })) : undefined
+  const e = mgr.sessions.get(sessionId)?.entries.find((x) => opensTurn(x) && x.turn === turnId)
+  return e && (e.kind === 'user' || e.kind === 'system') && e.checkpoint?.length ? e.checkpoint.map((c) => ({ ...c })) : undefined
 }
 
 /** `SessionFacts` (t3v2 §4.1 `info`). */

@@ -28,8 +28,9 @@ export interface RpmPort {
   enabled(executor: string): boolean
   /** `Rpm.owns`: a live run (writers are executors only). */
   live(executor: string): boolean
-  /** RPM's next run on the turn started by the message `key` reviews from these commits (§5.4). */
-  setBaseOverride(executor: string, key: string, base: { repo: string; commit: string }[]): void
+  /** RPM's next run on the turn started by the message `key` reviews from these commits (§5.4). Resolves once it is
+   *  durable: call it before `send`, so a restart in between keeps it (T7). */
+  setBaseOverride(executor: string, key: string, base: { repo: string; commit: string }[]): Promise<void>
 }
 
 // --- the session manager -----------------------------------------------------------------

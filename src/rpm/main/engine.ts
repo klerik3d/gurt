@@ -113,6 +113,19 @@ export class Engine {
         // A stop that was journaled but not carried out (a crash in between): carry it out now.
         const last = this.journals.live(executor)?.rec.entries.at(-1)
         if (last?.kind === 'command' && last.cmd === 'stop') return this.stopLocked(executor)
+        // 0. A DPM fix that settled while RPM was down, or before its run's `start` was written
+        //    (requirements-delivery.md §5.4): handled now, from its override if it has one.
+        const settledLast = this.ports.sessions.lastSettled(executor)
+        const f = this.ports.sessions.info(executor)
+        if (
+          settledLast?.origin === 'dpm' && settledLast.outcome !== 'limited' && f?.role === 'executor' &&
+          this.journals.dpmSeen(executor) !== settledLast.turnId &&
+          !this.journals.runs(executor).some((r) => r.entries[0]?.kind === 'start' && r.entries[0].turnId === settledLast.turnId)
+        ) {
+          // In a live run it is not journaled (recordTurn), so only a run's absence makes it open one.
+          if (!this.journals.live(executor)) await this.executorTurn(executor, f, settledLast)
+          else await this.journals.setDpmSeen(executor, settledLast.turnId)
+        }
         let live = this.journals.live(executor)
         const step = live?.state.step
         if (!live || !step) return this.decide(executor)
@@ -205,16 +218,27 @@ export class Engine {
     }
     if (f?.role !== 'executor') return
     const executor = t.sessionId
-    return this.guarded(executor, 'turn', async () => {
+    return this.guarded(executor, 'turn', () => this.executorTurn(executor, f, t))
+  }
+
+  /** An executor's settled turn (inside serial): open a run, or record it in the live one. */
+  private async executorTurn(executor: string, f: SessionFacts, t: SettledTurn): Promise<void> {
+    try {
       const live = this.journals.live(executor)
       if (!live) {
         // An RPM turn belongs to a step of a run that is over (a late settle after stop): it opens nothing.
+        // A DPM turn opens one like yours.
         if (t.origin !== 'rpm' && t.outcome === 'changes' && this.journals.config(executor).enabled) await this.startRun(executor, f, t)
         return
       }
       await this.recordTurn(executor, live, t)
       await this.decide(executor)
-    })
+    } finally {
+      // DPM's base override is for this turn only, whatever came of it.
+      if (t.key && this.journals.override(executor, t.key)) await this.journals.setOverride(executor, t.key, undefined)
+      // Handled: recovery does not replay it (after the run's `start`, so a restart in between replays it).
+      if (t.origin === 'dpm') await this.journals.setDpmSeen(executor, t.turnId)
+    }
   }
 
   private async deleted(id: string): Promise<void> {
@@ -540,6 +564,8 @@ export class Engine {
       stepNo = step.step
     } else if (t.origin !== 'user') {
       // TODO(rpm): 'other' turns (a wake) are not journaled; the next boundary sees their tree.
+      // Nor are 'dpm' turns that land in a live run: a fix is not your entry (it would reset §4's counters);
+      // the next boundary sees its tree like any other change.
       return
     }
     const f = this.ports.sessions.info(executor)
@@ -591,12 +617,15 @@ export class Engine {
     const repos = f.writeRepos
     if (!repos.length) return // TODO(rpm): an executor without write repos has nothing to review.
     const cp = this.ports.sessions.checkpointBefore(executor, t.turnId) ?? []
+    // DPM's fix after a conflict (requirements-delivery.md §5.4): the run reviews the whole PR diff, from `onto`.
+    const override = t.key ? this.journals.override(executor, t.key) : undefined
     const prevMark = [...this.journals.runs(executor)].reverse().flatMap((r) => r.entries.filter((x): x is EntryOf<'mark'> => x.kind === 'mark'))[0]?.mark
     let trees: RepoTree[] | undefined
     const base: { repo: string; commit: string }[] = []
     for (const repo of repos) {
       // TODO(rpm): the mark's HEAD, not its tree — a known, deferred gap by owner decision (t3v2 §6.1, «Решение владельца»).
-      const commit = cp.find((c) => c.repo === repo)?.commit ?? prevMark?.repos.find((r) => r.repo === repo)?.head
+      const commit =
+        override?.find((c) => c.repo === repo)?.commit ?? cp.find((c) => c.repo === repo)?.commit ?? prevMark?.repos.find((r) => r.repo === repo)?.head
       if (commit) {
         base.push({ repo, commit })
         continue

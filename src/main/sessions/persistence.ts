@@ -7,7 +7,7 @@ import {
 } from '../../shared/types'
 import { createLogger } from '../log'
 import { LIMIT_CONTINUE_PROMPT, turnSeqOf } from './pure'
-import type { RestoredSession, Session, SessionEvents } from './types'
+import type { NewLogRecord, RestoredSession, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
 
@@ -18,6 +18,7 @@ const log = createLogger('sessions')
 /** What persistence.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
 export interface PersistenceCtx {
+  append(s: Session, record: NewLogRecord): void
   drainPending(s: Session): Promise<void>
   readonly events: SessionEvents
   flushLog(s: Session): void
@@ -26,6 +27,7 @@ export interface PersistenceCtx {
   persistNow(s: Session): Promise<void>
   readonly persistTimers: Map<string, NodeJS.Timeout>
   recordsFor(ws: string, task: string): PersistedSession[]
+  schedulePersist(ref: EnvRef): void
   readonly sessions: Map<string, Session>
   sessionsFor(ws: string, task: string): Session[]
   watcherPaused(s: Session): boolean
@@ -54,6 +56,15 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       if (at) r.info.lastContentAt = new Date(at).toISOString()
     }
     const lastSeq = r.log[r.log.length - 1]?.seq ?? 0
+    // A DPM fix whose message never went out (requirements-delivery.md §12):
+    // forget it — `sent` answers unknown and DPM sends it again; nothing of
+    // that turn reached the agent, so nothing is interrupted. A delivered one
+    // is resumed as itself, even when the restart fell between its round-trips.
+    const fix = r.dpmInFlight
+    const unsent = fix && !fix.delivered ? fix : undefined
+    const dpmTaken = unsent ? r.dpmTaken?.filter((k) => k !== unsent.key) : r.dpmTaken
+    if (unsent) r.interrupted = false
+    const resumesFix = !!fix?.delivered
     mgr.sessions.set(r.info.id, {
       info: r.info,
       ref: { workspace: r.info.workspace, task: r.info.task, env: r.info.env },
@@ -68,8 +79,8 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       nextEntryId: Math.max(0, ...entries.map((e) => e.id)) + 1,
       busy: false,
       pending: (r.pending ?? []).map((p) => ({ ...p, id: `p${++mgr.pendingSeq}` })),
-      interrupted: r.interrupted,
-      recovering: !!r.interrupted,
+      interrupted: r.interrupted || resumesFix,
+      recovering: !!r.interrupted || resumesFix,
       draining: false,
       turnComplete: false,
       turns: 0,
@@ -78,6 +89,8 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       turnSeq: Math.max(r.turnSeq ?? 0, turnSeqOf(r.lastSettled?.turnId)),
       carry: r.carry,
       rpmTaken: r.rpmTaken,
+      dpmTaken,
+      dpmInFlight: resumesFix ? fix : undefined,
       startLine: r.startLine,
       attached: false,
       loading: false,
@@ -87,6 +100,12 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
     })
     // Legacy records did not persist queued automatic continuations.
     const restored = mgr.sessions.get(r.info.id)!
+    if (unsent) {
+      // Its entry, if the log has it, opens no turn: the resend brings its own.
+      const e = unsent.entry === undefined ? undefined : entries.find((x) => x.id === unsent.entry)
+      if (e?.kind === 'system' && e.dpm && e.turn) mgr.append(restored, { type: 'patch', id: e.id, patch: { turn: '' } })
+      mgr.schedulePersist(restored.ref)
+    }
     if (r.info.state === 'started' && r.info.limitedUntil && !restored.pending.length) {
       restored.pending.push({ id: `p${++mgr.pendingSeq}`, queuedAt: r.info.lastActivityAt ?? '', text: LIMIT_CONTINUE_PROMPT, auto: true, ...(r.carry ? { continues: true as const } : {}), ...(r.info.role === 'watcher' ? { origin: { limit: true as const, of: r.ranOrigin === 'wake' ? 'wake' as const : 'user' as const } } : {}) })
     }
@@ -114,6 +133,8 @@ export function recordsFor(mgr: PersistenceCtx, ws: string, task: string): Persi
       ...(s.turnSeq ? { turnSeq: s.turnSeq } : {}),
       ...(s.carry ? { carry: structuredClone(s.carry) } : {}),
       ...(s.rpmTaken?.length ? { rpmTaken: [...s.rpmTaken] } : {}),
+      ...(s.dpmTaken?.length ? { dpmTaken: [...s.dpmTaken] } : {}),
+      ...(s.dpmInFlight ? { dpmInFlight: { ...s.dpmInFlight } } : {}),
       ...(s.startLine ? { startLine: structuredClone(s.startLine) } : {}),
       interrupted: s.interrupted,
       pending: structuredClone(s.pending)
@@ -150,6 +171,18 @@ export async function flushSessions(mgr: PersistenceCtx, sessions: Session[]): P
     while (s.flushInFlight) await new Promise((resolve) => setTimeout(resolve, 10))
     if (s.flushedSeq < s.lastSeq) throw new Error('Could not save session history before restart')
   }
+}
+
+/** Write the log tail now and wait for it: rejects when the records up to
+ *  now did not land. */
+export async function flushLogNow(mgr: PersistenceCtx, s: Session): Promise<void> {
+  const upTo = s.lastSeq
+  const gone = (): boolean => mgr.sessions.get(s.info.id) !== s
+  while (s.flushInFlight && !gone()) await new Promise((resolve) => setTimeout(resolve, 5))
+  mgr.flushLog(s)
+  while (s.flushInFlight && !gone()) await new Promise((resolve) => setTimeout(resolve, 5))
+  if (gone()) throw new Error('the session was deleted')
+  if (s.flushedSeq < upTo) throw new Error('could not save the session history')
 }
 
 /** Append the unflushed log tail; `flushedSeq` advances only once the write is
@@ -198,18 +231,31 @@ export async function resumeInterrupted(mgr: PersistenceCtx, id: string): Promis
   s.recoveryStarting = true
   const previous = [...s.pending]
   const wasInterrupted = s.interrupted
+  const wasCarry = s.carry
+  const wasInFlight = s.dpmInFlight
   // The manager's own resume of an approved wake turn stays that (§10); a
   // person's Resume in the checklist makes it attended work.
   const keepsWake = s.resumeOnBoot && s.info.role === 'watcher' && s.ranOrigin === 'wake' && !mgr.watcherPaused(s)
   s.resumeOnBoot = undefined
   try {
+    // A DPM fix cut by the restart (requirements-delivery.md §5.4): the resume
+    // carries that turn on — its origin and key, so it still answers the fix,
+    // and its message, so its checkpoint is found — like a limit's continue.
+    const fix = s.interrupted && s.dpmInFlight?.delivered && (!s.carry || s.carry.origin === 'dpm') ? s.dpmInFlight : undefined
+    if (fix) s.carry = { origin: 'dpm', ...(fix.key ? { key: fix.key } : {}), tools: [], entry: fix.entry }
+    s.dpmInFlight = undefined
     if (s.interrupted) {
+      // The fix's own message again: the agent's side may not hold it (the
+      // restart may have cut the request), and it is what the turn is for.
+      const message = fix && fix.entry !== undefined ? s.entries.find((e) => e.id === fix.entry) : undefined
+      const restart = 'The application restarted during your previous turn. Resume the unfinished task using the existing conversation. First inspect the current state: actions may already have completed. Do not repeat completed actions. Request any necessary permissions again.'
       s.pending.unshift({
         id: `p${++mgr.pendingSeq}`,
         auto: true,
+        ...(fix ? { continues: true as const } : {}),
         ...(keepsWake ? { origin: { limit: true as const, of: 'wake' as const } } : {}),
         queuedAt: s.pending[0]?.queuedAt ?? new Date().toISOString(),
-        text: 'The application restarted during your previous turn. Resume the unfinished task using the existing conversation. First inspect the current state: actions may already have completed. Do not repeat completed actions. Request any necessary permissions again.'
+        text: message && 'text' in message ? `${restart}\n\nThe message that started that turn:\n\n${message.text}` : restart
       })
     }
     s.interrupted = false
@@ -219,6 +265,8 @@ export async function resumeInterrupted(mgr: PersistenceCtx, id: string): Promis
   } catch (e) {
     s.pending = previous
     s.interrupted = wasInterrupted
+    s.carry = wasCarry
+    s.dpmInFlight = wasInFlight
     throw e
   } finally {
     s.recoveryStarting = false

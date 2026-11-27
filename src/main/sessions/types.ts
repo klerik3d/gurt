@@ -4,6 +4,7 @@ import type {
   AgentSessionRequest,
   ChangeProposal,
   ChatEntry,
+  DpmInFlight,
   EnvRef,
   McpSelection,
   PersistedSession,
@@ -37,6 +38,7 @@ import type { JsonRpcPeer } from '../jsonrpc'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
 import type { RpmChatLine } from '../../rpm/core'
+import type { DpmChatLine } from '../../dpm/core'
 
 /**
  * One ACP adapter process, owned by one session and running inside that
@@ -79,8 +81,9 @@ export interface PendingPrompt {
    *  sends once its account's hold lifts (see `onLimited`). */
   auto?: boolean | undefined
   /** `{ rpm: key }`: an RPM host message (`SessionsPort.send`, t3v2 §4.1) —
-   *  the turn it starts settles with `origin: 'rpm'` and this key. */
-  origin?: { limit: true; of: 'wake' | 'user' } | WakeOrigin | { rpm: string; line?: RpmChatLine | undefined } | undefined
+   *  the turn it starts settles with `origin: 'rpm'` and this key. `{ dpm:
+   *  key }`: the same for DPM (docs/requirements-delivery.md §5.4), `'dpm'`. */
+  origin?: { limit: true; of: 'wake' | 'user' } | WakeOrigin | { rpm: string; line?: RpmChatLine | undefined } | { dpm: string; line?: DpmChatLine | undefined } | undefined
   /** The "continue" of an executor's or reviewer's turn a limit cut: it alone
    *  carries that turn on (`Session.carry`); first in the queue, kept when the
    *  user types. */
@@ -89,7 +92,7 @@ export interface PendingPrompt {
 
 /** Where a logical turn came from, for its `SettledTurn`. */
 export interface TurnOrigin {
-  origin: 'user' | 'rpm' | 'other'
+  origin: 'user' | 'rpm' | 'dpm' | 'other'
   key?: string | undefined
   /** Accepted RPM calls of a turn a limit cut, carried into its continuation. */
   tools?: { name: string; payload: unknown }[] | undefined
@@ -97,6 +100,11 @@ export interface TurnOrigin {
   continues?: boolean | undefined
   /** RPM's chat line for the prompt: it shows as this instead of a user message. */
   line?: RpmChatLine | undefined
+  /** DPM's chat line for the prompt: the same, for a `dpm` turn. */
+  dpmLine?: DpmChatLine | undefined
+  /** A cut `dpm` turn's carry: the chat entry of its message, whose `turn`
+   *  is re-pointed to the turn that carries it on. */
+  entry?: number | undefined
 }
 
 /** The logical turn in flight of an executor or reviewer — a prompt plus its
@@ -172,6 +180,10 @@ export interface Session {
   recovering?: boolean | undefined
   recoveryStarting?: boolean | undefined
   promptRunning?: boolean | undefined
+  /** `startSession` is in flight, from `starting` until its start prompt's
+   *  turn is entered (`promptRunning`): DPM's `quiet` counts the gap between
+   *  `started` and that turn (requirements-delivery.md §9). */
+  startInFlight?: boolean | undefined
   /** The first turn ended without `complete` and its nudge turn is about to be
    *  sent: `busy` is false in that window, but the session is not idle — nothing
    *  may reap, stop or hand off its container. Set before the non-final
@@ -208,6 +220,12 @@ export interface Session {
   /** Keys of the RPM messages the drain took into a turn, oldest first
    *  (`SessionsPort.sent` → `taken`); persisted beside `interrupted`. */
   rpmTaken?: string[] | undefined
+  /** The same for DPM's messages (`dpm` origin); persisted beside `interrupted`. */
+  dpmTaken?: string[] | undefined
+  /** The `dpm` turn in flight, persisted: a restart mid-fix resumes it as that
+   *  turn (`resumeInterrupted`), so it still settles with DPM's key; one whose
+   *  message never went out is forgotten at restore (`sent` → unknown). */
+  dpmInFlight?: DpmInFlight | undefined
   /** A reviewer's start line: its start prompt shows as it (`createReviewer`). */
   startLine?: RpmChatLine | undefined
   /** A watcher recovered at boot with approved work only: the manager resumes

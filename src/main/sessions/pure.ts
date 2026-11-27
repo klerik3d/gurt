@@ -36,26 +36,32 @@ export const turnSeqOf = (turnId: string | undefined): number => {
 export const roleSettlesTurns = (role: SessionRole): boolean => role === 'executor' || role === 'reviewer'
 
 /** How the prompt that starts a turn classifies it: a cut turn's "continue"
- *  (it carries that turn on, `Session.carry`), an RPM host message, the app's
- *  own (`auto`: a wake, a plain "continue"), or the user's. */
+ *  (it carries that turn on, `Session.carry`), an RPM or DPM host message, the
+ *  app's own (`auto`: a wake, a plain "continue"), or the user's. */
 export const turnOriginOf = (p: Pick<PendingPrompt, 'auto' | 'origin' | 'continues'>): TurnOrigin =>
   p.continues
     ? { origin: 'other', continues: true }
     : p.origin && 'rpm' in p.origin
     ? { origin: 'rpm', key: p.origin.rpm, ...(p.origin.line ? { line: p.origin.line } : {}) }
+    : p.origin && 'dpm' in p.origin
+    ? { origin: 'dpm', key: p.origin.dpm, ...(p.origin.line ? { dpmLine: p.origin.line } : {}) }
     : p.auto
       ? { origin: 'other' }
       : { origin: 'user' }
 
 /** A typed message replaces the app's queued prompts (a plain "continue")
- *  except a cut turn's own "continue" and RPM's messages (t3v2 §4.1): those
- *  keep their place and run first, each a turn of its own. */
+ *  except a cut turn's own "continue" and RPM's and DPM's messages (t3v2
+ *  §4.1, requirements-delivery.md §5.4): those keep their place and run
+ *  first, each a turn of its own. */
 export const keptWhenTyping = (p: Pick<PendingPrompt, 'auto' | 'origin' | 'continues'>): boolean =>
-  !p.auto || !!p.continues || !!(p.origin && 'rpm' in p.origin)
+  !p.auto || !!p.continues || !!(p.origin && ('rpm' in p.origin || 'dpm' in p.origin))
 
 /** How many taken RPM keys a session remembers (`Session.rpmTaken`): far more
  *  than one run's steps, so a retried key of a live run is always found. */
 export const RPM_TAKEN_MAX = 500
+
+/** The same bound for DPM's taken keys (`Session.dpmTaken`). */
+export const DPM_TAKEN_MAX = 500
 
 /** What an interrupted session sends once its limit resets. */
 export const LIMIT_CONTINUE_PROMPT = 'continue'

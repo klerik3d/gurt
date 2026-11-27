@@ -24,7 +24,8 @@ import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
 import type { SettledTurn } from '../../rpm/main'
 import { chatLineSummary, type RpmChatLine } from '../../rpm/core'
-import { RPM_TAKEN_MAX, roleSettlesTurns, turnOriginOf } from './pure'
+import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
+import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, roleSettlesTurns, turnOriginOf } from './pure'
 import { contractToolFor, nudgePromptFor, postTurnDecision } from './turnContract'
 import type {
   Connection,
@@ -71,10 +72,12 @@ export interface TurnsCtx {
   repoHolder(s: Session): { info: Pick<SessionInfo, 'id' | 'title'> } | undefined
   reportTurn(s: Session, startedAt: number, outcome: TurnResult, detail?: string): void
   runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin): Promise<void>
-  settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome']): Promise<void>
+  settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome'], opts?: { keepRunning?: boolean }): Promise<void>
+  /** Write the log tail now and wait for it (`flushLogNow`). */
+  flushLogNow(s: Session): Promise<void>
   schedule(): void
   schedulePersist(ref: EnvRef): void
-  sendTurn(s: Session, text: string, entryKind: 'user' | 'system', isNudge: boolean, context?: PromptContext[], images?: PromptImage[], line?: RpmChatLine): Promise<TurnResult>
+  sendTurn(s: Session, text: string, entryKind: 'user' | 'system', isNudge: boolean, context?: PromptContext[], images?: PromptImage[], line?: RpmChatLine, dpmLine?: DpmChatLine): Promise<TurnResult>
   readonly sessions: Map<string, Session>
   vocabulary(s: Session): Vocabulary
   watcherPaused(s: Session): boolean
@@ -114,7 +117,9 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   context?: PromptContext[],
   images?: PromptImage[],
   /** An RPM message (t3v2 §10.2): the chat shows this line, not a user message. */
-  line?: RpmChatLine): Promise<TurnResult> {
+  line?: RpmChatLine,
+  /** A DPM message (requirements-delivery.md §5.4): the same, as a DPM line. */
+  dpmLine?: DpmChatLine): Promise<TurnResult> {
   mgr.bus.emit('session.activity', { sessionId: s.info.id })
   // The one outbound seam (§2.1): from here on the agent only ever sees
   // tokens, and the timeline records the same tokenized text — the chat view
@@ -132,14 +137,26 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   }
   // A message the user typed (or the start prompt) that opens a logical turn —
   // not a cut turn's "continue", not the app's own prompt.
-  const userTurn = !line && entryKind === 'user' && s.turn?.origin === 'user' && !s.turn.carried ? s.turn.id : undefined
+  const userTurn = !line && !dpmLine && entryKind === 'user' && s.turn?.origin === 'user' && !s.turn.carried ? s.turn.id : undefined
+  // A DPM message that opens its logical turn (not a cut turn's "continue").
+  const dpmTurn = dpmLine && entryKind === 'user' && s.turn?.origin === 'dpm' && !s.turn.carried ? s.turn.id : undefined
   // An RPM message is the host's, not the user's: a system line, no
   // checkpoint. A user message carries its logical turn for RPM's
   // `userPrompts` / `checkpointBefore`.
   // TODO(rpm): `line.text` rides unmasked inside the entry's `rpm`.
+  // A DPM message is a system line too, but it carries its turn and gets a
+  // checkpoint like a user message (requirements-delivery.md §4.1, §5.4): its
+  // text is the message as sent (tokenized), so its line keeps none.
   const promptEntry = line
     ? mgr.push(s, { kind: 'system', text: line.text !== undefined ? outbound : chatLineSummary(line), rpm: line })
-    : mgr.push(s, { kind: entryKind, text: outbound, ...(userTurn ? { turn: userTurn } : {}) })
+    : dpmLine
+      ? // Masking failed: the message is not sent (below), and its clear text
+        // stays out of the log — the line's summary stands in for it.
+        mgr.push(s, { kind: 'system', text: maskError ? dpmChatLineSummary(dpmLine) : outbound, dpm: withoutText(dpmLine), ...(dpmTurn ? { turn: dpmTurn } : {}) })
+      : mgr.push(s, { kind: entryKind, text: outbound, ...(userTurn ? { turn: userTurn } : {}) })
+  // The fix in flight, written with `interrupted` below; `delivered` once its
+  // message and checkpoint are on disk, right before the agent is asked.
+  if (dpmTurn) s.dpmInFlight = { ...(s.turn?.key ? { key: s.turn.key } : {}), entry: promptEntry.id }
   // Prompt start: the turn is incomplete until `complete` fires; clear any
   // prior violation overlay.
   s.turnComplete = false
@@ -172,10 +189,19 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     if (maskError) throw maskError
     mgr.assertNotStopped(s)
     const conn = await mgr.attach(s)
-    // A nudge lands as a `system` entry — not a rewind point.
-    if (promptEntry.kind === 'user') {
+    // A nudge lands as a `system` entry — not a rewind point. A DPM message
+    // is no rewind point either, but its turn's base is this snapshot.
+    if (promptEntry.kind === 'user' || dpmTurn) {
       const checkpoint = await mgr.events.snapshotCheckpoint?.(s.info, promptEntry.id)
-      if (checkpoint && userTurn) mgr.append(s, { type: 'patch', id: promptEntry.id, patch: { checkpoint } })
+      if (checkpoint && (userTurn || dpmTurn)) mgr.append(s, { type: 'patch', id: promptEntry.id, patch: { checkpoint } })
+    }
+    // A DPM message goes out only once it and its checkpoint are on disk, and
+    // the record says so: a restart before this forgets the message (DPM
+    // sends it again), one after it resumes the fix (requirements-delivery.md §12).
+    if (dpmTurn && s.dpmInFlight?.entry === promptEntry.id) {
+      await mgr.flushLogNow(s)
+      s.dpmInFlight = { ...s.dpmInFlight, delivered: true }
+      await mgr.persistNow(s)
     }
     const preface = s.preface
     // Everything above was asynchronous: a Stop may have landed meanwhile.
@@ -350,10 +376,19 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       }
     : undefined
   s.turn = turn
+  // A cut DPM turn carried on: its message now opens this turn (the same
+  // logical turn under its new id), so `checkpointBefore`/`userPrompts` find
+  // it by the id this turn settles with (requirements-delivery.md §4.1). Its
+  // message went out before: the turn in flight is delivered.
+  if (turn && carried && from.origin === 'dpm' && from.entry !== undefined) {
+    const opening = s.entries.find((e) => e.id === from.entry)
+    if (opening?.kind === 'system' && opening.dpm) mgr.append(s, { type: 'patch', id: opening.id, patch: { turn: turn.id } })
+    s.dpmInFlight = { ...(turn.key ? { key: turn.key } : {}), entry: from.entry, delivered: true }
+  }
   // Until the body says how it ended, it threw.
   let outcome: SettledTurn['outcome'] = 'failed'
   try {
-    const first = await mgr.sendTurn(s, text, 'user', false, context, images, carried ? undefined : origin.line)
+    const first = await mgr.sendTurn(s, text, 'user', false, context, images, carried ? undefined : origin.line, carried ? undefined : origin.dpmLine)
     if (first.limit) {
       mgr.onLimited(s, first.limit)
       outcome = 'limited'
@@ -447,8 +482,13 @@ function settledOutcome(s: Session, turn: TurnTrack, last: TurnResult, incomplet
  * that queues a message from the handler finds the session free. A deleted
  * session settles to nobody.
  */
-export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, outcome: SettledTurn['outcome']): Promise<void> {
+export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, outcome: SettledTurn['outcome'],
+  /** Settled outside a running turn (`abandonCarry`): `promptRunning` is not this one's. */
+  opts?: { keepRunning?: boolean }): Promise<void> {
   if (s.turn === turn) s.turn = undefined
+  // The fix's message entry, for a carry; the turn in flight is over.
+  const dpmEntry = turn.origin === 'dpm' ? (s.dpmInFlight?.entry ?? s.carry?.entry) : undefined
+  if (turn.origin === 'dpm' && !opts?.keepRunning) s.dpmInFlight = undefined
   const settled: SettledTurn = {
     sessionId: s.info.id,
     turnId: turn.id,
@@ -464,7 +504,12 @@ export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, out
   // TODO(rpm): a second turn cut while an earlier cut turn's "continue" still
   // waits replaces that carry.
   if (outcome === 'limited')
-    s.carry = { origin: turn.origin, ...(turn.key ? { key: turn.key } : {}), tools: structuredClone(turn.tools) }
+    s.carry = {
+      origin: turn.origin,
+      ...(turn.key ? { key: turn.key } : {}),
+      tools: structuredClone(turn.tools),
+      ...(dpmEntry !== undefined ? { entry: dpmEntry } : {})
+    }
   else if (turn.carried) s.carry = undefined
   // Never an event without the record on disk (t3v2 §4.1): retry until the
   // write lands. The session holds its next turn meanwhile (`promptRunning`),
@@ -472,7 +517,7 @@ export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, out
   // TODO(rpm): no storage-fault signal to the UI while a disk keeps failing.
   for (let attempt = 0; ; attempt++) {
     if (mgr.sessions.get(s.info.id) !== s) {
-      s.promptRunning = false
+      if (!opts?.keepRunning) s.promptRunning = false
       return
     }
     try {
@@ -483,9 +528,35 @@ export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, out
       await new Promise((r) => setTimeout(r, SETTLE_RETRY_MS[Math.min(attempt, SETTLE_RETRY_MS.length - 1)]))
     }
   }
-  s.promptRunning = false
+  if (!opts?.keepRunning) s.promptRunning = false
   if (mgr.sessions.get(s.info.id) === s)
     mgr.bus.emit('session.settled', { sessionId: s.info.id, ref: s.ref, turn: structuredClone(settled) })
+}
+
+/**
+ * The user dropped the "continue" of a DPM fix a limit cut (Stop, or the row's
+ * cancel): nothing will carry that turn on, so it settles now as `cancelled`
+ * with the fix's key, and DPM hears its answer (requirements-delivery.md
+ * §5.4). Other carries stay as they were.
+ */
+export async function abandonCarry(mgr: TurnsCtx, s: Session): Promise<void> {
+  const c = s.carry
+  if (c?.origin !== 'dpm') return
+  const turn: TurnTrack = {
+    id: `${s.info.id}:${++s.turnSeq}`,
+    origin: 'dpm',
+    ...(c.key ? { key: c.key } : {}),
+    tools: structuredClone(c.tools ?? []),
+    carried: true
+  }
+  await mgr.settleTurn(s, turn, 'cancelled', { keepRunning: true })
+}
+
+/** A DPM line as the chat keeps it on its message: the message is the entry's
+ *  own (tokenized) text. */
+function withoutText(l: DpmChatLine): DpmChatLine {
+  const { text: _text, ...rest } = l
+  return rest
 }
 
 /** Back-off between failed writes of a settled turn. */
@@ -535,6 +606,13 @@ export async function drainPending(mgr: TurnsCtx, s: Session): Promise<void> {
       // written with `interrupted` by the turn's first persist.
       if (next.origin && 'rpm' in next.origin)
         s.rpmTaken = [...(s.rpmTaken ?? []), next.origin.rpm].slice(-RPM_TAKEN_MAX)
+      if (next.origin && 'dpm' in next.origin) {
+        s.dpmTaken = [...(s.dpmTaken ?? []), next.origin.dpm].slice(-DPM_TAKEN_MAX)
+        // In the same step, before any await (the masking): whatever write of the
+        // task's record lands from here on knows the fix is in flight, so a
+        // restart forgets it until it is delivered (persistence.restore).
+        s.dpmInFlight = { key: next.origin.dpm }
+      }
       if (s.info.role === 'watcher') {
         s.ranOrigin = mgr.isWakeWork(next) ? 'wake' : 'user'
         // The wake counts when the drain takes it, in this same record (§5.1).

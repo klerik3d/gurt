@@ -1020,6 +1020,134 @@ left is not fetched.
 Tests: `dpm-session-turns.test.mjs`, plus RPM tests for the override. The
 existing RPM tests stay green.
 
+Deviations (T7):
+
+**The DPM message in the chat.** A `dpm` message is a `system` entry, not a
+user message, and it is no rewind point. It carries `dpm` (the line), `turn`
+and `checkpoint`: `ChatSystem` gained `dpm`, `turn` and `checkpoint`. Its
+`text` is the message as the agent got it (tokenized), and the stored line
+drops its own `text`, so no cleartext copy lands in the log (RPM keeps one,
+see its TODO). Until T13 the chat shows such an entry as a plain service line
+with the whole message. `ChatSystem.dpm` lines sent with `chatLine` keep their
+`text`, like RPM's. When masking fails, the message is not sent and the entry
+gets the line's summary instead of the message, so the clear text never
+reaches the log. The checkpoint is taken like a user message's, under the
+entry's id. A DPM turn cut by a plan limit is carried on under a new turn id.
+The carry records the chat entry of its message (`carry.entry`), and the turn
+that carries it on re-points that entry's `turn` to its own id (a `patch`
+record, which gained `turn`). Its checkpoint and message are therefore found
+under the id the turn settles with. User turns keep the old behaviour: their
+continue has no checkpoint. When the user drops such a continue (Stop, or the
+row's cancel), nothing else can carry the fix on. The fix then settles at once
+as `cancelled` with its key (`abandonCarry`, which leaves `promptRunning`
+alone), and DPM gets its answer. RPM carries are left as they were.
+
+**A restart during a fix.** The turn in flight is persisted as `dpmInFlight
+{key, entry?, delivered?}`. It is recorded when the queue takes the message,
+in the same synchronous step as `dpmTaken` and before the masking awaits. Any
+write of the task's record from then on (another session's included) can
+therefore be told apart at restore. `entry` follows once the message has its
+chat entry. Before the request goes out, the message entry and
+its checkpoint patch are flushed to the chat log (`flushLogNow`, which rejects
+when they did not land), and `delivered` is written to `sessions.json`. At
+restore:
+- an undelivered fix is forgotten: its key leaves `dpmTaken`, so `sent` answers
+  `unknown` and DPM sends it again (§12). Its entry, if the log has it, opens
+  no turn (`turn: ''`), and the session is not interrupted;
+- a delivered one makes the session recovering, even when the restart fell
+  between its round-trips: `sendTurn` clears `interrupted` before the nudge.
+
+Resume (`resumeInterrupted`) makes it the carry and queues its restart prompt
+as `continues`. That prompt repeats the fix's message, because the agent's
+side may never have received it. The resumed turn settles as `dpm` with the
+fix's key, re-points the message, and meets RPM's override. The tool calls
+accepted before the restart are not carried, since DPM reads none. User and
+RPM turns cut by a restart resume as before (`other`). `checkpointBefore` and `userPrompts` read user messages and DPM
+messages that opened a turn. RPM's reviewer task therefore includes the fix
+message, and DPM's `userPrompts` (the draft brief) includes earlier fix
+messages too.
+
+**Origins.** `TurnOrigin` carries a DPM line as `dpmLine`, beside RPM's
+`line`. A carried (`limited`) turn keeps `origin: 'dpm'` and its key. Taken
+keys are `Session.dpmTaken`, persisted beside `rpmTaken`. DPM's `sent` matches
+the key only on `dpm` turns, while RPM's `sent` is unchanged. A DPM message is
+`auto` like RPM's: Esc/Stop (`clearPending`) drops it, so `sent` answers
+`unknown` and recovery resends it.
+
+**quiet** (`SessionManager.quiet`) looks at every session with an exclusive
+(`write`) claim on the clone, not only executors. A clone is not quiet while
+one of them:
+- is `starting`, busy, in a logical turn (nudge and settle included), draining
+  or rewinding;
+- has prompts queued;
+- is `recovering` (interrupted by a restart and not resumed).
+
+`Session.startInFlight` covers a start from `starting` until its start
+prompt's turn is entered: `startSession` sets `started` before
+`applyStartConfig`, and a hold taken in that gap would let the start prompt
+past it. A `queued` draft does not count: it cannot start while DPM holds the
+clone.
+RPM's holds do not count either, since the engine adds `rpm.live`.
+
+**onQuiet** fires once per transition. A clone is remembered when
+`quiet`/`hold` find it not quiet, or when a session event shows one of its
+writers stirring. The bus events that trigger the check are `session.changed`,
+`state`, `turn`, `settled` and `deleted`. The callback runs in a microtask,
+after the quiet state is checked again.
+
+**writers** lists executors with a `write` mount, in any state, drafts
+included.
+
+**The hold** is `holdClone`/`releaseClone` on the manager (`dpmHolds`, by
+clone key, memory only). `hold` also answers false when the clone is already
+held. While held, the clone is blocked for every claim on it, including a
+`read-locked` reader:
+- `repoConflict` returns a pseudo-holder (`dpm:<ws>/<task>/<repo>`, title
+  `delivery`), so no start, resume (attach), rewind or drain happens;
+- it blocks every session that mounts the clone, in any mode: a `read`
+  mount claims nothing, but still neither starts nor takes a prompt while
+  the clone is held;
+- the waits read «delivery holds <repo> for a moment»;
+- "Run now" queues the session instead of failing;
+- the queue handoff does not reap containers for a prompt that waits only on
+  the hold.
+
+**draftExecutor** is `draftFrom` (Duplicate's copy) plus the title, the start
+prompt and `SessionInfo.dpmDraft {from, key}`, which copies do not carry. It
+emits `session.copied` (RPM copies its config on that event, and T9's DPM
+engine copies its own the same way) and persists before it returns. Only an
+executor is copied. Idempotence is per scope, because step keys are unique
+only within a unit: the key is looked up among the source's scope, or, with
+the source gone, among drafts copied from it. The listeners write after the
+record, so a retry that finds a draft still in `draft` emits `session.copied`
+again while the source exists. This repairs a copy that a restart cut short.
+
+**The RPM base override.** The port's `setBaseOverride` now returns a
+`Promise`. It resolves once the override is durable in
+`<rpm dir>/<executor>/base-overrides.json` (`{ [key]: base[] }`, at most 50,
+oldest dropped), so T10 awaits it before `send`. `Rpm.setBaseOverride` refuses
+an empty base or key. `startRun` takes the override per repo before the
+checkpoint. The override is dropped when a turn with its key settles with any
+outcome but `limited`: after a run opens, or when nothing opens (no changes,
+RPM off, a run already live).
+
+**A `dpm` turn inside a live RPM run** is not journaled (like `other`). It is
+not your entry and must not reset §4's counters. The next boundary sees its
+tree.
+
+**RPM recovery of a DPM turn.** The engine writes `<rpm dir>/<executor>/dpm-turn.json`
+(`{turnId}`, durable) once it has handled a settled `dpm` turn, after the run's
+`start` and the override drop. On `recover`, if the session's `lastSettled` is
+a `dpm` turn that this file does not name and no run starts from, it is
+handled as if it had just settled. With no live run, that opens one from its
+override; with a live run it is only marked. This closes the restart between
+the settle and the run's `start` for DPM's fixes. User turns keep RPM's TODO
+for the same gap.
+
+**Adapters.** `createDpmSessionsPort(sessions, {bus})` maps the
+`SessionFacts`, and `proposal` resolves through `proposalForRepo`.
+`createDpmRpmPort(rpm)`: `enabled` = `config.enabled`, `live` = `owns`.
+
 **T8 — journal on disk, config store, createDpm without an engine.**
 - `src/dpm/main/disk.ts`, `journals.ts` (§12 Disk; torn line rules of
   `rpm/main/disk.ts`);

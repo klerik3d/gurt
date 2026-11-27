@@ -494,6 +494,45 @@ export function draftFrom(mgr: DraftsCtx, source: SessionInfo): SessionInfo {
   return copy
 }
 
+/**
+ * DPM's fix for a session that is gone (docs/requirements-delivery.md §5.4): a
+ * new executor copied from `from` like Duplicate (env, agent, options, repos
+ * and their modes, skills, MCP, network; RPM and DPM copy their configs on
+ * `session.copied`), titled `title`, with `prompt` as its start prompt. A
+ * draft: it never runs by itself. Idempotent by key (`dpmDraft.key`), and
+ * durable before it returns, so a crash in between leaves the record the next
+ * call finds.
+ */
+export async function draftExecutor(mgr: DraftsCtx, from: string, d: { key: string; title: string; prompt: string }): Promise<string> {
+  const source = mgr.sessions.get(from)?.info
+  // DPM's keys name a step of one unit (`<repo>:<n>:<step>`), unique only
+  // within its scope: the draft is looked up in the source's scope. With the
+  // source gone, a draft copied from it is the one.
+  const mine = (s: Session): boolean =>
+    s.info.dpmDraft?.key === d.key &&
+    (source ? s.ref.workspace === source.workspace && s.ref.task === source.task : s.info.dpmDraft.from === from)
+  const found = [...mgr.sessions.values()].find(mine)
+  if (found) {
+    // The configs are copied by the `session.copied` listeners, after the
+    // record was written: a restart may have cut that short. A retry copies
+    // them again while the source is there to copy from.
+    if (source && found.info.state === 'draft') mgr.bus.emit('session.copied', { from, to: found.info.id })
+    return found.info.id
+  }
+  if (!source) throw new Error('unknown session')
+  if (sessionRole(source) !== 'executor') throw new Error('only an executor is copied for a fix')
+  const info = mgr.draftFrom(source)
+  const s = mgr.sessions.get(info.id)!
+  mgr.renameSession(info.id, d.title)
+  s.info.startPrompt = d.prompt
+  s.info.dpmDraft = { from, key: d.key }
+  mgr.bus.emit('session.copied', { from, to: info.id })
+  await mgr.persistNow(s)
+  mgr.bus.emit('session.changed', { sessionId: info.id })
+  log.info('session.dpm-draft', { s: info.id, from, key: d.key })
+  return info.id
+}
+
 /** Mark a draft as a proactive agent's template (docs/design-proactive-
  *  agents.md §2): it never runs itself. */
 export function markTemplate(mgr: DraftsCtx, sessionId: string): void {

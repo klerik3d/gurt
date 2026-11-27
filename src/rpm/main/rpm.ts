@@ -203,6 +203,13 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
       const trees = await ports.git.trees(f.ws, f.task, mark.repos.map((r) => r.repo))
       return treeId(trees) === mark.tree
     },
+    async setBaseOverride(executor, key, base) {
+      if (typeof key !== 'string' || !key) throw new Error('The override needs a message key.')
+      if (!Array.isArray(base) || !base.length || !base.every((b) => b && typeof b.repo === 'string' && b.repo && typeof b.commit === 'string' && b.commit)) {
+        throw new Error('The base must be a non-empty list of { repo, commit }.')
+      }
+      await journals.serial(executor, () => journals.setOverride(executor, key, base))
+    },
     onChange: (fn) => journals.onChange(fn)
   }
 }

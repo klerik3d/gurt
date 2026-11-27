@@ -272,6 +272,7 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
   }
   mgr.bus.emit('session.activity', { sessionId: s.info.id })
   s.info.state = 'starting'
+  s.startInFlight = true
   s.info.queuedAt = undefined
   s.startError = undefined
   s.startedAt = Date.now()
@@ -345,6 +346,9 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     const rev = s.info.reviewerOf
     const line = s.startLine
     s.startLine = undefined
+    // `runPrompt` sets `promptRunning` before its first await: the start is
+    // a turn from here on.
+    s.startInFlight = undefined
     await mgr.runPrompt(s, s.info.startPrompt, undefined, startImages,
       rev ? { origin: 'rpm', key: rev.key, ...(line ? { line } : {}) } : undefined)
   } catch (e) {
@@ -366,6 +370,11 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     mgr.schedule()
   } finally {
     s.startTiming = undefined
+    // A start that ended without its prompt (failed, a watcher stopped meanwhile).
+    if (s.startInFlight) {
+      s.startInFlight = undefined
+      mgr.bus.emit('session.changed', { sessionId: s.info.id })
+    }
   }
 }
 
