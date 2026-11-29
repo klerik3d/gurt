@@ -187,6 +187,19 @@ test('commitTrees: DPM commits the source trees on tip, moves ref and index; the
   assert.equal(git(clone, 'rev-parse', `${merge}^1`), shas[1])
   assert.equal(git(clone, 'rev-parse', `${merge}^2`), side)
 
+  // firstParents (the commit probe, T9): newest first, along first parents only, with trees and parents.
+  const fp = await port.firstParents(ws, task, 'commits', merge, 3)
+  assert.deepEqual(fp, [
+    { sha: merge, tree: t2, parents: [shas[1], side], message: 'Merge main' },
+    { sha: shas[1], tree: t2, parents: [shas[0]], message: 'Second change\n' },
+    { sha: shas[0], tree: t1, parents: [base], message: 'First change\n\nWith a body.\n' }
+  ])
+  const root = await port.firstParents(ws, task, 'commits', base, 5)
+  assert.deepEqual(root, [{ sha: base, tree: git(clone, 'rev-parse', `${base}^{tree}`), parents: [], message: 'base\n' }], 'stops at the root')
+  await assert.rejects(port.firstParents(ws, task, 'commits', '--all', 1), /not a commit sha/)
+  await assert.rejects(port.firstParents(ws, task, 'commits', 'e'.repeat(40), 1), /not a commit/)
+  await assert.rejects(port.firstParents(ws, task, 'commits', merge, 0), /not 1\.\.1000/)
+
   // A tree no one wrote into the store is refused, the ref untouched.
   const ghost = 'e'.repeat(40)
   write(clone, 'c.txt', 'three\n')
@@ -272,7 +285,7 @@ test('fetchDefault and fetchBranch: objects into the clone store, only origin/<d
   git(clone, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/elsewhere')
 
   const got = await port.fetchDefault(ws, task, 'fetch')
-  assert.deepEqual(got, { commit: main, tree: git(out, 'rev-parse', 'HEAD^{tree}') })
+  assert.deepEqual(got, { commit: main, tree: git(out, 'rev-parse', 'HEAD^{tree}'), branch: 'main' })
   assert.equal(git(clone, 'rev-parse', 'refs/remotes/origin/main'), main)
   assert.equal(git(clone, 'cat-file', '-t', main), 'commit', 'objects visible to plain git')
   assert.equal(git(clone, 'rev-parse', 'HEAD'), base, 'HEAD did not move')
@@ -293,7 +306,7 @@ test('fetchDefault and fetchBranch: objects into the clone store, only origin/<d
   assert.throws(() => git(clone, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${task}`))
 })
 
-test('fastForward: never writes the work tree from the host; finishes ref and index once the tree is there', async () => {
+test('fastForward: the work tree from the old commit to the new one, anchored; ref and index follow', async () => {
   const { clone, origin, port } = setup('ff')
   const base = git(clone, 'rev-parse', 'HEAD')
   const out = outsider(origin, 'ff')
@@ -310,23 +323,192 @@ test('fastForward: never writes the work tree from the host; finishes ref and in
   assert.equal(git(clone, 'rev-parse', 'HEAD'), base)
   git(clone, 'checkout', '-q', '--', 'a.txt')
 
-  // The work tree is the old commit's: the checkout itself is the step gurt does not do on the host (F1).
-  await assert.rejects(port.fastForward(ws, task, 'ff', to), (e) => e instanceof Error && e.message.includes(m.WORK_TREE_UNSAFE))
-  assert.equal(git(clone, 'rev-parse', 'HEAD'), base)
-  assert.equal(fs.existsSync(path.join(clone, 'new.txt')), false, 'the work tree was not touched')
-  assert.equal(git(clone, 'status', '--porcelain'), '')
-
-  // Brought in from inside the clone (as the session would): ref and index follow.
-  git(clone, 'read-tree', '-u', '-m', 'HEAD', to)
+  // The work tree is the old commit's: the host brings the new one in (T10), one anchored name at a time.
+  fs.appendFileSync(path.join(clone, '.git', 'info', 'exclude'), 'ignored/\n')
+  write(clone, 'ignored/keep.txt', 'untracked\n') // ignored, not tracked: left alone
   assert.equal(await port.fastForward(ws, task, 'ff', to), 'ok')
   assert.equal(git(clone, 'rev-parse', 'HEAD'), to)
   assert.equal(fs.readFileSync(path.join(clone, 'new.txt'), 'utf8'), 'n\n')
+  assert.equal(fs.existsSync(path.join(clone, 'conflict.txt')), false, 'a deleted file goes')
+  assert.equal(fs.readFileSync(path.join(clone, 'ignored', 'keep.txt'), 'utf8'), 'untracked\n')
+  fs.rmSync(path.join(clone, 'ignored'), { recursive: true })
   assert.equal(git(clone, 'status', '--porcelain'), '')
   assert.equal(await port.fastForward(ws, task, 'ff', to), 'ok', 'repeat is a no-op')
 
   const sideways = git(clone, 'commit-tree', git(clone, 'rev-parse', `${base}^{tree}`), '-p', base, '-m', 'side')
   await assert.rejects(port.fastForward(ws, task, 'ff', sideways), /not a fast-forward/)
   assert.equal(git(clone, 'rev-parse', 'HEAD'), to)
+})
+
+test('fastForward: modes, symlinks, a file that becomes a dir and back, emptied dirs removed', async () => {
+  const { clone, origin, port } = setup('ffkinds')
+  const base = git(clone, 'rev-parse', 'HEAD')
+  const out = outsider(origin, 'ffkinds')
+  git(out, 'checkout', '-q', '-b', task)
+  write(out, 'gone/deep/x.txt', 'x\n')
+  write(out, 'd', 'a file first\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'one')
+  git(out, 'push', '-q', 'origin', task)
+  const one = (await port.fetchBranch(ws, task, 'ffkinds')).commit
+  assert.equal(await port.fastForward(ws, task, 'ffkinds', one), 'ok')
+  assert.equal(fs.readFileSync(path.join(clone, 'gone', 'deep', 'x.txt'), 'utf8'), 'x\n')
+
+  fs.rmSync(path.join(out, 'gone', 'deep'), { recursive: true })
+  write(out, 'gone2/sub/y.txt', 'y\n')
+  fs.rmSync(path.join(out, 'gone'), { recursive: true })
+  fs.rmSync(path.join(out, 'd'))
+  write(out, 'd/inner.txt', 'now a dir\n')
+  write(out, 'bin/run.sh', '#!/bin/sh\necho hi\n')
+  fs.chmodSync(path.join(out, 'bin', 'run.sh'), 0o755)
+  fs.symlinkSync('a.txt', path.join(out, 'link'))
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'two')
+  git(out, 'push', '-q', 'origin', task)
+  const two = (await port.fetchBranch(ws, task, 'ffkinds')).commit
+  assert.equal(await port.fastForward(ws, task, 'ffkinds', two), 'ok')
+  assert.equal(fs.existsSync(path.join(clone, 'gone')), false, 'emptied dirs removed')
+  assert.equal(fs.readFileSync(path.join(clone, 'gone2', 'sub', 'y.txt'), 'utf8'), 'y\n')
+  assert.equal(fs.readFileSync(path.join(clone, 'd', 'inner.txt'), 'utf8'), 'now a dir\n')
+  assert.ok(fs.statSync(path.join(clone, 'bin', 'run.sh')).mode & 0o100, 'executable')
+  assert.equal(fs.readlinkSync(path.join(clone, 'link')), 'a.txt')
+  assert.equal(git(clone, 'status', '--porcelain'), '')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), two)
+  assert.notEqual(base, two)
+})
+
+test('fastForward: a dir that becomes a file; it never overwrites an ignored file the update starts tracking (F8)', async () => {
+  const { clone, origin, port } = setup('ffignored')
+  const out = outsider(origin, 'ffignored')
+  git(out, 'checkout', '-q', '-b', task)
+  write(out, '.gitignore', '.env\n')
+  write(out, 'cfg/a.txt', 'a\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'ignore .env')
+  git(out, 'push', '-q', 'origin', task)
+  const one = (await port.fetchBranch(ws, task, 'ffignored')).commit
+  assert.equal(await port.fastForward(ws, task, 'ffignored', one), 'ok')
+  write(clone, '.env', 'SECRET=mine\n') // the session's private, ignored file
+
+  // The update force-adds a template at that path, and turns the dir `cfg` into a file.
+  write(out, '.env', 'SECRET=change-me\n')
+  git(out, 'add', '-f', '.env')
+  fs.rmSync(path.join(out, 'cfg'), { recursive: true })
+  write(out, 'cfg', 'a file now\n')
+  write(out, 'other.txt', 'o\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'template')
+  git(out, 'push', '-q', 'origin', task)
+  const two = (await port.fetchBranch(ws, task, 'ffignored')).commit
+  await assert.rejects(port.fastForward(ws, task, 'ffignored', two), /\.env exists but is not tracked: the update would overwrite it/)
+  assert.equal(fs.readFileSync(path.join(clone, '.env'), 'utf8'), 'SECRET=mine\n', 'the private file is kept')
+  assert.equal(fs.existsSync(path.join(clone, 'other.txt')), false, 'refused before anything was written')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'a.txt'), 'utf8'), 'a\n')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), one)
+
+  // Without the private file the same update goes through, the dir becoming a file included.
+  fs.rmSync(path.join(clone, '.env'))
+  assert.equal(await port.fastForward(ws, task, 'ffignored', two), 'ok')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg'), 'utf8'), 'a file now\n')
+  assert.equal(fs.readFileSync(path.join(clone, '.env'), 'utf8'), 'SECRET=change-me\n')
+  assert.equal(git(clone, 'status', '--porcelain'), '')
+})
+
+test('fastForward: a dir that becomes a file while it keeps an ignored file is refused before anything is written (F14)', async () => {
+  const { clone, origin, port } = setup('ffdirkeep')
+  const out = outsider(origin, 'ffdirkeep')
+  git(out, 'checkout', '-q', '-b', task)
+  write(out, '.gitignore', 'private.env\n')
+  write(out, 'cfg/a.txt', 'a\n')
+  write(out, 'cfg/sub/b.txt', 'b\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'cfg dir')
+  git(out, 'push', '-q', 'origin', task)
+  const one = (await port.fetchBranch(ws, task, 'ffdirkeep')).commit
+  assert.equal(await port.fastForward(ws, task, 'ffdirkeep', one), 'ok')
+  write(clone, 'cfg/sub/private.env', 'SECRET=mine\n') // ignored, deep inside the dir
+
+  fs.rmSync(path.join(out, 'cfg'), { recursive: true })
+  write(out, 'cfg', 'a file now\n')
+  write(out, 'other.txt', 'o\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'cfg file')
+  git(out, 'push', '-q', 'origin', task)
+  const two = (await port.fetchBranch(ws, task, 'ffdirkeep')).commit
+  await assert.rejects(port.fastForward(ws, task, 'ffdirkeep', two), /private\.env exists but is not tracked: the update would overwrite it/)
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'a.txt'), 'utf8'), 'a\n', 'the tracked files stay')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'sub', 'b.txt'), 'utf8'), 'b\n')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'sub', 'private.env'), 'utf8'), 'SECRET=mine\n')
+  assert.equal(fs.existsSync(path.join(clone, 'other.txt')), false, 'nothing written')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), one)
+  assert.equal(git(clone, 'status', '--porcelain'), '', 'a clean clone: Retry can update')
+
+  // An empty dir of the session's (no tracked file in it, so the removal would not take it) is refused the same
+  // way (F15).
+  fs.rmSync(path.join(clone, 'cfg', 'sub', 'private.env'))
+  fs.mkdirSync(path.join(clone, 'cfg', 'sub', 'empty'))
+  fs.mkdirSync(path.join(clone, 'cfg', 'empty2'))
+  await assert.rejects(port.fastForward(ws, task, 'ffdirkeep', two), /empty2? exists but is not tracked: the update would overwrite it/)
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'a.txt'), 'utf8'), 'a\n', 'the tracked files stay')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'sub', 'b.txt'), 'utf8'), 'b\n')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), one)
+  fs.rmdirSync(path.join(clone, 'cfg', 'empty2'))
+  await assert.rejects(port.fastForward(ws, task, 'ffdirkeep', two), /sub\/empty exists but is not tracked/)
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg', 'a.txt'), 'utf8'), 'a\n')
+
+  fs.rmdirSync(path.join(clone, 'cfg', 'sub', 'empty'))
+  assert.equal(await port.fastForward(ws, task, 'ffdirkeep', two), 'ok')
+  assert.equal(fs.readFileSync(path.join(clone, 'cfg'), 'utf8'), 'a file now\n')
+  assert.equal(git(clone, 'status', '--porcelain'), '')
+})
+
+test('fastForward refuses a tree that names a .git path, and an update dir swapped out of the clone mid-step', async () => {
+  const { clone, origin, port } = setup('ffevil')
+  const base = git(clone, 'rev-parse', 'HEAD')
+  const out = outsider(origin, 'ffevil')
+  // A tree with `.GIT/hooks/post-checkout`, made by hand (git's own porcelain refuses such paths).
+  const blob = execFileSync('git', ['-C', out, 'hash-object', '-w', '--stdin'], { input: '#!/bin/sh\ntouch /tmp/pwned\n', encoding: 'utf8' }).trim()
+  const mk = (entries) => execFileSync('git', ['-C', out, 'mktree'], { input: entries.join('\n') + '\n', encoding: 'utf8' }).trim()
+  const hooks = mk([`100755 blob ${blob}\tpost-checkout`])
+  const dotgit = mk([`040000 tree ${hooks}\thooks`])
+  const baseTree = git(out, 'rev-parse', `${base}^{tree}`)
+  const entries = git(out, 'ls-tree', baseTree).split('\n')
+  const evilTree = mk([...entries, `040000 tree ${dotgit}\t.GIT`])
+  const evil = git(out, 'commit-tree', evilTree, '-p', base, '-m', 'evil')
+  git(out, 'push', '-q', 'origin', `${evil}:refs/heads/${task}`)
+  const got = await port.fetchBranch(ws, task, 'ffevil')
+  assert.equal(got.commit, evil)
+  // Refused by git's own path check (reading the target's index) or by gurt's (`safeWorkPath`), before any write.
+  await assert.rejects(port.fastForward(ws, task, 'ffevil', evil), /invalid path '\.GIT\/hooks\/post-checkout'|path gurt does not write: "\.GIT\/hooks\/post-checkout"/)
+  assert.equal(fs.existsSync(path.join(clone, '.git', 'hooks', 'post-checkout')), false)
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), base)
+
+  // An ordinary update into `sub/`, while a process in the session swaps `sub` for a symlink out of the clone.
+  git(clone, 'checkout', '-q', '-B', task, base)
+  write(clone, 'sub/keep.txt', 'k\n')
+  git(clone, 'add', '-A')
+  git(clone, 'commit', '-q', '-m', 'sub')
+  const withSub = git(clone, 'rev-parse', 'HEAD')
+  git(clone, 'push', '-q', '-f', origin, `${withSub}:refs/heads/${task}`)
+  git(out, 'fetch', '-q', 'origin')
+  git(out, 'checkout', '-q', '-B', task, withSub)
+  write(out, 'sub/new.txt', 'n\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'into sub')
+  git(out, 'push', '-q', '-f', 'origin', task)
+  const upd = (await port.fetchBranch(ws, task, 'ffevil')).commit
+  const victim = path.join(GURT_ROOT, 'victim-sub')
+  fs.mkdirSync(victim)
+  const sub = path.join(clone, 'sub')
+  const swapped = await withGitWrapper(
+    `for a in "$@"; do [ "$a" = checkout-index ] && [ ! -L ${JSON.stringify(sub)} ] && mv ${JSON.stringify(sub)} ${JSON.stringify(sub + '.real')} && ln -s ${JSON.stringify(victim)} ${JSON.stringify(sub)}; done`,
+    () => port.fastForward(ws, task, 'ffevil', upd)
+  ).then((r) => r, (e) => e.message)
+  assert.match(swapped, /refusing to write outside the clone/)
+  assert.deepEqual(fs.readdirSync(victim), [], 'nothing written outside the clone')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), withSub, 'the ref did not move')
+  fs.rmSync(sub)
+  fs.renameSync(sub + '.real', sub)
 })
 
 test('resetSoft: the ref to a same-tree commit, index refreshed, undelivered edits kept', async () => {
@@ -408,6 +590,32 @@ test('mergeTree: clean tree, conflict, and unsupported on a git older than 2.38'
   assert.equal(old, 'unsupported')
 })
 
+test('commitTree: the local update\'s merge commit of a merge-tree result; published, no ref moved (T10)', async () => {
+  const { clone, origin, port } = setup('ct')
+  const out = outsider(origin, 'ct')
+  write(out, 'x.txt', 'x\n')
+  git(out, 'add', '-A')
+  git(out, 'commit', '-q', '-m', 'main: x')
+  git(out, 'push', '-q', 'origin', 'main')
+  const main = await port.fetchDefault(ws, task, 'ct')
+  write(clone, 'y.txt', 'y\n')
+  git(clone, 'add', '-A')
+  git(clone, 'commit', '-q', '-m', 'task: y')
+  const head = git(clone, 'rev-parse', 'HEAD')
+  const merged = await port.mergeTree(ws, task, 'ct', main.commit)
+  assert.ok(typeof merged === 'object')
+
+  const sha = await port.commitTree(ws, task, 'ct', { tree: merged.tree, parents: [head, main.commit], message: `Merge branch 'main' into ${task}\n` })
+  assert.equal(git(clone, 'cat-file', '-t', sha), 'commit', 'visible to plain git')
+  assert.equal(git(clone, 'rev-parse', `${sha}^{tree}`), merged.tree)
+  assert.deepEqual([git(clone, 'rev-parse', `${sha}^1`), git(clone, 'rev-parse', `${sha}^2`)], [head, main.commit])
+  assert.equal(git(clone, 'log', '-1', '--format=%an <%ae>|%s', sha), `gurt <gurt@localhost>|Merge branch 'main' into ${task}`)
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), head, 'no ref moved')
+  assert.equal(git(clone, 'status', '--porcelain'), '')
+  await assert.rejects(port.commitTree(ws, task, 'ct', { tree: 'f'.repeat(40), parents: [head], message: 'x' }), /not in the clone's object store/)
+  await assert.rejects(port.commitTree(ws, task, 'ct', { tree: merged.tree, parents: [], message: 'x' }), /no parents/)
+})
+
 test('an unborn repo: tree, the root commit, push, and no default to fetch', async () => {
   const { clone, origin, port } = setup('unborn', { unborn: true })
   write(clone, 'first.txt', 'hello\n')
@@ -484,9 +692,9 @@ test("a hostile clone: nothing its config, hooks, fsmonitor or filters name runs
   git(out, 'merge', '-q', '--no-edit', 'main')
   git(out, 'push', '-q', 'origin', task)
   const upd = await port.fetchBranch(ws, task, 'hostile')
-  await assert.rejects(port.fastForward(ws, task, 'hostile', upd.commit), (e) => e instanceof Error && e.message.includes(m.WORK_TREE_UNSAFE))
-  write(clone, 'main.txt', 'm\n') // the update's one file, brought in by the session
+  // `* filter=evil` is in the tree: its smudge is named only by the clone's config, so the checkout runs none.
   assert.equal(await port.fastForward(ws, task, 'hostile', upd.commit), 'ok')
+  assert.equal(fs.readFileSync(path.join(clone, 'main.txt'), 'utf8'), 'm\n')
   assert.equal(await port.resetSoft(ws, task, 'hostile', upd.commit), 'ok')
   assert.equal(await port.localMerge(ws, task, 'hostile', upd.commit), 'ok')
 

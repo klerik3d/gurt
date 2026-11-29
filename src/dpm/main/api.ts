@@ -1,5 +1,6 @@
 // DPM's public interface for the app (docs/requirements-delivery.md §12).
 import type { DeliveryView, DpmCommand, DpmConfig, QueueView, UnitView } from '../core'
+import { createDpmImpl } from './dpm'
 import type { DpmPorts } from './ports'
 
 /** Time, injectable for tests. */
@@ -38,6 +39,7 @@ export interface Dpm {
   onChange(fn: (e: { ws: string; task: string; repo: string }) => void): () => void
 }
 
-export function createDpm(_ports: DpmPorts, _opts?: { clock?: Clock }): Dpm {
-  throw new Error('not implemented')
+/** `warn`: where unreadable files are reported (default `console.warn`). */
+export function createDpm(ports: DpmPorts, opts?: { clock?: Clock; warn?: (msg: string) => void }): Dpm {
+  return createDpmImpl(ports, opts)
 }

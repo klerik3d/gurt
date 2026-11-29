@@ -492,6 +492,7 @@ interface DpmPorts {
     tree(ws, task, repo): Promise<{ head: string; tree: string; branchRef: string | undefined }>
     treeOf(ws, task, repo, commit): Promise<string>
     mergeBase(ws, task, repo, a, b): Promise<string | undefined>
+    firstParents(ws, task, repo, sha, count): Promise<{ sha; tree; parents: string[] }[]>  // read-only: the commit probe (T9)
     commitTrees(ws, task, repo, c: { parent: string; commits: { tree: string; message: string; extraParent?: string }[]; expectTree: string }): Promise<string[] | 'tree-moved'>
     push(ws, task, repo, sha: string, lease?: string): Promise<'ok' | 'rejected'>
     remoteHead(ws, task, repo): Promise<string | undefined>          // ls-remote refs/heads/<task> on the RepoConfig URL: the push probe
@@ -1160,6 +1161,70 @@ for the same gap.
 
 Tests: `dpm-main.test.mjs` (disk, torn tails, API refusals).
 
+Deviations (T8): `createDpm` lives in `main/dpm.ts`; `main/journals.ts` keeps
+per scope the session configs and per repo the deliveries, read lazily from
+disk on first use (`load` reads every scope with a session, plus the scopes
+the workspace queue names), and per workspace the queue file. Every write goes
+through `serial(key)` with `unitKey`, `configKey` or `queueKey`. T9's `decide`
+uses the same `unitKey` chain, so your entries and the engine's never
+interleave. `startDelivery` (the `start` entry of n+1) and `see` (what was
+last read of the clone) are for the engine. A broken middle line ends the
+delivery in memory only (`end stopped`, not written), as in RPM. `ws`, `task`
+and `repo` from IPC are checked before they reach a path: one segment each,
+`/` allowed in a scope name. `createDpm` also takes `warn`.
+
+**The views' facts** (T4's open point): the clone's head and tree are the ones
+DPM last read (`approve`, `adopt`, and in T9 the engine through `see`), else
+tip's. Before the first read the views therefore show "nothing undelivered".
+Everything else is asked now: `quiet` (the session manager's, plus `rpm.live`
+of every writer), the configs and `rpmEnabled` of the source sessions and the
+writers, `exists`, and `queueHead`, which is false while the repo's queue is
+paused.
+
+**Config** (§3). `setConfig` accepts known fields only (`requires` may be
+partial and is merged), and only for an existing executor (a draft too). It
+refuses `autoMerge` whenever the merged result requires no mark, which covers
+turning a `requires` off under `autoMerge` as well. A stored file is read
+field by field, and a bad field falls back to its default. A gone session's
+config is found in the scope it was last read from. Lifetime: `start()`
+subscribes `onCopied`, which copies a stored config, and `onDeleted`, which
+drops the file unless an open delivery of the scope has a source from that
+session. When a delivery ends, the gone sessions' configs it held are dropped
+(`goneConfigs`; T8's `stop` does this, T9–T11 do it on their ends). There is
+no sweep at `load`, so a restore that knows no sessions cannot delete configs.
+T9's engine adds its own subscriptions beside these.
+
+**approve.** Withdrawing needs an approval in the fold and nothing else. To
+approve, the unit has to be quiet before and after the git read, the working
+tree ≠ tip's tree, and the tree must not be approved already. The approval is
+of the tree read at that moment. **Open for T13**: the API has no "the tree I
+was shown" argument, so a change between the diff on screen and the click
+(Files view, terminal) would be approved unseen. T13 should add one (e.g. the
+tree in `DeliveryView`, passed back to `approve`), or the Approve control must
+re-read before it calls.
+
+**Commands** need the open delivery:
+- `pause`: refused when already paused.
+- `resume`: refused unless paused or called. Like any command, it lifts a call.
+- `retry`: refused unless called.
+- `adopt`: needs quiet, HEAD on `refs/heads/<task>`, a commit, and HEAD ≠
+  tip. It journals HEAD and `treeOf(HEAD)`, not the working tree.
+- `stop`: writes `end stopped` at once (by dpm) when no step runs. With a step
+  running, the engine interrupts it and ends the delivery (T9). Removing a
+  stopped delivery from the queue is T11's exit rule.
+
+**Queue.** The file is sanitized on read: broken repos are dropped, and bad or
+repeated items are left out. `queueMove` refuses an item that is not queued
+and a position outside `0..len-1`. `queuePause` is idempotent and creates the
+repo's entry when needed. Both emit `onChange` for the queued units and for
+every loaded unit of the workspace on that repo. `queue(ws).open` covers the
+scopes DPM knows of: loaded ones, those with a session, and those the queue
+names. A scope whose sessions are all gone and which is not queued is not
+listed until it is read. **Open for T12**: rename, delete and archive of a
+scope need a `Dpm` hook onto `Journals.forgetScope`. A renamed scope's
+journals also still name the old `task` in `start`. A single-session archive does not take the session's DPM config
+along.
+
 **T9 — engine: sources → commit → push → PR, recovery.**
 - `src/dpm/main/engine.ts`:
   - subscriptions (settled turns, `rpm.onChange`, `onQuiet`, deletes, copies);
@@ -1174,6 +1239,174 @@ Tests: `dpm-main.test.mjs` (disk, torn tails, API refusals).
 Tests (`dpm-engine.test.mjs`) with fake ports, a fake clock and scenario
 scripts, including crash between `step` and its result for each step.
 
+Deviations (T9): the engine is `Engine` in `main/engine.ts`. `next`'s facts
+are built by `main/facts.ts`, shared with the views. Per unit, every decision
+and write goes through `Journals.serial(unitKey)`, the keyed chain T8 built,
+which your entries take too. DPM may not import `src/main/keyedChain.ts`
+(pm-boundaries), and the semantics are the same. The copy and delete
+subscriptions moved from `dpm.ts` into the engine. A delete is also a boundary
+for the scope's open units. Your entries are boundaries, and `dpm.ts` awaits
+them: approve, every command, and `setConfig` for the units it touches.
+
+**A new port call.** `GitPort.firstParents(ws, task, repo, sha, count)`
+(read-only, `rev-list --first-parent`, each message read raw with `cat-file`).
+The commit probe needs the commits of a step whose result was lost.
+
+**New entry fields** (§10). `step.head` and `step.config` on a commit step:
+the clone's HEAD when it is journaled, and the effective config decided with
+the chain. `committed` carries that config, and so does a commit the probe
+finds after a restart, whatever the sessions' configs are by then.
+`call.remote`: for `external`, the remote branch's sha DPM saw.
+
+**The commit probe** takes the branch for DPM's commits only when all of these
+hold:
+- HEAD has moved since the step (`step.head`). A commit that was there before
+  the step, such as an executor's own commit of the same tree on tip, is never
+  taken for DPM's, whatever its message (§5.1);
+- each commit's tree and message are the chain's, in order;
+- tip is the oldest commit's first parent, and `onto` a merge commit's second
+  parent.
+
+The `step` entry has no `onto`. So whether the step was a merge commit is
+worked out again from the fold (`onto`, and s₁.baseTree ≠ tip's tree), as
+coverage decided it. The probe journals `committed` with the chain's config
+recomputed now.
+
+**Probes.** Recover probes only steps of an earlier process. The engine listens
+before the sweep, so a live event can start a step during recovery. Steps this
+engine journaled are remembered and never probed: their effects are still
+running. When the effect is there, the probe journals the result entry
+(comment «found … after a restart»). When it is not, or the probe throws, it
+journals `fail interrupted`. The next decision then repeats the step only if
+it still holds (quiet, approval, …). A running T10/T11 step is left as it is,
+with a log line. A `command stop` anywhere in the open delivery's journal
+means the delivery is over, even without its `end`. This covers a crash after
+the stop's `fail interrupted`, and a source replayed behind the stop. Recover,
+every decision and every new source first carry it out (`end stopped`), and
+nothing more is done for that delivery.
+
+**Sources.**
+- A turn's tree is read as soon as its settle arrives (`git.tree`), outside
+  the unit's queue, so it never waits behind a step's git or network work. A
+  writer that edits the clone in the moment between the settle and that read
+  can still land in the source. `SettledTurn` carries no tree, so only the
+  session manager could close that gap. A turn replayed by recover is read
+  then.
+- These are not sources:
+  - a turn that left the repo at its checkpoint's tree;
+  - a turn with no checkpoint of the repo (warned);
+  - a mark whose base tree is its tree.
+- A turn or mark is read only when it could be recorded: a delivery is open or
+  waiting to open, or some writer of the clone delivers (that writer's
+  delivery may be opening in the queue at this moment, and once it is open,
+  every writer's sources are recorded). Whether it is recorded is decided in
+  the queue. A clone with no delivering writer costs no reads.
+- A source is recorded once per unit, by id, across all its deliveries.
+- A mark source reads the clone when it is recorded (T5's open point: that
+  writes the working tree's objects). If the clone is at another tree then, a
+  warning says the mark's tree may be missing from the store.
+- `rpm.onChange` is a boundary only when it brings a mark, or the run is no
+  longer live (quiet).
+- `recover` replays, per executor, `lastSettled` (by the turn-source rules)
+  and the last mark. Both go through the same path, so either may open a
+  delivery.
+
+**Opening a delivery.**
+- `delivered` is computed from `git.fetchDefault`. It is the only port that
+  gives the origin default's sha, and `mergeBase` takes shas. A fresh ref is
+  an ancestor too. The fetch publishes `refs/remotes/origin/<default>` into the
+  clone, a host write, so it runs under the clone hold (§9). Reading the
+  clone's own stale ref instead would take an agent-writable ref as the base
+  (§8). While the clone is not quiet, the delivery waits to open with its
+  sources, and the next boundary (`onQuiet`, a delete, …) opens it.
+- An empty remote («no HEAD symref») counts as "no such ref", so `delivered`
+  is s₁.base.
+- Any other fetch failure opens nothing, because s₁.base may be an agent's
+  commit (§5.1). The delivery waits to open: every source that comes meanwhile
+  (from any writer) is kept, in order. They are all journaled when it opens,
+  from the first of them, either by the next source or by a retry after
+  1 min, doubling up to 30 min. They are kept on disk too, in
+  `<scope>/dpm/units/<repo>/waiting.json` (durable, each source checked
+  field by field on read), because there is no `start` entry to journal them
+  into yet. The file is removed only once every source is journaled. Recover
+  restores them before it replays the last turn and mark per executor, and
+  the sweep tries to open the delivery. A crash between the `start` entry and
+  its sources is repaired: the sources missing from the journal are appended
+  from the file.
+- Unrelated history (no merge-base) gives s₁.base, with a warning.
+- After a `merged` delivery, n+1 starts from its `reset` commit (T11 writes
+  it). After any other end, it starts from the merge-base, like delivery 1. A
+  source that begins at the stopped delivery's tree is then `uncovered`
+  (Adopt).
+- While the method is `blocked`, sources are not recorded either, so the
+  first source after it may be `uncovered` too.
+
+**commit.** `wrong-branch` is decided from the clone read at the decision,
+before any `step` entry. A refused hold gives `fail not-quiet`. A throw from
+`commitTrees` gives `fail git` + `call git-failed`. A merge commit names the
+chain's last source.
+
+**push.** It takes no hold: it writes nothing into the clone. A rejection
+gives `fail git` + `call external`, since `FailReason` has nothing closer. The
+call records the remote's sha, read right after the rejection, as `remote`
+(also in the detail). The lease is always a sha already in the journal, never
+one read just before the push:
+- after `retry` (the last command): the `remote` of the `external` call before
+  it, or the forge head that raised it (T10's polls). That is what you were
+  shown and chose to push over. A push that landed after it is refused, and
+  you are called again with the new sha. The last pushed sha would always be
+  refused here, because the remote has moved;
+- otherwise (`adopt`): the last pushed sha;
+- with nothing pushed yet: no lease. It is a plain push, which a remote branch
+  that is not an ancestor refuses (`external`, with its sha recorded for a
+  retry).
+
+**open-pr.** It calls `openPr` directly; the port reuses an open PR of the
+head. `findPr` is only the probe, and a closed PR of the head is not reused.
+A `ForgeError` with `retry` gives `fail forge`, with the wait in its detail.
+It calls nobody and makes no decision until the timer fires (60 s, doubled,
+capped at 30 min, reset by a forge step that worked). The backoff is set, and
+reset, only together with the step's own result entry, while that step is
+still the running one. A stale answer, such as a stopped delivery's, never
+holds up the unit's next delivery. Any other failure gives
+`fail forge` + `call forge-failed`.
+
+**Approval.** The engine journals `unapprove` (by dpm, with a comment) at any
+boundary whose clone read finds another tree than the approval's (T3). It reads
+the clone at every boundary, including while the delivery is paused, called or
+running a step, so an approval never survives a tree DPM saw. A change made
+and undone between two boundaries (the Files view raises no event) is not seen.
+
+**Notifications and chat lines.**
+- `needs-approval` fires once per (delivery, tree), every tree notified being
+  remembered, so an earlier tree coming back is not notified again. This is
+  kept in memory, so a restart may notify once more.
+- `pr-opened`.
+- `called` carries the chat line's summary. A `blocked` method notifies
+  `called` once per reason (in memory, T2).
+- Notifications point at the last source's session while it exists.
+- Lines: `committed` goes to every session of the chain, `pr-opened` to the
+  first chain's sessions, `called` to the last source's session.
+
+**Adopt is refused while a step runs** (T8's refusals gain this one). A push
+of the old tip, its `pushed` result (which clears `force`) and its probe after
+a restart are all about the tip the step started from. Adopt waits until the
+step is done.
+
+**Stop with a step running** journals `fail interrupted` («stopped by you»),
+then `end stopped`, in the same write as the command. Cancelled steps are
+remembered per unit: a step key is unique only within its unit. The running
+effect is not killed. It finishes and its result is dropped. A ref move or a push it
+made stays; the delivery is over.
+
+**Not yet.** These decisions are logged as one `warn` line per unit and
+decision, and nothing is journaled:
+- `rerun`, `fix`, `update`, `end closed` (T10);
+- `merge`, `reset`, `end merged` (T11).
+
+`dpm-main.test.mjs` follows: approve and adopt are now followed by the
+engine's step, and stop with a step running ends the delivery.
+
 **T10 — engine: watch and fixes.**
 - the poller (§5.3 cadence, backoff, app-running only);
 - rerun / fix(ci) / fix(conflict) with `setBaseOverride` and `onto`;
@@ -1185,6 +1418,242 @@ scripts, including crash between `step` and its result for each step.
 - probes for these steps.
 
 Tests: engine scenarios.
+
+Deviations (T10):
+
+**The poller.**
+- Each unit has one timer, armed after every decision and at `start`. It runs
+  only while the engine runs, for an open `pr` delivery with a PR, and not
+  while it is paused.
+- It polls after 60 s while there are no facts since the last push, update or
+  rerun, while checks are pending, while `mergeable` is `unknown`, while a step
+  runs, or while the delivery is in its repo's queue order. Otherwise it polls
+  after 10 min.
+- Every poll is a boundary, even when nothing changed, because ci-timeout
+  needs time to pass. Polls go on while you are called.
+- At most one poll per unit is in flight. No timer is armed until it is back,
+  and its end arms the next one. A `poll` entry journaled after it started
+  also makes its answer stale, so an older answer never replaces newer facts
+  (review F12).
+- A poll in flight records nothing when, by the time it answers, its delivery
+  was paused, ended or stopped, or the engine was stopped (`stop` counts a
+  generation). That holds for a result and for a failure's call alike
+  (review F4).
+- `view` runs outside the unit's queue. If a push, update, rerun or step lands
+  while it is in flight, the result is dropped, because it may be the old
+  head's.
+- Failures in a row stretch the interval: 60 s, doubled, capped at 30 min. An
+  auth or rate-limit failure calls nobody. Any other failure calls you
+  `forge-failed` once. There is no `fail` entry, because a poll is not a step.
+
+**rerun.** The runs come from `failed[].run`, each rerun once. With no run id
+known, `rerun` is journaled with `runs: []` and the head counts as rerun. It
+has no probe: `fail interrupted`, then it is repeated.
+
+A rerun that fails part-way journals its progress in the `fail` entry. This is
+the new field `fail.rerun {head, runs}` (§10). A later try of that head skips
+those runs, and its `rerun` entry lists them all (review F5). A crash mid-step
+leaves no such record, and the repeat reruns every run.
+
+**fix.**
+- Who gets it is decided before the step. With nobody, you are called
+  (`session-gone`) and no step is journaled.
+- The last source's session gets the message only while it is `started`, the
+  only state T7's `send` accepts (review F9):
+  - while it is `queued` or `starting`, the fix waits without a step, and the
+    quiet boundary after its start decides again;
+  - in `draft` (a failed start), it is treated like a gone session: a draft.
+- A draft is copied from:
+  - the latest source's session that still writes the repo;
+  - else a started writer;
+  - else any writer.
+
+  The brief's prompts are `userPrompts` of the delivery's source sessions and
+  of the copied one, without repeats.
+- A conflict fix first runs `fetchDefault`, under the hold and only while
+  quiet (otherwise the quiet boundary decides again). The step entry then
+  carries `onto` and `branch` (new fields, §10), so the message, the `fix`
+  entry and RPM's override name the same commit after a restart.
+  `git.fetchDefault` also answers `branch`, the default branch's name: the
+  message names it, and so does the local update's merge commit.
+- A failed fetch calls `git-failed`, with no step.
+- The `fix` entry is written after the send, so a fix is open only once its
+  message is queued. The message's chat line (`fixSent`) carries the step's
+  seq.
+- A send or draft that throws is journaled as `fail interrupted`. For example,
+  T7's `send` refuses a session that is not `started`. Nobody is called: the
+  unit backs off (60 s, doubled, capped at 30 min) and decides again, which may
+  then go to a draft.
+- A drafted fix:
+  - gets no base override (the draft's turn carries no key) and no send;
+  - calls `session-gone`, whose notification points at the draft;
+  - is answered by the draft's first settled turn, whatever its origin. Until
+    you start the draft, the delivery stays `busy`.
+
+**The answer.**
+- A settled `dpm` turn with the open fix's key, on the fix's session, answers
+  it. The answer is journaled before that turn's source.
+- A turn that settled before the `fix` entry was written (a fast turn, or the
+  probe) answers it as soon as the entry is written.
+- At any boundary, an open fix that no turn can answer any more is answered
+  `cancelled` (with a comment), which calls you `fix-no-change`. That is the
+  case when:
+  - its session is gone (for a draft: the draft was deleted);
+  - `sent` answers `unknown` (Esc dropped the queued message, T7).
+- On recover:
+  - a `lastSettled` turn that answers the fix is journaled;
+  - a message the restart made the session manager forget (`sent` unknown) is
+    built again (a CI fix's log is read again) and sent under its key.
+
+**The conflict fix's mark source** (review F11). A drafted fix's start turn
+matches no base override, so its mark is based on the checkpoint. A mark of
+the session a conflict fix went to gets `base = onto` while all of these hold:
+no source of that session followed the fix, and the mark's head descends from
+`onto`. So the commit is the merge `[tip, onto]`. RPM reviewed tip → tree,
+which is the merge commit's first-parent diff, and not the full PR diff that
+§15.4 names.
+
+**The conflict fix's turn source.** A turn that answers a conflict fix, and
+whose HEAD descends from `onto` (the agent merged it), gets `base = onto`.
+A restart between the `answer` and that turn's `source` replays the turn after
+its answer. So the fix is found answered or not: by its key for a `dpm` turn;
+for a draft, while no source of the draft followed the fix (review F6).
+This is what RPM's override does for a mark. So coverage starts the chain at
+`onto`, and §5.1 makes the merge commit `[tip, onto]`. A turn that did not
+merge `onto` keeps its checkpoint base. It becomes a plain commit, and the next
+poll decides again.
+Recovery replays settled turns before it probes the steps. So a `dpm` turn
+that took a conflict fix's message before the `fix` entry was written finds no
+fix yet. It then takes `onto` from the running fix step whose key it carries
+(review F13). A draft needs no such case: it runs no turn before its `fix`
+entry, because only you start it, and only while the app runs.
+
+**update** (pr).
+- It runs `view` first. A head off the pushed sha is taken for an earlier
+  try's update only after a half-done update (below): then `updateBranch` is
+  not called again. Otherwise it is `external`, with that head as `remote`
+  (review F3: a push that lands between the poll and the step).
+- Then, under the hold:
+  - `fetchBranch`;
+  - **the update check** (`notAnUpdate`, review F3), which takes the new head
+    for DPM's update only when all of these hold. Otherwise it is `external`,
+    with the head as `remote`:
+    - it has two parents, the first the pushed sha;
+    - the second parent is on the default branch (`fetchDefault`, then
+      `mergeBase`);
+    - its tree is `mergeTree(second parent, ours = pushed sha)`.
+
+    `git.mergeTree` gained the optional `ours` for this. A git older than 2.38
+    skips the tree comparison, with a warning.
+  - `fastForward`.
+- A missing remote branch calls `external`. A head that did not move calls
+  `forge-failed`. A throw calls `git-failed`.
+- **The half-done update** (`halfUpdate`): the last update step since the last
+  push, commit or update failed for another reason than a conflict. Its forge
+  part may be done. The `external` that the moved head brings resumes the
+  update instead (the clone part only), while either holds:
+  - the clone is still at tip;
+  - the clone's HEAD already is the PR's head, because you brought the update
+    in from inside the session (review F2).
+
+**The working tree is written by the host now** (review F1; this closes T5's
+WORK_TREE_UNSAFE, and the constant is gone). When the work tree is still the
+old commit's tree, `fastForward` writes it:
+- `diff-tree -r --no-renames` old → new gives the changed paths;
+- `checkout-index --prefix=<scratch>/` writes the new files into the scratch
+  dir, with filters from the host's config only;
+- `publish` installs them, anchored like the refs. Its child `chdir`s into
+  each directory and checks `realpath('.')`. Deletes are an `unlink` of a
+  relative name, and dirs left empty go by `rmdir`. Each write is a temp file
+  (`O_EXCL|O_NOFOLLOW`, or a symlink), then a `rename` onto its relative name.
+  The executable bit is kept;
+- the snapshot is taken again. Only if it is the new tree do the index and the
+  ref follow. Otherwise the answer is `tree-moved`, and the ref stays.
+
+Refused: any path component that git would take for its own dir (`.git` in
+any case, trailing dots or spaces, ignorable code points; `safeWorkPath`), and
+submodules. Ignored and untracked files stay.
+
+**A path the update starts tracking is never written over** (review F8). The
+session may have an untracked or ignored file there, such as a private `.env`
+when the default branch force-adds a template. So:
+- every such path is checked to be absent before anything is written;
+- it is installed with `link` (a symlink with `symlink`), which fails on
+  anything there instead of replacing it;
+- a dir that becomes a file passes only when it holds nothing but the tracked
+  files the deletes remove, and dirs of only such files (symlinks not
+  followed). An ignored or untracked file anywhere in it is refused before the
+  deletes run (review F14). So is an empty dir of the session's: the removal
+  takes only the parents of the deleted files, so it would keep that dir
+  (review F15). Otherwise the tracked files would be gone while
+  HEAD and the index stay, and Retry would find a dirty clone;
+- a tracked file to replace or delete that has become a directory is refused
+  in the same check, not halfway through.
+
+The step then throws «… exists but is not tracked: the update would overwrite
+it» (`git-failed`), and the clone is left as it was. The checks before and
+after the write take the working tree from the target commit's index too, so
+a tracked path that matches `.gitignore` counts. A directory swapped for a symlink
+out of the clone while the step runs fails the step: nothing is written there.
+The read side (`add -A` by path, T5) is unchanged.
+
+**update** (local, §7).
+- Under one hold: `fetchDefault`, `mergeTree`, then the new port call
+  **`git.commitTree(ws, task, repo, {tree, parents, message})`**, then
+  `fastForward`. `commitTree` publishes the commit object only and moves no
+  ref, which closes T5's open point.
+- The merge commit is `[tip, origin default]`, «Merge branch '<default>' into
+  <task>».
+- `conflict` and `unsupported` journal `fail conflict`, and `next` answers
+  fix(conflict).
+- `updated` clears `seen.local.behind`. Filling `behind` stays T11's work
+  (`localMerge`'s answer). The test sets it through `Journals.see`.
+- `behind` lives in memory only, so the local update probe that finds no
+  update sets it again after its `fail interrupted`. The next decision then
+  repeats the update instead of merging (review F7).
+
+**Host writes only while quiet.** update, reset and fix(conflict) start no step
+while the clone is not quiet. The quiet boundary decides again, so a refused
+hold cannot loop.
+
+**reset and end** are here, because "merged outside DPM" needs them.
+- The commit is `merged` (T11), else the forge's `mergeCommit`, else tip
+  (local).
+- Under the hold: `fetchDefault`, then `resetSoft` (pr). A different tree is
+  `fail git` + `call external`. No merge commit calls `git-failed`.
+- `end merged` and `end closed` send their chat line to the sources'
+  sessions, notify `merged`/`closed`, sweep the configs, and stop the polls.
+- A merged branch that is still on the remote makes delivery n+1's first push
+  a non-fast-forward (`external`). T11 deletes its own branches; a PR merged on
+  the forge without deleting the branch keeps it.
+
+**Calls from `next` carry a detail**:
+- `fix-limit`: the count;
+- `fix-no-change`: the outcome;
+- `ci-timeout`: the minutes;
+- `changes-requested`;
+- `external`: the PR's head as `remote`, which `retry` leases on (§5.2).
+
+**Probes.**
+- rerun: `fail interrupted`, repeated.
+- fix: when `sent(key)` on the recipient of now is not `unknown`, the `fix`
+  entry is journaled («found queued after a restart»). Otherwise the effect is
+  repeated under the same key (`send` and `draftExecutor` are idempotent by
+  it), with no `fail` entry.
+- update: found only when the clone's HEAD left the base (pushed sha; local:
+  tip), has the clone's tree, is the PR's head (pr), and passes the update
+  check (`notAnUpdate`, with the base as first parent). The check runs under
+  the hold, since it fetches the default branch. Otherwise `fail interrupted`
+  (review F10: a collaborator's push the clone was moved to while gurt was
+  down is not taken). The next try resumes, with the same check.
+- reset: found when the clone's HEAD is the merge commit.
+
+"Not yet" is now only `merge` (T11).
+
+**Tests.** `dpm-engine.test.mjs` gained the T10 scenarios. The local update
+builds `Engine` and `Journals` directly (exported to the test bundle only),
+since only T11's merge fills `Facts.local`. `dpm-git.test.mjs` covers
+`commitTree` and `fetchDefault`'s `branch`.
 
 **T11 — engine: merge queue.**
 - the queue (§6: entry/exit, order, pause, head-only);

@@ -5,9 +5,10 @@
 //   - git writes nothing into the clone: new objects (commits, fetched packs, work-tree snapshots), refs
 //     (`refs/heads/<task>`, `refs/remotes/origin/<default>`) and the index are published by `publish`, whose
 //     writes are anchored inside the clone (lock file + rename for refs and index). HEAD is read by hand;
-//   - the working tree is never written by the host yet: git's checkout writes by path, which a running agent
-//     process can redirect out of the clone (T5 deviations). `fastForward` only finishes when the working
-//     tree already is the target's;
+//   - the working tree is written by `fastForward` only, under the engine's hold and only while it is the
+//     old commit's tree: not by git's checkout, which writes by path (a running agent process could redirect
+//     it out of the clone, T5 deviations), but by `publish`, anchored like the refs (T10). The new files are
+//     checked out into the scratch dir first (host filters only), then installed one relative name at a time;
 //   - the remote URL comes from `RepoConfig`, the credential from `hostGitAccess`, the default branch from
 //     `ls-remote --symref <url> HEAD` — never from the clone's remotes;
 //   - push and merge go by sha.
@@ -26,6 +27,7 @@ import {
   publish,
   readRef,
   safeRefName,
+  safeWorkPath,
   snapshotTree,
   type Git,
   type Isolated
@@ -38,11 +40,8 @@ const NET_MS = 180_000
 
 const COMMITISH = /^[0-9a-f]{4,64}$/i
 
-/** §8's fast-forward of the working tree, stopped short (T5 deviations, review F1). */
-export const WORK_TREE_UNSAFE =
-  "fastForward: gurt does not write a clone's working tree from the host yet — git's checkout writes by path, " +
-  'which a process left running in the session could redirect out of the clone. The update is on the branch; ' +
-  'bring it into the working tree from inside the session, then retry'
+/** Paths per `checkout-index` call (argv stays short). */
+const CHECKOUT_BATCH = 200
 
 /** What the remote calls need: the URL from `RepoConfig` and the resolved access. */
 export interface DpmRemote {
@@ -91,6 +90,42 @@ async function treeOfCommit(git: Git, commit: string): Promise<string> {
 async function emptyTree(git: Git): Promise<string> {
   await git(['read-tree', '--empty'], { workTree: false })
   return (await git(['write-tree'], { workTree: false })).trim()
+}
+
+/**
+ * §8 fast-forward of the working tree from tree `from` to tree `to` (T10): the changed paths of
+ * `diff-tree`, the new files checked out into the scratch dir (`checkout-index --prefix`, host config only),
+ * then installed by `publish` — anchored, one relative name at a time, never through a `.git` component.
+ * Leaves the throwaway index at `to`. Submodules are refused.
+ */
+async function writeWorkTree(iso: Isolated, from: string, to: string): Promise<void> {
+  const { git } = iso
+  const raw = await git(['diff-tree', '-r', '-z', '--no-renames', '--raw', from, to], { workTree: false, timeoutMs: LOCAL_MS })
+  const parts = raw.split('\0')
+  const deletes: string[] = []
+  const writes: string[] = []
+  /** Paths the old tree did not track: nothing of the session's there may be overwritten. */
+  const fresh = new Set<string>()
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const head = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([ADMT])$/.exec(parts[i] ?? '')
+    const p = parts[i + 1] ?? ''
+    if (!head) throw new Error(`diff-tree: unexpected line ${JSON.stringify(parts[i])}`)
+    if (!safeWorkPath(p)) throw new Error(`the update names a path gurt does not write: ${JSON.stringify(p)}`)
+    const [, oldMode, newMode, status] = head
+    if (oldMode === '160000' || newMode === '160000') throw new Error(`the update changes the submodule ${p}: not supported`)
+    if (status === 'D') deletes.push(p)
+    else writes.push(p)
+    if (status === 'A') fresh.add(p)
+    // A file that becomes a dir (or a dir a file) shows as a delete plus an add: the delete runs first.
+  }
+  const prefix = path.join(iso.scratch, 'checkout') + path.sep
+  if (writes.length) {
+    await git(['read-tree', to], { workTree: false })
+    for (let i = 0; i < writes.length; i += CHECKOUT_BATCH) {
+      await git(['checkout-index', '-f', `--prefix=${prefix}`, '--', ...writes.slice(i, i + CHECKOUT_BATCH)], { workTree: true, timeoutMs: LOCAL_MS })
+    }
+  }
+  await publish(iso, { work: { deletes, writes: writes.map((p) => ({ path: p, src: prefix + p, ...(fresh.has(p) && { fresh: true }) })) } })
 }
 
 async function isAncestor(git: Git, a: string, b: string): Promise<boolean> {
@@ -214,6 +249,35 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
       })
     },
 
+    async firstParents(ws, task, repo, sha, count) {
+      if (!Number.isInteger(count) || count < 1 || count > 1000) throw new Error(`firstParents: count ${count} is not 1..1000`)
+      return onClone(ws, task, repo, async ({ git }) => {
+        // rev-list, not log: no pretty/signature config of the host's can change the output.
+        const out = await git(
+          ['rev-list', '--first-parent', `--max-count=${count}`, '--format=%T %P', `${await commitOf(git, commitish(sha, 'firstParents'))}`, '--'],
+          { workTree: false }
+        )
+        const commits: { sha: string; tree: string; parents: string[]; message: string }[] = []
+        let at: string | undefined
+        for (const line of out.split('\n')) {
+          const head = /^commit ([0-9a-f]+)$/.exec(line)
+          if (head) at = head[1]
+          else if (at && line.trim()) {
+            const [tree = '', ...parents] = line.trim().split(' ')
+            commits.push({ sha: at, tree, parents, message: '' })
+            at = undefined
+          }
+        }
+        // The message as stored: the raw object after its headers (no pretty format, no encoding of the host's).
+        for (const c of commits) {
+          const raw = await git(['cat-file', 'commit', c.sha], { workTree: false })
+          const at = raw.indexOf('\n\n')
+          c.message = at < 0 ? '' : raw.slice(at + 2)
+        }
+        return commits
+      })
+    },
+
     async commitTrees(ws, task, repo, c) {
       const last = c.commits[c.commits.length - 1]
       if (!last) throw new Error('commitTrees: no commits')
@@ -276,7 +340,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
           if (!safeRefName(tracking)) throw new Error(`not a branch name: "${def}"`)
           const got = await fetchInto(iso, cfg.url, `refs/heads/${def}`, [await readRef(iso.cloneGit, tracking)])
           await publish(iso, { objects: true, refs: [{ ref: tracking, sha: got.commit }] })
-          return got
+          return { ...got, branch: def }
         },
         access
       )
@@ -307,13 +371,18 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         if (old && !(await isAncestor(git, old, target))) throw new Error(`${target} is not a fast-forward of ${old}`)
         const oldTree = old ? await treeOfCommit(git, old) : await emptyTree(git)
         const newTree = await treeOfCommit(git, target)
+        // The work tree as each commit would record it: from the old commit's index (what it holds now), and from
+        // the target's (a path the target tracks counts even when ignored, e.g. a force-added template).
         const now = await snapshot(iso, old)
-        if (now !== newTree) {
+        if (now !== newTree && (await snapshot(iso, target)) !== newTree) {
           if (now !== oldTree) return 'tree-moved'
-          throw new Error(WORK_TREE_UNSAFE)
+          // The work tree is the old commit's: bring the new one in (anchored), then look again. A change made
+          // meanwhile (a process left running in the session) leaves the ref where it was: tree-moved.
+          await writeWorkTree(iso, oldTree, newTree)
+          if ((await snapshot(iso, target)) !== newTree) return 'tree-moved'
         }
-        // The working tree already is the target's (brought in from inside the clone, or a step repeated after
-        // a crash): only the index and the ref are left, and those are anchored writes.
+        // The working tree is the target's now (or already was: brought in from inside the clone, or a step
+        // repeated after a crash): the index (the snapshot's, with stat data) and the ref, anchored.
         await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
         return 'ok'
       })
@@ -332,6 +401,29 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
         return 'ok'
       })
+    },
+
+    async commitTree(ws, task, repo, c) {
+      if (!c.parents.length) throw new Error('commitTree: no parents')
+      const { access } = await remoteOf(ws, repo)
+      return onClone(
+        ws,
+        task,
+        repo,
+        async (iso) => {
+          const { git } = iso
+          const type = (await git(['cat-file', '-t', commitish(c.tree, 'tree')], { okCodes: [0, 1, 128], workTree: false })).trim()
+          if (type !== 'tree') throw new Error(`tree ${c.tree} is not in the clone's object store`)
+          const parents: string[] = []
+          for (const p of c.parents) parents.push('-p', await commitOf(git, commitish(p, 'parent')))
+          const msg = path.join(iso.scratch, 'message')
+          await fs.writeFile(msg, c.message)
+          const sha = (await git([...(await identityArgs(git)), 'commit-tree', c.tree, ...parents, '-F', msg], { workTree: false, timeoutMs: LOCAL_MS })).trim()
+          await publish(iso, { objects: true })
+          return sha
+        },
+        access
+      )
     },
 
     async localMerge(ws, task, repo, sha) {
@@ -353,16 +445,19 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
       )
     },
 
-    mergeTree(ws, task, repo, onto) {
+    mergeTree(ws, task, repo, onto, ours) {
       return onClone(ws, task, repo, async (iso) => {
         const { git } = iso
-        requireBranch(iso, task)
-        if (!iso.head.sha) throw new Error('mergeTree: the branch has no commit')
+        if (ours === undefined) {
+          requireBranch(iso, task)
+          if (!iso.head.sha) throw new Error('mergeTree: the branch has no commit')
+        }
+        const mine = ours === undefined ? iso.head.sha : await commitOf(git, commitish(ours, 'mergeTree'))
         const version = /(\d+)\.(\d+)/.exec(await git(['version'], { workTree: false }))
         if (!version || Number(version[1]) < 2 || (Number(version[1]) === 2 && Number(version[2]) < 38)) return 'unsupported'
         const other = await commitOf(git, commitish(onto, 'mergeTree'))
         let code: number | null = null
-        const out = await git(['merge-tree', '--write-tree', '--no-messages', iso.head.sha, other], {
+        const out = await git(['merge-tree', '--write-tree', '--no-messages', mine, other], {
           okCodes: [0, 1],
           timeoutMs: LOCAL_MS,
           exitCode: (c) => (code = c)

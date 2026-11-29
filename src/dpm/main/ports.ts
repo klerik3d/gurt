@@ -91,6 +91,16 @@ export interface GitPort {
   tree(ws: string, task: string, repo: string): Promise<{ head: string; tree: string; branchRef: string | undefined }>
   treeOf(ws: string, task: string, repo: string, commit: string): Promise<string>
   mergeBase(ws: string, task: string, repo: string, a: string, b: string): Promise<string | undefined>
+  /** Read-only: up to `count` commits from `sha` back along first parents, newest first, each with its tree,
+   *  parents and message (as stored). The commit probe (§12, T9): the commits a `commit` step made whose result
+   *  was not journaled. */
+  firstParents(
+    ws: string,
+    task: string,
+    repo: string,
+    sha: string,
+    count: number
+  ): Promise<{ sha: string; tree: string; parents: string[]; message: string }[]>
   /** §5.1: commit-tree each one on the previous, then move the branch ref and the index — unless the
    *  working tree no longer equals `expectTree`. Returns the new shas. */
   commitTrees(
@@ -104,8 +114,9 @@ export interface GitPort {
   /** Read-only: `refs/heads/<task>` on the RepoConfig URL (`ls-remote`), undefined when it does not exist.
    *  The push probe (§12): a push whose result was not journaled happened iff this is the step's sha. */
   remoteHead(ws: string, task: string, repo: string): Promise<string | undefined>
-  /** Into `refs/remotes/origin/<default>` of the clone. */
-  fetchDefault(ws: string, task: string, repo: string): Promise<CommitTree>
+  /** Into `refs/remotes/origin/<default>` of the clone. `branch`: the default branch's name (`ls-remote --symref`),
+   *  for the fix(conflict) message and the local update's merge commit (T10). */
+  fetchDefault(ws: string, task: string, repo: string): Promise<CommitTree & { branch: string }>
   /** §5.4 update: fetch `refs/heads/<task>` from the RepoConfig URL into the clone's object store, moving no ref.
    *  Its commit and tree; undefined when the remote branch is gone. */
   fetchBranch(ws: string, task: string, repo: string): Promise<CommitTree | undefined>
@@ -113,9 +124,15 @@ export interface GitPort {
    *  the clone's objects (`fetchBranch`, or a local `mergeTree` commit); it fetches nothing. */
   fastForward(ws: string, task: string, repo: string, to: string): Promise<'ok' | 'tree-moved'>
   resetSoft(ws: string, task: string, repo: string, to: string): Promise<'ok' | 'tree-differs'>
+  /** §7 local update (T10): a commit object of `tree` with `parents`, published into the clone's object store.
+   *  It moves no ref and reads no working tree (`commitTrees` needs working tree = tree; a merge commit of the
+   *  default branch is not). The identity is the one `commitTrees` uses. */
+  commitTree(ws: string, task: string, repo: string, c: { tree: string; parents: string[]; message: string }): Promise<string>
   /** `local` method: fast-forward the local origin's default branch to `sha`. */
   localMerge(ws: string, task: string, repo: string, sha: string): Promise<'ok' | 'behind'>
-  mergeTree(ws: string, task: string, repo: string, onto: string): Promise<{ tree: string } | 'conflict' | 'unsupported'>
+  /** `git merge-tree --write-tree` of `ours` (default: HEAD, on the task branch) and `onto`; the result's objects
+   *  are published. `ours` (T10): the forge update's check, the pushed sha. */
+  mergeTree(ws: string, task: string, repo: string, onto: string, ours?: string): Promise<{ tree: string } | 'conflict' | 'unsupported'>
   /** `local` method: the default branch contains `sha` (merged by you). */
   defaultContains(ws: string, task: string, repo: string, sha: string): Promise<boolean>
 }

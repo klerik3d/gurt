@@ -98,7 +98,12 @@ export type EntryBody =
   | { kind: 'source'; source: Source }
   | { kind: 'approve'; head: string; tree: string } // you
   | { kind: 'unapprove' } // you
-  | { kind: 'step'; step: number; what: StepWhat; key: string; chain?: string[]; why?: FixWhy } // dpm, BEFORE the effect
+  /** Commit steps (T9): `head`, the clone's HEAD when the step was journaled — the probe takes only a branch that
+   *  moved since then for DPM's commit, never a commit that was there already (an agent's, §5.1); `config`, the
+   *  effective config decided with the chain, which the `committed` entry carries (after a restart too).
+   *  Conflict fix steps (T10): `onto` and `branch`, the default branch fetched before the step — what the message
+   *  names, what the `fix` entry carries and what RPM's base override is, the same after a restart. */
+  | { kind: 'step'; step: number; what: StepWhat; key: string; chain?: string[]; why?: FixWhy; head?: string; config?: DpmConfig; onto?: CommitTree; branch?: string } // dpm, BEFORE the effect
   | { kind: 'committed'; step: number; commits: { sha: string; tree: string; source: string }[]; config: DpmConfig }
   | { kind: 'pushed'; step: number; sha: string }
   | { kind: 'pr'; step: number; number: number; url: string }
@@ -109,8 +114,10 @@ export type EntryBody =
   | { kind: 'updated'; step: number; sha: string; tree: string } // the clone's new tip: default-branch content came in
   | { kind: 'merged'; step: number; sha: string }
   | { kind: 'reset'; step: number; commit: string }
-  | { kind: 'fail'; step: number; reason: FailReason; detail: string }
-  | { kind: 'call'; why: CallReason; detail?: string }
+  /** `rerun` (T10): the runs a rerun step did rerun before it failed — a later try of that head skips them. */
+  | { kind: 'fail'; step: number; reason: FailReason; detail: string; rerun?: { head: string; runs: number[] } }
+  /** `remote` (external, T9): the remote branch's sha DPM saw — the lease a `retry` pushes over, and nothing else (§5.2). */
+  | { kind: 'call'; why: CallReason; detail?: string; remote?: string }
   | { kind: 'command'; cmd: DpmCommand; adopt?: CommitTree } // you
   | { kind: 'end'; why: EndReason }
 

@@ -11,7 +11,9 @@
 // inside the clone, and then works only with names relative to that directory. Such a write is anchored to
 // the directory it checked: an agent process that swaps a path component for a symlink while it runs can
 // make the step fail, but not move the write out of the clone. A check of the path followed by a write by
-// path could not promise that (T5 review F1).
+// path could not promise that (T5 review F1). The working tree is written the same way (DPM's update,
+// T10): each file a temp file plus `rename` of a relative name, each removal an `unlink`/`rmdir` of one,
+// never a path component named `.git`.
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -184,9 +186,30 @@ export async function isReftable(cloneGit: string): Promise<boolean> {
   return /^\s*refstorage\s*=\s*reftable\s*$/im.test(await readGitFile(cloneGit, 'config'))
 }
 
+/** A tracked path we are willing to write into a work tree: relative, `/`-separated, no empty, `.` or `..`
+ *  component, and no component git would take for its own dir (`.git`, any case, trailing dots/spaces and
+ *  ignorable code points dropped — git's `verify_path` with protectHFS/NTFS in spirit). */
+export function safeWorkPath(p: string): boolean {
+  if (!p || p.startsWith('/') || p.includes('\0')) return false
+  return p.split('/').every((c) => {
+    if (c === '' || c === '.' || c === '..') return false
+    const k = c.toLowerCase().replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/[. ]+$/, '')
+    return k !== '.git' && k !== 'git~1'
+  })
+}
+
 export interface Publish {
   /** Copy the objects git wrote into the throwaway store into the clone's store (absent ones only). */
   objects?: boolean
+  /** Change the work tree, after the objects and before the index: `deletes` (tracked files removed, then
+   *  their emptied parent dirs), then `writes` (each the file, symlink or executable at `src`, a path of ours,
+   *  installed at `path`). `fresh`: the path was not tracked before — nothing may be there (an ignored or
+   *  untracked file of the session's is never overwritten: every fresh path is checked before anything is
+   *  written, and installed with `link`/`symlink`, which fail rather than replace). Paths must pass
+   *  `safeWorkPath`. */
+  work?: { deletes: string[]; writes: { path: string; src: string; fresh?: boolean }[] }
+  // (A fresh path that was a tracked dir — its files among `deletes` — passes the check when the dir holds only
+  // those files: anything else in it is refused before the deletes run, T10 review F14.)
   /** Install the throwaway index as the clone's `.git/index`. */
   index?: boolean
   /** Point these refs at these shas with loose ref files (a loose ref shadows a packed one). */
@@ -196,6 +219,11 @@ export interface Publish {
 interface Manifest {
   clone: string
   objects: { dir: string[]; files: { name: string; src: string }[] }[]
+  work: {
+    deletes: { dir: string[]; name: string }[]
+    rmdirs: { dir: string[]; name: string }[]
+    writes: { dir: string[]; name: string; src: string; fresh: boolean; wasDir: boolean }[]
+  }
   index?: string
   refs: { dir: string[]; name: string; sha: string }[]
 }
@@ -253,10 +281,103 @@ function replaceLocked(name, data) {
     throw e
   }
 }
+const IGNORABLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g
+function workName(n) {
+  const k = String(n).toLowerCase().replace(IGNORABLE, '').replace(/[. ]+$/, '')
+  if (!n || n === '.' || n === '..' || n.includes('/') || n.includes('\0') || k === '.git' || k === 'git~1') throw new Error('refusing the work-tree name ' + JSON.stringify(n))
+}
+function enterWork(parts, create) {
+  for (const p of parts) workName(p)
+  enter(parts, create)
+}
+function gone(e) { return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') }
+function notFile(name) {
+  return new Error(path.join(fs.realpathSync.native('.'), name) + ' is a directory, not the tracked file')
+}
+function removeFile(name) {
+  let st
+  try { st = fs.lstatSync(name) } catch (e) { if (gone(e)) return; throw e }
+  if (st.isDirectory()) throw notFile(name)
+  fs.unlinkSync(name)
+}
+function untracked(name) {
+  return new Error(path.join(fs.realpathSync.native('.'), name) + ' exists but is not tracked: the update would overwrite it')
+}
+const deleted = new Set(m.work.deletes.map((d) => [...d.dir, d.name].join('/')))
+const emptied = new Set(m.work.rmdirs.map((d) => [...d.dir, d.name].join('/')))
+// A dir the update replaces with a file: everything in it (symlinks not followed) is a tracked file the deletes
+// remove, or a dir the rmdirs remove (a parent of such files) holding only such entries — anything else (an
+// ignored or untracked file, an empty dir of the session's: T10 review F15) would keep the dir, and the install
+// fail halfway.
+function onlyDeleted(parts) {
+  enterWork(parts, false)
+  const here = fs.readdirSync('.').map((n) => ({ n, dir: fs.lstatSync(n).isDirectory() }))
+  for (const { n, dir } of here) {
+    const p = [...parts, n].join('/')
+    if (deleted.has(p)) continue
+    enterWork(parts, false)
+    if (!dir || !emptied.has(p)) throw untracked(n)
+    onlyDeleted([...parts, n])
+  }
+}
+function install(name, src, fresh) {
+  const st = fs.lstatSync(src)
+  if (fresh && st.isSymbolicLink()) {
+    try { fs.symlinkSync(fs.readlinkSync(src), name) } catch (e) { if (e.code === 'EEXIST') throw untracked(name); throw e }
+    return
+  }
+  const tmp = '.tmp_gurt_' + process.pid + '_' + Math.random().toString(36).slice(2)
+  if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(src), tmp)
+  else {
+    const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | NOFOLLOW, st.mode & 0o111 ? 0o755 : 0o644)
+    try { fs.writeFileSync(fd, fs.readFileSync(src)); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+  }
+  try {
+    // A fresh path: link, which fails on anything there (never replaces it); a tracked one: rename over it.
+    if (fresh) {
+      try { fs.linkSync(tmp, name) } catch (e) { if (e.code === 'EEXIST') throw untracked(name); throw e }
+      fs.unlinkSync(tmp)
+    } else fs.renameSync(tmp, name)
+  } catch (e) { try { fs.unlinkSync(tmp) } catch {} throw e }
+}
 try {
   for (const o of m.objects) {
     enter(['.git', 'objects', ...o.dir], true)
     for (const f of o.files) createIfAbsent(f.name, f.src)
+  }
+  // Before anything is written, every write and delete is checked against the work tree as it is, so a refusal
+  // leaves it untouched: no fresh path may exist (an ignored or untracked file of the session's) — a tracked dir
+  // that becomes a file only when it holds nothing but the tracked files the deletes remove (T10 review F14) —
+  // and no tracked file to replace or delete may have become a directory.
+  for (const w of m.work.writes) {
+    workName(w.name)
+    try { enterWork(w.dir, false) } catch (e) { if (gone(e)) continue; throw e }
+    let st
+    try { st = fs.lstatSync(w.name) } catch (e) { if (gone(e)) continue; throw e }
+    if (w.wasDir && st.isDirectory()) onlyDeleted([...w.dir, w.name])
+    else if (w.fresh) throw untracked(w.name)
+    else if (st.isDirectory()) throw notFile(w.name)
+  }
+  for (const d of m.work.deletes) {
+    workName(d.name)
+    try { enterWork(d.dir, false) } catch (e) { if (gone(e)) continue; throw e }
+    let st
+    try { st = fs.lstatSync(d.name) } catch (e) { if (gone(e)) continue; throw e }
+    if (st.isDirectory()) throw notFile(d.name)
+  }
+  for (const d of m.work.deletes) {
+    workName(d.name)
+    try { enterWork(d.dir, false) } catch (e) { if (gone(e)) continue; throw e }
+    removeFile(d.name)
+  }
+  for (const d of m.work.rmdirs) {
+    workName(d.name)
+    try { enterWork(d.dir, false); fs.rmdirSync(d.name) } catch (e) { if (!gone(e) && e.code !== 'ENOTEMPTY' && e.code !== 'EEXIST') throw e }
+  }
+  for (const w of m.work.writes) {
+    workName(w.name)
+    enterWork(w.dir, true)
+    install(w.name, w.src, w.fresh)
   }
   if (m.index) { enter(['.git'], false); replaceLocked('index', fs.readFileSync(m.index)) }
   for (const r of m.refs) { enter(['.git', ...r.dir], true); replaceLocked(r.name, r.sha + '\n') }
@@ -299,16 +420,37 @@ export async function publish(iso: Isolated, w: Publish): Promise<void> {
     if (!SHA.test(r.sha)) throw new Error(`not a sha: "${r.sha}"`)
   }
   if (refs.length && (await isReftable(iso.cloneGit))) throw new Error('reftable clones are not supported')
+  const split = (p: string): { dir: string[]; name: string } => {
+    if (!safeWorkPath(p)) throw new Error(`not a work-tree path gurt writes: ${JSON.stringify(p)}`)
+    const parts = p.split('/')
+    return { dir: parts.slice(0, -1), name: parts[parts.length - 1] as string }
+  }
+  const deletes = (w.work?.deletes ?? []).map(split)
+  // The dirs the deletes may empty, deepest first: a git tree has no empty dir, so one left empty goes.
+  const dirs = new Set<string>()
+  for (const d of deletes) for (let i = d.dir.length; i > 0; i--) dirs.add(d.dir.slice(0, i).join('/'))
+  const rmdirs = [...dirs].sort((a, b) => b.split('/').length - a.split('/').length || (a < b ? -1 : 1)).map(split)
+  const work: Manifest['work'] = {
+    deletes,
+    rmdirs,
+    writes: (w.work?.writes ?? []).map((x) => ({
+      ...split(x.path),
+      src: x.src,
+      fresh: x.fresh === true,
+      wasDir: (w.work?.deletes ?? []).some((d) => d.startsWith(x.path + '/'))
+    }))
+  }
   const manifest: Manifest = {
     clone: iso.clone,
     objects: w.objects ? await newObjects(iso.gitDir) : [],
+    work,
     ...(w.index ? { index: iso.index } : {}),
     refs: refs.map((r) => {
       const parts = r.ref.split('/')
       return { dir: parts.slice(0, -1), name: parts[parts.length - 1] as string, sha: r.sha }
     })
   }
-  if (!manifest.objects.length && !manifest.index && !manifest.refs.length) return
+  if (!manifest.objects.length && !work.deletes.length && !work.writes.length && !manifest.index && !manifest.refs.length) return
   const script = path.join(iso.scratch, 'publish.cjs')
   const file = path.join(iso.scratch, 'publish.json')
   await fs.writeFile(script, PUBLISHER)
