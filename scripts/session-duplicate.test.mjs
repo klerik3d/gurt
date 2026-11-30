@@ -163,3 +163,23 @@ test('an unknown id is rejected, not silently ignored', () => {
     'an unknown id is rejected, not silently ignored'
   )
 })
+
+// --- the draft's Config tab: picks land on the stored ones; another client drops them ---
+test('a draft config pick keeps the picks before it; another client starts from its own defaults', () => {
+  const d = kernel.sessions.createSession(ref, ['alpha'], 'a1', '', 'draft', [], true, {}, 'executor')
+  // Two quick picks, each sending only its own option: the second does not undo the first.
+  kernel.sessions.editDraft(d.id, { configPicks: { model: 'opus' } })
+  kernel.sessions.editDraft(d.id, { configPicks: { effort: 'high' } })
+  assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'opus', effort: 'high' })
+  kernel.sessions.editDraft(d.id, { configPicks: { model: 'sonnet' } })
+  assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'sonnet', effort: 'high' })
+  // The same client again changes nothing.
+  kernel.sessions.editDraft(d.id, { agent: 'a1' })
+  assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'sonnet', effort: 'high' })
+  // Another client: the old one's model and effort are not carried onto it.
+  kernel.sessions.editDraft(d.id, { agent: 'a2' })
+  assert.equal(kernel.sessions.snapshot(d.id).info.configValues, undefined)
+  // A whole set given with the client (update_session) is the new client's.
+  kernel.sessions.editDraft(d.id, { agent: 'a1', configValues: { model: 'opus' } })
+  assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'opus' })
+})
