@@ -17,7 +17,7 @@ Key code, and what changes there:
   `turnId`, plus `origin`, `goal`, `pr` and a per-repo base source. `RpmConfig`
   (~64–75) gains `afterReview`. `CallReason` (~136–138) gains `review-held` and
   `base-moved`. `EntryBody` gains `import`, `publish`, `published` and `base`.
-  `RunState` (~270–330) gains `goal`, `pr` and `heldAt`.
+  `RunState` (~270–330) gains `goal`, `pr`, `heldAt` and `briefed`.
 - `src/rpm/core/fold.ts`: folds the new entries (`apply` ~46–226). A
   `review-held` call is not lifted by every entry of yours (~50–55).
 - `src/rpm/core/next.ts`: the hold rule, between rules 4 and 5 (~65–71).
@@ -32,8 +32,13 @@ Key code, and what changes there:
 - `src/rpm/main/{journals,disk,rpm,api,ports}.ts`: `startRun`'s signature
   (journals ~272–287); the draft's entry choice on disk; new `Rpm` methods; new
   port methods.
+- `src/main/mcp/githubServer.ts` (`makeMcpServer` ~72), `src/shared/mcp.ts`
+  (`MCP_DEFS` ~46–56), `src/main/git/pullRequest.ts`: the github MCP gains
+  `git_fetch`, `get_pull_request`, `list_review_threads` and
+  `create_pull_request_review` (§8).
 - `src/main/rpmPorts/`: `git.ts` (merge-base, inside `isolated` ~34–59), a new
-  `forge.ts` (reads and publishes PRs), and `sessions.ts` (the entry event).
+  `forge.ts` (an in-process client of the github MCP server, which reads and
+  publishes PRs), and `sessions.ts` (the entry event).
 - `src/main/sessions/start.ts` (~342–355): a review-entry executor does not run
   its start prompt.
 - `src/shared/{api,events}.ts`, `src/main/ipc.ts`: the IPC methods and the
@@ -128,13 +133,14 @@ As 2.1, plus:
 
 ### 2.3 Review only, or discuss first
 
-With **After review: hold** (§5.3), every review that leaves the executor
-something to do stops the run with a hold instead of sending the findings on.
-The Review tab then offers:
+With **After review: hold** (§5.3), every review stops the run with a hold,
+whatever it found. A clean review holds too. Nothing goes on to the executor or
+to the mark until you continue. The Review tab then offers:
 
 - **Copy as markdown**: the findings, to discuss elsewhere.
 - **Publish to PR**: the findings as a GitHub review with comments (§8.2).
-- **Continue**: lifts the hold, and the loop goes to the executor.
+- **Continue**: lifts the hold, and the loop goes on: to the executor, or to
+  the mark when nothing is left to fix.
 
 Verdicts and severities can be edited during the hold as usual. "Review only"
 is hold and never continue: the user publishes or copies, then presses Stop.
@@ -217,6 +223,15 @@ export interface PrRef {
   headOid?: string      // the PR's head commit when read (for publishing, §8.2)
 }
 
+/** One full read of a PR: what `readPr` returns and what the draft persists
+ *  (`EntryChoice.resolved`). The description travels with it until the run
+ *  opens, then lives on in `start.goal`. `PrRef` is what the journal keeps
+ *  beside it. */
+export interface PrRead extends PrRef {
+  body: string          // the PR's description, as its author wrote it ('' when none)
+  readAt: string        // ISO
+}
+
 | {
     kind: 'start'
     executor: string
@@ -263,6 +278,10 @@ pr?: PrRef
 manual?: true
 /** R<n> of the last review a `review-held` call was made for (§5.3). */
 heldAt?: number
+/** An RPM executor step (rule 3в or 9) has been journaled in this run, so the
+ *  goal has gone to the executor (§7.2). Set by folding a `step` entry with
+ *  `what: 'executor'`. Turns do not set it: your own turns don't carry the goal. */
+briefed?: true
 /** Publish keys without a `published` result (§8.2, §10). */
 publishing?: string[]
 ```
@@ -272,7 +291,7 @@ publishing?: string[]
 ```ts
 export interface RpmConfig {
   // …existing
-  /** After a review that leaves the executor something to do: go on, or call you. Default 'continue'. */
+  /** After every review: go on, or call you. Default 'continue'. */
   afterReview: 'continue' | 'hold'
 }
 ```
@@ -347,10 +366,9 @@ The hold is a new rule **4½**, between rule 4 (findings with you, `next.ts`
 ~65) and rule 5 (an idle executor, ~68):
 
 ```ts
-// 4½. Hold after a review: the last review is newer than the last hold, and
-//     something now waits for the executor (below the threshold too).
-if (run.config.afterReview === 'hold' && run.lastReview && run.lastReview.n > (run.heldAt ?? 0)
-    && run.findings.some((f) => ownerOf(f.state) === 'executor')) {
+// 4½. Hold after every review: the last review is newer than the last hold,
+//     whatever it found (a clean review holds too).
+if (run.config.afterReview === 'hold' && run.lastReview && run.lastReview.n > (run.heldAt ?? 0)) {
   return { do: 'call', why: 'review-held' }
 }
 ```
@@ -362,15 +380,17 @@ if (run.config.afterReview === 'hold' && run.lastReview && run.lastReview.n > (r
     for that first. Once you answer, the hold comes next, because `heldAt` is
     still behind.
   - Before rules 6, 7 and 9: those are the steps that would send the findings
-    on.
+    on, or mark the run.
 - **Once per review.** Folding a `call` whose `why` is `review-held` sets
   `heldAt = lastReview.n`. After Continue, the next review holds again. Each
   review is one hold.
-- **A review that leaves the executor nothing** (all closed, rejected or
-  deferred, or no findings) does not hold. The run goes on to rule 6 or the
-  mark. "Review only" on a clean branch therefore ends in a mark, as it should.
-  *Proposal:* the alternative, holding on an empty review so that "LGTM" can be
-  published, is in §14.
+- **Every review holds**, as decision 4 says, including one that leaves the
+  executor nothing: no findings, or every finding closed, rejected or deferred.
+  - The user still gets copy, publish and continue on a clean result. Publish
+    then posts a review whose body says no findings are open.
+  - Continue after a clean review reaches rule 7, which marks the run.
+  - "Review only" on a clean branch is therefore: hold, publish or copy, then
+    Continue to the mark, or Stop.
 - **What lifts it.** `fold.ts` ~50–55 lifts any call on every entry of yours
   (`by: 'you'`, except `config`) and on `turn { origin: 'user' }`. A
   `review-held` call is an exception, because verdicts, severities, notes and
@@ -384,12 +404,13 @@ if (run.config.afterReview === 'hold' && run.lastReview && run.lastReview.n > (r
   The counters `sinceYou` are reset by your entries as today. Only `called`
   survives.
 - **Notification.** `call` notifies `kind: 'called'` (`engine.ts` ~350–362). The
-  text is "Review waits for you · R<n>: <k> findings", and `calledText`
+  text is "Review waits for you · R<n>: <k> findings" ("R<n>: clean" when there
+  are none), and `calledText`
   (~713–726) gains the reason. The chat line uses `CALL_MORE` / `CALL_FROM`
   (`chatLines.ts` ~94–114), with `from: 'reviewer'`.
 - **Status.** `view.ts` `phase` (~67–74) lists the items for `review-held` as
-  the findings that wait for the executor. `labels.ts` `statusLine` gives the
-  buttons (§9.2).
+  the findings that wait for the executor; that list is empty after a clean
+  review. `labels.ts` `statusLine` gives the buttons (§9.2).
 
 `CallReason` gains `'review-held' | 'base-moved'` (§11). Every exhaustive
 `Record<CallReason, …>` must get an entry: `calledText`, `CALL_MORE`,
@@ -410,8 +431,13 @@ The new method is `Engine.openReview(executor)`, next to `startRun`
 3. `repos = f.writeRepos`. If there are none, refuse: the form never allows it
    (§9.1), but `startRun` has the same guard (~606).
 4. Per repo, resolve the base (§6.3). Phase 2 uses the PR read at the draft
-   (§8.1), refreshed here once (*proposal*: only the base and head refs and the
-   `headOid`, so a PR edited since the draft is current).
+   (`EntryChoice.resolved`, a `PrRead` with its description, §8.1).
+   - It re-reads the **whole** PR once here: refs, `headOid`, title and
+     description. A PR edited since the draft is then current.
+   - If the re-read fails, the stored `resolved` snapshot is used, description
+     included (§11).
+   - The goal is assembled from the resulting `PrRead` (§7.1), and the `start`
+     entry keeps it as `goal` plus `pr` (the `PrRef` part).
 5. Empty diff over all repos → no run (§11).
 6. `journals.startRun(executor, { origin: 'manual', goal, pr, entry, base, config })`.
 7. Phase 3: append `import` (§8.3).
@@ -462,9 +488,9 @@ review entry:
   `origin/<base>` can be old. An old ref gives an older merge-base, which means
   a larger diff that also contains upstream changes.
   - *Proposal:* before the merge-base, the port fetches only the base ref
-    (`git fetch origin <base>`) with the repo's credentials through
-    `hostGitAccessForRepo` (`src/main/git/env.ts` ~143) and `changes.git`
-    (~76).
+    (`git fetch origin <base>`) through the github MCP's new read tool
+    `git_fetch` (§8). That tool resolves the repo's credentials like
+    `git_pull` does (`requireGitAccess`, `githubServer.ts` ~36).
   - If the fetch fails, it goes on with the local ref and records it in the
     start line's text: "origin/main not refreshed: <reason>".
   - The fetch is host git with credentials, so it does **not** belong in
@@ -490,7 +516,7 @@ export interface EntryChoice {
   id: string                // random; written into start.entry
   start: 'fix' | 'review'   // 'fix' = today; the file may then be absent
   pr?: string               // as typed: a URL or '#123'
-  resolved?: PrRef          // phase 2: the host's read at the draft (§8.1)
+  resolved?: PrRead         // phase 2: the host's full read at the draft, description included (§8.1)
   consumed?: string         // ISO: the run has opened, or no run will (§11)
 }
 ```
@@ -525,7 +551,11 @@ task: run.goal !== undefined
 - `reviewerPrompt` (`texts.ts` ~72–73) prints `task` under "## Task" and
   needs no change for phase 1.
 - Phase 2 appends the PR to the goal when the run opens, so the text is fixed
-  in `start.goal` (§4.1):
+  in `start.goal` (§4.1).
+  - Title and description come from the `PrRead` of §6.1 step 4: the start's
+    re-read, else the draft's persisted snapshot.
+  - The description never depends on a read that happens after the start.
+  - With an empty goal, `start.goal` is only this block:
 
   ```
   ---
@@ -555,9 +585,17 @@ entry it has seen nothing. **The first RPM message of a manual run carries the
 goal**, whichever rule produced that message:
 
 - `executorMessage` (`texts.ts` ~158) and `checkMessage` (~202) gain an optional
-  `goal`. The engine passes it while the run has no `turn` entry yet
-  (`run.lastTurn === undefined`, read in `sendExecutor` ~514–527 from the fold
-  before the step).
+  `goal`. `sendExecutor` (~514–527) passes it when the fold *before* the step
+  has no `briefed` (§4.2), that is, when no RPM executor step came earlier in
+  the run.
+  - This does not depend on turns. `run.lastTurn` also records your own turns
+    (`fold.ts` ~144; `turn { origin: 'user' }`), so it cannot answer the
+    question. Example: a manual run holds on R1, you ask the executor a
+    question, then you Continue. A `lastTurn` test would drop the goal from the
+    first findings message, though the executor never got the task.
+  - It also survives a restart. `recover` re-sends an undelivered step through
+    the same `sendExecutor` (`engine.ts` ~150–153), which reads the same fold
+    before the same step, so the re-sent text carries the goal too.
 - The text goes first, under "The task (from the user):", then a line naming
   the base: "The branch's changes against `origin/main` are under review; you
   continue on `<branch>`."
@@ -591,15 +629,51 @@ What exists today, as checked:
   from the private `parseOrigin` in `changes.ts` (~126) or from
   `canonicalRepoId` (`src/shared/repoId.ts` ~18).
 
-So the PR work is **host code in main, not the MCP server**. It is the user's
-act, done with the repo's credential, and never handed to an agent. A new
-`ForgePort` (`src/rpm/main/ports.ts`) is implemented in
-`src/main/rpmPorts/forge.ts` over the helpers above:
+So the PR work goes **through the github MCP server**, as decisions 3 and 4
+require. The server is extended with the tools it lacks, and RPM is the host
+side's own client of that server. It is the user's act, done with the repo's
+credential, and never handed to an agent.
+
+**New tools in `src/main/mcp/githubServer.ts`** (`makeMcpServer` ~72). Each
+tool's body is a host function in `src/main/git/pullRequest.ts`. That is the
+precedent `create_pull_request` → `openPullRequest` set (~104–122), and it gives
+one implementation with one credential path (`requireGitAccess` ~36 →
+`requireForgeAccess`).
+
+| tool | write | what | host function |
+| --- | --- | --- | --- |
+| `get_pull_request` | no | `{ number }` → number, url, state, title, body, base/head ref names, head oid, cross-repository (§8.1) | `readPullRequest` |
+| `list_review_threads` | no | `{ number }` → the review threads (§8.3) | `readReviewThreads` |
+| `git_fetch` | no | `{ ref }` → `git fetch origin <ref>`, next to `git_pull` (~84–92) (§6.3; phase 1 needs only this one) | `gitTool` (~78–82) |
+| `create_pull_request_review` | yes (full mode only, like `git_push`, ~94) | `{ number, commitId, body, comments[] }`, event `COMMENT` (§8.2) | `postPullRequestReview` |
+
+- `MCP_DEFS` (`src/shared/mcp.ts` ~46–56) lists the three with their `write`
+  flags, so read-only mode drops the write one. Its description stops saying
+  "pull, push and open pull requests" only.
+- **Side effect, accepted:** agents that select the github MCP get the two read
+  tools too. RPM reviewers get them in read-only mode, because their built-ins
+  are capped there (`sessions/rpm.ts` ~123).
+
+**How RPM calls them.** A new `ForgePort` (`src/rpm/main/ports.ts`) is
+implemented in `src/main/rpmPorts/forge.ts` as an MCP **client** of the github
+server for the repo:
+
+- It builds the same server with `makeMcpServer(ref, repo, dir, 'full')`,
+  exported for this purpose.
+- It connects through the SDK's in-process transport (`InMemoryTransport`, in
+  the pinned `@modelcontextprotocol/sdk` 1.32.1 at `dist/esm/inMemory.js`), with
+  no HTTP, token or proxy in between.
+- It calls the tools by name and parses their text results.
+- The tools return their data as JSON text for this, as well as for agents.
+
+The `full` mode here is the host's own act on the user's click, not an agent's
+selection. A draft may have no clone yet for `dir`; the tools then use `-R
+<owner>/<name>` (§8.1).
 
 ```ts
 export interface ForgePort {
   /** Parse `#123` (against `repo`) or a URL; read the PR. Errors are texts for the form. */
-  readPr(ws: string, task: string | undefined, input: string, repos: string[]): Promise<PrRef | { error: string }>
+  readPr(ws: string, task: string | undefined, input: string, repos: string[]): Promise<PrRead | { error: string }>
   /** Fetch one ref of origin, with credentials (§6.3). */
   refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string }>
   /** Phase 3. */
@@ -615,7 +689,7 @@ export interface ForgePort {
   and must match one of the draft's write repos by `canonicalRepoId` host and
   path. `#123` or `123` means the anchor, the first write repo (*proposal*;
   §11, multi-repo).
-- **Command.** `gh pr view <n> -R <owner>/<name> --json
+- **Command** (the body of `get_pull_request`): `gh pr view <n> -R <owner>/<name> --json
   number,url,state,title,body,baseRefName,headRefName,headRefOid,isCrossRepository`,
   under `forgeCliEnv`, with `cwd` the clone or the workspace dir. The draft may
   have no clone yet. Whether `gh` runs with `-R` outside a git dir is **(to
@@ -629,13 +703,18 @@ export interface ForgePort {
     cannot continue it; §14);
   - `gh` missing, or its error text.
 - **When.** On every change of the field, debounced, through IPC
-  `rpmResolvePr(executor, input)`. The result is stored as `entry.json`'s
-  `resolved`, and the start re-reads it once (§6.1, step 4).
+  `rpmResolvePr(executor, input)`. The whole `PrRead`, description included,
+  is stored as `entry.json`'s `resolved`. It survives an app restart between
+  Run and the start, and the start re-reads it once (§6.1, step 4).
+  - The form shows the title and the first lines of the description, so the
+    user can see what the goal will carry.
+  - `get_pull_request` already returns `body` (§8).
 
 ### 8.2 Publishing (phase 4)
 
 A GitHub review with event `COMMENT`, never `REQUEST_CHANGES` or `APPROVE`
-(*proposal*: the user decides those on GitHub), posted through `gh api -X POST
+(*proposal*: the user decides those on GitHub). It is posted by the MCP tool
+`create_pull_request_review`, whose body runs `gh api -X POST
 repos/<owner>/<name>/pulls/<n>/reviews` with a JSON body:
 
 ```ts
@@ -674,7 +753,8 @@ interface PublishBody {
 
 ### 8.3 Importing comments (phase 3)
 
-- **Read the threads** via `gh api graphql`: the PR's `reviewThreads` with
+- **Read the threads** with the MCP tool `list_review_threads`, whose body
+  runs `gh api graphql`: the PR's `reviewThreads` with
   `isResolved`, `isOutdated`, `path`, `line` and their `comments` (`author {
   login __typename }`, `body`, `url`). The schema is **(to verify)**. The REST
   `pulls/<n>/comments` cannot tell resolved threads from open ones.
@@ -735,7 +815,8 @@ whole tab", ~1–3).
 ### 9.2 The Review tab during a hold
 
 `statusLine` (`labels.ts`) shows `called` / `review-held` as "Review R<n> ready
-· <k> findings for the executor". Its buttons are:
+· <k> findings for the executor", or "Review R<n> clean" when there are none.
+Its buttons are:
 
 - **Copy as markdown**: a pure `findingsMarkdown(state: RpmState, opts)` in a
   new `src/rpm/core/markdown.ts`, so it is testable in plain node. The UI writes
@@ -754,7 +835,7 @@ quick filter opens on "executor" (the held items).
 ### 9.3 The Settings block
 
 `Settings.tsx` gains an **After review** chip row (`continue` / `hold`) with an
-`INFO` text: "Hold stops after each review that leaves the executor work, so you
+`INFO` text: "Hold stops after every review, clean or not, so you
 can copy, publish or discuss the findings; Continue sends them on." The run's
 entry point is shown read-only in the status area ("Started as a review of
 `feature/x` against `origin/main` · PR #123"), from `start` alone.
@@ -782,8 +863,13 @@ Other points:
   never read to render a run.
 - **The hold** is a `call` entry plus `config.afterReview`, with `heldAt` set by
   the fold. Nothing in memory.
-- **The draft's PR read** (`entry.json.resolved`) may be stale at start. The
-  `start` entry records the re-read values (§6.1, step 4).
+- **The draft's PR read** (`entry.json.resolved`, a `PrRead` with the
+  description) may be stale at start.
+  - The `start` entry records the re-read values: `pr`, and the description
+    inside `goal`.
+  - If the re-read fails, it records the snapshot's values (§6.1, step 4).
+  - Either way the description is in the journal from the start on, so no
+    later read is needed.
 
 ## 11. Edge cases
 
@@ -802,6 +888,16 @@ Other points:
   each review step (in `decide`, case `review`), the engine checks
   `merge-base --is-ancestor <base> HEAD` per repo with a new
   `GitPort.isAncestor`.
+  - **Not for a repo whose base is `from: 'empty'`** (an unborn repo, §6.3).
+    The empty tree is not a commit, so `--is-ancestor` cannot take it. There is
+    also nothing for it to move away from: every commit and working tree
+    descends from "nothing".
+  - Such a repo is skipped, even after it gets its first commit during the run.
+    Its base stays the empty tree, and the diff stays "everything".
+  - Without the skip, the check would fail, call `base-moved`, and Re-base
+    would compute the same empty tree again: a loop. `isAncestor` may also
+    return "not applicable" for a non-commit base. The engine treats that the
+    same as the skip, never as a failure.
   - If that fails (a rebase dropped the old base), call `base-moved`: the diff
     would carry upstream changes.
   - Phase 2 adds the command **Re-base** (an `RpmCommand` `rebase`, written as a
@@ -812,8 +908,9 @@ Other points:
   - A PR retargeted on GitHub is not watched (§15).
 - **The PR or branch cannot be read.**
   - At the draft, the field shows the error and Run is disabled.
-  - At the start re-read, the run opens with the draft's `resolved` values, and
-    the start line says "PR not refreshed: <error>".
+  - At the start re-read, the run opens with the draft's `resolved` snapshot,
+    its title and description included, and the start line says "PR not
+    refreshed: <error>".
   - A head branch that is not on `origin`, or a clone that did not continue it
     (HEAD not on `pr.head`): the start refuses the run with a chat line and
     marks `entry.json` consumed. The executor stays an ordinary idle session.
@@ -858,7 +955,8 @@ Each phase ships alone and leaves the app consistent.
 
 - `src/rpm/core/model.ts`: the `start` fields, `BaseFrom`, `RunState.goal` and
   `manual`, the `RpmChatLine` kind `start`.
-- `src/rpm/core/fold.ts`: fold the new `start` fields.
+- `src/rpm/core/fold.ts`: fold the new `start` fields, and `briefed` from the
+  first executor `step`.
 - `src/rpm/core/texts.ts`: the goal in `executorMessage` / `checkMessage`.
 - `src/rpm/core/chatLines.ts`: the start line.
 - `src/rpm/main/engine.ts`: `openReview`, the `onEntry` subscription,
@@ -869,7 +967,10 @@ Each phase ships alone and leaves the app consistent.
   `session.copied`.
 - `src/rpm/main/ports.ts`: `SessionsPort.onEntry`, `GitPort.mergeBase`, and
   `ForgePort.refreshBase` only (a fetch of the default branch).
-- `src/main/rpmPorts/{git,sessions,forge,index}.ts`.
+- `src/main/rpmPorts/{git,sessions,forge,index}.ts`: `forge.ts` as the
+  in-process MCP client (§8).
+- `src/main/mcp/githubServer.ts`: the `git_fetch` tool, and `makeMcpServer`
+  exported. `src/shared/mcp.ts`: `MCP_DEFS` lists `git_fetch`.
 - `src/main/sessions/start.ts`: skip the start prompt, emit the event.
 - `src/main/sessions/` (the hook wiring), `src/main/kernel.ts` (assembly).
 - `src/shared/{api,events}.ts`, `src/main/ipc.ts`: `rpmEntry`, `rpmSetEntry`,
@@ -877,16 +978,23 @@ Each phase ships alone and leaves the app consistent.
 - `src/renderer/src/components/SessionPane.tsx`: the Start chips and the Run
   gate.
 - Tests: `scripts/rpm-core.test.mjs` (fold of a manual start; `next` → check →
-  review), `rpm-texts.test.mjs` (the goal in the first message only),
+  review), `rpm-texts.test.mjs` (the goal in the first message only), `rpm-engine.test.mjs`
+  also: a user turn before the first RPM executor step does not suppress the
+  goal,
   `rpm-engine.test.mjs` (open, empty diff, unborn, RPM off, recovery windows),
   `rpm-ports.test.mjs` (merge-base, empty tree), `rpm-session-turns.test.mjs`
   (no start prompt, no `user` turn entry), `rpm-ui.test.mjs`.
 
 ### Phase 2: the PR field (base, description, head branch)
 
-- `ForgePort.readPr` and the URL / `#n` parser (`src/main/rpmPorts/forge.ts`).
+- The github MCP tool `get_pull_request` (`src/main/mcp/githubServer.ts`,
+  `MCP_DEFS` in `src/shared/mcp.ts`), with its host function `readPullRequest`
+  in `src/main/git/pullRequest.ts`.
+- `ForgePort.readPr` over that tool, and the URL / `#n` parser
+  (`src/main/rpmPorts/forge.ts`).
 - IPC `rpmResolvePr`.
-- `PrRef` in `start`.
+- `PrRef` in `start`, and `PrRead` (with the description) in `entry.json`;
+  the goal assembled at the start from it.
 - The goal suffix and `ReviewerInput.against` (`texts.ts`, `engine.ts`).
 - The `base-moved` call, the `rebase` command and the `base` entry
   (`model.ts`, `fold.ts`, `next.ts` not needed: the check is in `engine.ts`
@@ -895,11 +1003,15 @@ Each phase ships alone and leaves the app consistent.
 - The PR field and the scope-name action in `SessionPane.tsx`.
 - The read-only "started as…" line (`ReviewTab.tsx` / `labels.ts`).
 - Tests: the parser, refusals (local, fork, closed, unmatched URL), the
-  multi-repo binding, `base-moved`.
+  multi-repo binding, `base-moved` (and none for an unborn repo's empty-tree
+  base); an empty goal plus a PR whose re-read fails
+  after a restart still gets the description into `start.goal`.
 
 ### Phase 3: importing PR comments as findings
 
-- `ForgePort.reviewThreads`.
+- The github MCP tool `list_review_threads` (`githubServer.ts`, `MCP_DEFS`),
+  with `readReviewThreads` in `pullRequest.ts`; `ForgePort.reviewThreads` over
+  it.
 - The `import` entry (`model.ts`, `fold.ts`), `historyLine` (`texts.ts`),
   `engine.ts` (after `start`), recovery's third row.
 - Tests: the fold (`must`, `decided`, tracked below the threshold), the reviewer
@@ -913,13 +1025,18 @@ Each phase ships alone and leaves the app consistent.
 - `review-held` in `fold.ts` (`heldAt`, the lift exceptions), `view.ts`,
   `chatLines.ts`, `engine.ts` `calledText`.
 - `src/rpm/core/markdown.ts`.
-- `ForgePort.publishReview`, the `publish` / `published` entries, `Rpm.publish`,
+- The github MCP tool `create_pull_request_review` (full mode only;
+  `githubServer.ts`, `MCP_DEFS`), with `postPullRequestReview` in
+  `pullRequest.ts`.
+- `ForgePort.publishReview` over that tool, the `publish` / `published` entries,
+  `Rpm.publish`,
   IPC `rpmPublish`.
 - UI: `Settings.tsx`, `labels.ts`, `ReviewTab.tsx`, and the form chip in
   `SessionPane.tsx`.
 - Tests: the hold once per review; not lifted by a verdict, a note or a user
-  turn; lifted by resume, stop and the config switch; an empty review does not
-  hold; markdown output; publish inline vs body, the 422 fallback, and the
+  turn; lifted by resume, stop and the config switch; a clean review holds too
+  and Continue then marks; the github MCP tools appear per mode (read tools in
+  read-only, the review tool only in full); markdown output; publish inline vs body, the 422 fallback, and the
   unknown result after a crash.
 
 Phase 4 needs no PR. Copy and Continue work on a plain branch, and Publish is
@@ -952,8 +1069,6 @@ stated otherwise.
 
 ## 14. Open questions
 
-- **Holding on an empty review**: hold anyway so "no findings" can be published
-  as a review? This document says no (§5.3).
 - **A red check on a review entry**: fix it first (this document, §5.1), or
   review first when `afterReview` is `hold`?
 - **Fork PRs** are refused (§8.1). Continuing a fork's branch needs a second
