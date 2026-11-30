@@ -10,7 +10,6 @@
 //   - fail / call: tree-moved, not-quiet, wrong-branch, uncovered, git-failed,
 //     external, forge-failed; a rate limit backs off without calling you;
 //   - the approval withdrawn when the tree moves; stop with a step running;
-//   - decisions of T11 are logged as "not yet", not acted on;
 //   - recovery: a crash between `step` and its result, for each step, with the
 //     effect done and not done; a journaled stop; a turn missed while down;
 //   - T10: the poller (cadence, journaled only on change, paused, backoff),
@@ -18,7 +17,11 @@
 //     RPM's override, the answer, the draft fallback and session-gone,
 //     fix-limit / fix-no-change / ci-timeout / external / changes-requested,
 //     closed and merged outside DPM, update (forge and local), and the probes
-//     of rerun, fix, update and reset.
+//     of rerun, fix, update and reset;
+//   - T11: the merge queue — two scopes on one repo merged in order (the second
+//     updated first), a blocked head skipped, pause, reorder, a stale item
+//     dropped, no-rights / refused, `ready` without autoMerge, local merge and
+//     merged by you, and a restart mid-merge.
 //
 //   node --test scripts/dpm-engine.test.mjs
 import { test, after } from 'node:test'
@@ -33,7 +36,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const outfile = path.join(os.tmpdir(), `gurt-dpm-engine-${process.pid}.mjs`)
 const entry = path.join(os.tmpdir(), `gurt-dpm-engine-entry-${process.pid}.ts`)
 const S = (p) => JSON.stringify(path.join(ROOT, p))
-// The engine and the journals too: the local update needs `Facts.local`, which only T11's merge fills (`see`).
+// The engine and the journals too: the local scenarios write a config with autoMerge and no mark (setConfig refuses it).
 fs.writeFileSync(
   entry,
   [`export * from ${S('src/dpm/main/index.ts')}`, `export { Engine } from ${S('src/dpm/main/engine.ts')}`, `export { Journals } from ${S('src/dpm/main/journals.ts')}`].join('\n') + '\n'
@@ -116,8 +119,6 @@ function world(name) {
     /** @type {Record<string, { commit?: { subject: string, body?: string }, pr?: { title: string, body?: string } }>} */
     proposals: { e1: { commit: { subject: 'Add the feature', body: 'Body.' } }, e2: { commit: { subject: 'Help out' } } },
     now: T0,
-    /** The forge's PR facts other than the head (which is the remote branch, `remote`). */
-    pr: { state: 'open', mergeable: 'clean', checks: 'pending', failed: [], review: 'none' },
     /** session → key → 'queued' | 'taken' (the fake session manager's DPM queue). */
     sentState: {},
     messages: [],
@@ -133,9 +134,12 @@ function world(name) {
     checkpoints: {},
     last: {},
     commits: { c0: { tree: 'T0', parents: [] } },
-    clone: { head: 'c0', tree: 'T0', branchRef: 'refs/heads/t' },
     originDefault: 'c0',
-    remote: undefined,
+    /** task → its clone, remote branch and PR facts (`w.clone`, `w.remote`, `w.pr` are scope t's). A task with no
+     *  scope of its own shares t's (one clone stands in for it, on its own branch). */
+    sc: { t: { clone: { head: 'c0', tree: 'T0', branchRef: 'refs/heads/t' }, remote: undefined, pr: { state: 'open', mergeable: 'clean', checks: 'pending', failed: [], review: 'none' } } },
+    /** The forge's answers to the next merges (`no-rights`, `refused`); otherwise it squashes the head. */
+    mergeAnswers: [],
     prs: [],
     method: /** @type {{ method: string } | { blocked: string }} */ ({ method: 'pr' }),
     calls: [],
@@ -155,6 +159,19 @@ function world(name) {
     treeGate: {},
     listeners: { settled: new Set(), deleted: new Set(), copied: new Set(), quiet: new Set(), rpm: new Set() }
   }
+  // The PR facts other than the head (which is the remote branch, `remote`).
+  for (const k of ['clone', 'remote', 'pr']) Object.defineProperty(w, k, { get: () => w.sc.t[k], set: (v) => { w.sc.t[k] = v } })
+  /** The scope of a task: its own, else t's. */
+  const sc = (task) => w.sc[task] ?? w.sc.t
+  /** A scope of its own for `task` (a clone from c0 on its branch), with an executor `id` writing `app`. */
+  w.addScope = (task, id, title = `Feature ${task}`) => {
+    w.sc[task] = { clone: { head: 'c0', tree: 'T0', branchRef: 'refs/heads/t' }, remote: undefined, pr: { state: 'open', mergeable: 'clean', checks: 'pending', failed: [], review: 'none' } }
+    w.facts[id] = { id, ws: 'w', task, title, role: 'executor', writeRepos: ['app'], state: 'started' }
+    w.proposals[id] = { commit: { subject: `Change of ${task}` } }
+    return w.sc[task]
+  }
+  /** The scope of the PR numbered `n` (its head is the task branch). */
+  const prScope = (n) => sc(w.prs.find((p) => p.number === n)?.head ?? 't')
   const on = (set) => (fn) => (set.add(fn), () => set.delete(fn))
   const ancestors = (sha) => {
     const seen = new Set()
@@ -204,10 +221,11 @@ function world(name) {
   w.turn = (id, tree, o = {}) => {
     const turnId = `${id}:${++w.turns}`
     const cp = `cp${w.turns}`
-    w.commits[cp] = { tree: w.clone.tree, parents: [w.clone.head] }
+    const clone = sc(w.facts[id]?.task ?? 't').clone
+    w.commits[cp] = { tree: clone.tree, parents: [clone.head] }
     w.checkpoints[turnId] = [{ repo: 'app', commit: cp }]
-    w.clone.tree = tree
-    if (o.head) w.clone.head = o.head
+    clone.tree = tree
+    if (o.head) clone.head = o.head
     const t = { sessionId: id, turnId, origin: o.origin ?? 'user', outcome: o.outcome ?? 'changes', tools: [], ...(o.key && { key: o.key }) }
     w.last[id] = t
     if (!o.silent) for (const fn of w.listeners.settled) fn(t)
@@ -217,7 +235,7 @@ function world(name) {
   w.mark = (id, run, base, o = {}) => {
     const mark = {
       executor: id, run, at: new Date(T0).toISOString(), tree: `id-${run}`,
-      repos: [{ repo: 'app', base, head: w.clone.head, tree: w.clone.tree, files: [] }],
+      repos: [{ repo: 'app', base, head: sc(w.facts[id]?.task ?? 't').clone.head, tree: sc(w.facts[id]?.task ?? 't').clone.tree, files: [] }],
       reviews: o.reviews ?? 1, findings: { closed: 0, rejected: 0, deferred: 0, below: 0, ...o.findings }
     }
     ;(w.marks[id] ??= []).push(mark)
@@ -282,7 +300,11 @@ function world(name) {
     git: {
       method: async () => w.method,
       // One clone stands in for every scope's: on the task branch, it is on each scope's own.
-      tree: async (_ws, task) => (await w.treeGate[task], { ...w.clone, branchRef: w.clone.branchRef === 'refs/heads/t' ? `refs/heads/${task}` : w.clone.branchRef }),
+      tree: async (_ws, task) => {
+        await w.treeGate[task]
+        const c = sc(task).clone
+        return { ...c, branchRef: c.branchRef === 'refs/heads/t' ? `refs/heads/${task}` : c.branchRef }
+      },
       treeOf: async (_ws, _task, _repo, c) => w.commits[c]?.tree ?? assert.fail(`no commit ${c}`),
       mergeBase: async (_ws, _task, _repo, a, b) => {
         const as = ancestors(a)
@@ -300,11 +322,12 @@ function world(name) {
         }
         return out
       },
-      commitTrees: (_ws, _task, _repo, c) =>
+      commitTrees: (_ws, task, _repo, c) =>
         op('commitTrees', { parent: c.parent, commits: c.commits, expectTree: c.expectTree }, async () => {
-          if (w.clone.branchRef !== 'refs/heads/t') throw new Error('wrong branch')
+          const clone = sc(task).clone
+          if (clone.branchRef !== 'refs/heads/t') throw new Error('wrong branch')
           if (w.treeMoved > 0) return (w.treeMoved--, 'tree-moved')
-          if (w.clone.tree !== c.expectTree) return 'tree-moved'
+          if (clone.tree !== c.expectTree) return 'tree-moved'
           let prev = c.parent
           const shas = []
           for (const k of c.commits) {
@@ -312,40 +335,55 @@ function world(name) {
             w.commits[sha] = { tree: k.tree, parents: [prev, k.extraParent].filter(Boolean), message: k.message }
             shas.push((prev = sha))
           }
-          w.clone.head = prev
+          clone.head = prev
           return shas
         }),
-      push: (_ws, _task, _repo, sha, lease) =>
-        op('push', { sha, lease }, async () => {
-          const refused = lease !== undefined ? w.remote !== lease : w.remote !== undefined && !w.isAncestor(w.remote, sha)
+      push: (_ws, task, _repo, sha, lease) =>
+        op('push', { sha, lease, ...(task !== 't' && { task }) }, async () => {
+          const s = sc(task)
+          const refused = lease !== undefined ? s.remote !== lease : s.remote !== undefined && !w.isAncestor(s.remote, sha)
           if (refused) return 'rejected'
-          w.remote = sha
+          s.remote = sha
           return 'ok'
         }),
-      remoteHead: async () => w.remote,
+      remoteHead: async (_ws, task) => sc(task).remote,
       fetchDefault: (ws, task, repo) =>
         op('fetchDefault', {}, async () => {
           w.fetchedHeld.push(w.held.has(`${ws}/${task}/${repo}`))
           return { commit: w.originDefault, tree: w.commits[w.originDefault].tree, branch: 'main' }
         }),
       fetchBranch: (ws, task, repo) =>
-        op('fetchBranch', { held: w.held.has(`${ws}/${task}/${repo}`) }, async () => (w.remote ? { commit: w.remote, tree: w.commits[w.remote].tree } : undefined)),
+        op('fetchBranch', { held: w.held.has(`${ws}/${task}/${repo}`) }, async () => {
+          const r = sc(task).remote
+          return r ? { commit: r, tree: w.commits[r].tree } : undefined
+        }),
       fastForward: (ws, task, repo, to) =>
         op('fastForward', { to, held: w.held.has(`${ws}/${task}/${repo}`) }, async () => {
+          const clone = sc(task).clone
           if (w.ffUnsafe) throw new Error('fastForward: gurt does not write a clone\'s working tree from the host yet')
-          if (!w.isAncestor(w.clone.head, to)) throw new Error(`${to} is not a fast-forward of ${w.clone.head}`)
+          if (!w.isAncestor(clone.head, to)) throw new Error(`${to} is not a fast-forward of ${clone.head}`)
           const tree = w.commits[to].tree
-          if (w.clone.tree !== tree && w.clone.tree !== w.commits[w.clone.head]?.tree) return 'tree-moved'
-          w.clone.head = to
-          w.clone.tree = tree
+          if (clone.tree !== tree && clone.tree !== w.commits[clone.head]?.tree) return 'tree-moved'
+          clone.head = to
+          clone.tree = tree
           return 'ok'
         }),
       resetSoft: (ws, task, repo, to) =>
         op('resetSoft', { to, held: w.held.has(`${ws}/${task}/${repo}`) }, async () => {
-          if (w.commits[w.clone.head]?.tree !== w.commits[to]?.tree) return 'tree-differs'
-          w.clone.head = to
+          const clone = sc(task).clone
+          if (w.commits[clone.head]?.tree !== w.commits[to]?.tree) return 'tree-differs'
+          clone.head = to
           return 'ok'
         }),
+      // §7: the local origin's default fast-forwards to the sha; one that has commits the sha lacks is behind.
+      localMerge: (_ws, _task, _repo, sha) =>
+        op('localMerge', { sha }, async () => {
+          if (w.isAncestor(sha, w.originDefault)) return 'ok'
+          if (!w.isAncestor(w.originDefault, sha)) return 'behind'
+          w.originDefault = sha
+          return 'ok'
+        }),
+      defaultContains: async (_ws, _task, _repo, sha) => w.isAncestor(sha, w.originDefault),
       // With `ours` it is the forge update's check: what update-branch made (`updateTree`), unless told otherwise.
       mergeTree: (_ws, _task, _repo, onto, ours) =>
         op('mergeTree', { onto, ours }, async () => (ours ? (w.updateCheck ?? { tree: w.updateTree }) : (w.mergeTreeAnswer ?? { tree: 'TM' }))),
@@ -365,7 +403,11 @@ function world(name) {
           w.prs.push(pr)
           return { number: pr.number, url: pr.url }
         }),
-      view: (_ws, _repo, n) => op('view', { n }, async () => ({ ...w.pr, head: w.remote, failed: w.pr.failed.map((f) => ({ ...f })) })),
+      view: (_ws, _repo, n) =>
+        op('view', { n }, async () => {
+          const s = prScope(n)
+          return { ...s.pr, head: s.remote, failed: s.pr.failed.map((f) => ({ ...f })) }
+        }),
       failedLogs: (_ws, _repo, runs, maxChars) => op('failedLogs', { runs, maxChars }, async () => w.logs),
       rerunFailed: (_ws, _repo, run) => op('rerunFailed', { run }, async () => undefined),
       updateBranch: (_ws, _repo, n, expectedHead) =>
@@ -374,8 +416,22 @@ function world(name) {
           // The forge's merge commit: the default branch into the PR's head.
           const sha = `u${++w.n}`
           w.commits[sha] = { tree: w.updateTree, parents: [expectedHead, w.originDefault] }
-          w.remote = sha
+          prScope(n).remote = sha
           return 'ok'
+        }),
+      // A squash of the head onto the default branch (--match-head-commit: only at `sha`), then --delete-branch.
+      merge: (_ws, _repo, n, sha) =>
+        op('merge', { n, sha }, async () => {
+          const s = prScope(n)
+          const told = w.mergeAnswers.shift()
+          if (told) return told
+          if (s.remote !== sha) return 'refused'
+          const squash = `s${++w.n}`
+          w.commits[squash] = { tree: w.commits[sha].tree, parents: [w.originDefault], message: `squash of #${n}` }
+          w.originDefault = squash
+          Object.assign(s.pr, { state: 'merged', mergeCommit: squash })
+          s.remote = undefined
+          return { sha: squash }
         })
     },
     notify: { notify: (n) => w.notes.push({ kind: n.kind, text: n.text, sessionId: n.sessionId }) },
@@ -1143,26 +1199,6 @@ test('a deleted session: its config stays while the open delivery has its source
   assert.equal(fs.existsSync(path.join(w.root, 'w', 't', 'dpm', 'sessions', 'e1.json')), false, 'dropped: no source of e1')
 })
 
-test('decisions of T11 are logged once as "not yet" and not acted on', async () => {
-  const w = world('not-yet')
-  queueFile(w, ['t#1'])
-  const dpm = await w.boot()
-  await dpm.setConfig('e1', AUTO)
-  w.turn('e1', 'T1')
-  await idle()
-  await dpm.approve('w', 't', 'app', true)
-  await idle()
-  assert.deepEqual(w.shape().slice(-2), ['step:open-pr', 'pr'])
-  w.pr.checks = 'green'
-  await w.poll()
-  assert.deepEqual(dpm.state('w', 't', 'app').status.next, { do: 'merge' })
-  assert.equal(w.journal().at(-1).kind, 'poll', 'nothing but the poll journaled')
-  await w.poll() // the same facts: neither journaled nor logged again
-  assert.equal(w.journal().filter((e) => e.kind === 'poll').length, 1)
-  const logged = w.warns.filter((x) => /not yet/.test(x))
-  assert.deepEqual(logged, ['dpm: w/t/app#1: next is "merge" — not yet: it comes with T11 (merge queue); the delivery waits'])
-})
-
 // --- T10: the watch (§5.3) ---------------------------------------------------------------------------------------
 
 const AUTO = { deliver: true, requires: { review: false, approve: true }, autoMerge: true }
@@ -1547,22 +1583,7 @@ test('update: behind at the head of the queue — update-branch on the pushed sh
   await w.poll()
   assert.deepEqual(w.shape().slice(-1), ['poll'])
   assert.equal(w.calls.filter((c) => c.op === 'push').length, 1)
-
-  // Behind, but not the head of the queue: it waits.
-  const q = world('update-not-head')
-  queueFile(q, ['other#1', 't#1'])
-  const d2 = await q.boot()
-  await d2.setConfig('e1', AUTO)
-  q.turn('e1', 'T1')
-  await idle()
-  await d2.approve('w', 't', 'app', true)
-  await idle()
-  q.pr.checks = 'green'
-  q.pr.mergeable = 'behind'
-  await q.poll()
-  assert.deepEqual(d2.state('w', 't', 'app').status.next, { do: 'wait', why: 'queue' })
-  assert.equal(q.calls.some((c) => c.op === 'updateBranch'), false)
-  assert.deepEqual(q.polling(), [60_000], 'queued: the fast cadence')
+  assert.deepEqual(dpm.queue('w').repos[0].order, ['t#1'], 'its own update keeps the head in the queue while the checks run')
 })
 
 test('update: a conflict answer is fix(conflict); a failed fast-forward calls you, and the clone you brought up follows on retry without a second update', async () => {
@@ -1779,58 +1800,11 @@ test("F13 · a restart after a conflict fix's turn settled, before its fix entry
   assert.deepEqual(w.calls.filter((c) => c.op === 'commitTrees').at(-1).commits.map((k) => k.extraParent), ['c1'], 'a merge commit')
 })
 
-test('local update (§7): behind → merge-tree, a merge commit [tip, default], the clone fast-forwards; a conflict is fix(conflict)', async () => {
-  const w = world('local-update')
+/** A local repo, e1 delivering with autoMerge and no mark asked (refused by setConfig, §3: these are about the
+ *  update and the merge only) — the engine and journals built directly. */
+function localWorld(name) {
+  const w = world(name)
   w.method = { method: 'local' }
-  queueFile(w, ['t#1'])
-  const u = { ws: 'w', task: 't', repo: 'app' }
-  const warn = (x) => w.warns.push(x)
-  const journals = new m.Journals(w.ports, w.clock, warn)
-  const engine = new m.Engine(w.ports, journals, w.clock, warn)
-  journals.scope('w', 't')
-  // autoMerge without a mark is refused by setConfig (§3); this scenario is about the update only.
-  await journals.writeConfig('e1', { ...m.DEFAULT_DPM_CONFIG, deliver: true, requires: { review: false, approve: false }, autoMerge: true })
-  await engine.recover()
-  w.turn('e1', 'T1')
-  await idle()
-  assert.deepEqual(w.shape(), ['start', 'source', 'step:commit', 'committed'], 'local: no push, no PR')
-  assert.deepEqual(w.polling(), [], 'nothing to poll')
-
-  // T11's merge found the local default ahead of tip.
-  w.commits.c1 = { tree: 'Tmain', parents: ['c0'] }
-  w.originDefault = 'c1'
-  journals.see(u, { head: w.clone.head, tree: w.clone.tree, local: { behind: true, merged: false } })
-  await engine.boundary(u)
-  await idle()
-  assert.deepEqual(w.shape().slice(-2), ['step:update', 'updated'])
-  const made = w.calls.find((c) => c.op === 'commitTree')
-  assert.deepEqual(made, { op: 'commitTree', tree: 'TM', parents: ['k1', 'c1'], message: "Merge branch 'main' into t\n" })
-  const sha = lastOf(w, 'updated').sha
-  assert.deepEqual([lastOf(w, 'updated').tree, w.clone.head, w.clone.tree], ['TM', sha, 'TM'])
-  assert.deepEqual(w.calls.filter((c) => c.op === 'fastForward').map((c) => [c.to, c.held]), [[sha, true]])
-  assert.equal(journals.unit(u).seen.local.behind, false, 'no longer behind')
-  assert.equal(w.calls.some((c) => c.op === 'push'), false)
-
-  // Behind again, and the default conflicts: fix(conflict), whose text names no PR.
-  w.commits.c2 = { tree: 'Tmain2', parents: ['c1'] }
-  w.originDefault = 'c2'
-  w.mergeTreeAnswer = 'conflict'
-  journals.see(u, { head: w.clone.head, tree: w.clone.tree, local: { behind: true, merged: false } }) // behind again
-  await engine.boundary(u)
-  await idle()
-  assert.deepEqual(w.shape().slice(-4), ['step:update', 'fail:conflict', 'step:fix', 'fix'])
-  assert.deepEqual(lastOf(w, 'fix').onto, { commit: 'c2', tree: 'Tmain2' })
-  assert.match(w.messages[0].text, /the branch `t` in app/)
-  assert.match(w.messages[0].text, /do not push or fetch/)
-
-  engine.stop()
-})
-
-test('F7 · a local update cut by a restart is repeated: "behind" survives the probe', async () => {
-  const w = world('local-update-crash')
-  w.method = { method: 'local' }
-  queueFile(w, ['t#1'])
-  const u = { ws: 'w', task: 't', repo: 'app' }
   const warn = (x) => w.warns.push(x)
   const make = () => {
     const journals = new m.Journals(w.ports, w.clock, warn)
@@ -1838,29 +1812,76 @@ test('F7 · a local update cut by a restart is repeated: "behind" survives the p
     journals.scope('w', 't')
     return { journals, engine }
   }
+  return { w, make }
+}
+
+test('local update (§7): the merge finds the default ahead → merge-tree, a merge commit [tip, default], the clone fast-forwards, merged; a conflict is fix(conflict)', async () => {
+  const { w, make } = localWorld('local-update')
+  const { journals, engine } = make()
+  await journals.writeConfig('e1', { ...m.DEFAULT_DPM_CONFIG, deliver: true, requires: { review: false, approve: false }, autoMerge: true })
+  await engine.recover()
+  // The local default moved on since the clone forked.
+  w.commits.c1 = { tree: 'Tmain', parents: ['c0'] }
+  w.originDefault = 'c1'
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.shape(), [
+    'start', 'source', 'step:commit', 'committed', // local: no push, no PR
+    'step:merge', 'fail:refused', // T11: the default has commits tip lacks
+    'step:update', 'updated',
+    'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'
+  ])
+  assert.equal(lastOf(w, 'fail').detail, 'the default branch has commits k1 lacks: updated first')
+  const made = w.calls.find((c) => c.op === 'commitTree')
+  assert.deepEqual(made, { op: 'commitTree', tree: 'TM', parents: ['k1', 'c1'], message: "Merge branch 'main' into t\n" })
+  const sha = lastOf(w, 'updated').sha
+  assert.deepEqual([lastOf(w, 'updated').tree, w.clone.head, w.clone.tree], ['TM', sha, 'TM'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'fastForward').map((c) => [c.to, c.held]), [[sha, true]])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'localMerge').map((c) => c.sha), ['k1', sha])
+  assert.equal(w.originDefault, sha, 'the local origin fast-forwarded to the merged tip')
+  // §7: reset only updates origin/<default>; the clone already is the merged tip.
+  assert.equal(lastOf(w, 'reset').commit, sha)
+  assert.equal(w.calls.some((c) => c.op === 'push' || c.op === 'resetSoft'), false)
+  assert.deepEqual(w.lines.at(-1), { id: 'e1', kind: 'merged', label: 'merged' })
+  assert.deepEqual(journals.queue('w').app, { order: [], paused: false })
+
+  // Delivery 2 from the merged tip; the default moves on again, and now it conflicts: fix(conflict), no PR named.
+  w.commits.c2 = { tree: 'Tmain2', parents: [sha] }
+  w.originDefault = 'c2'
+  w.mergeTreeAnswer = 'conflict'
+  w.turn('e1', 'T2')
+  await idle()
+  assert.deepEqual(w.journal(2)[0].delivered, { commit: sha, tree: 'TM' })
+  assert.deepEqual(w.shape(2).slice(-6), ['step:merge', 'fail:refused', 'step:update', 'fail:conflict', 'step:fix', 'fix'])
+  assert.deepEqual(lastOf(w, 'fix', 2).onto, { commit: 'c2', tree: 'Tmain2' })
+  assert.match(w.messages[0].text, /the branch `t` in app/)
+  assert.match(w.messages[0].text, /do not push or fetch/)
+  assert.deepEqual(journals.queue('w').app.order, [], 'a fix is not ready: out of the queue')
+  engine.stop()
+})
+
+test('F7 · a local update cut by a restart is repeated: "behind" survives the probe', async () => {
+  const { w, make } = localWorld('local-update-crash')
   const one = make()
   await one.journals.writeConfig('e1', { ...m.DEFAULT_DPM_CONFIG, deliver: true, requires: { review: false, approve: false }, autoMerge: true })
   await one.engine.recover()
-  w.turn('e1', 'T1')
-  await idle()
   w.commits.c1 = { tree: 'Tmain', parents: ['c0'] }
   w.originDefault = 'c1'
-  one.journals.see(u, { head: w.clone.head, tree: w.clone.tree, local: { behind: true, merged: false } })
   w.hang.fastForward = 'before'
-  await one.engine.boundary(u)
+  w.turn('e1', 'T1')
   await idle()
-  assert.deepEqual(w.shape().slice(-1), ['step:update'])
+  assert.deepEqual(w.shape().slice(-3), ['step:merge', 'fail:refused', 'step:update'])
   one.engine.stop()
   w.hang = {}
   w.held.clear()
   const two = make() // a new process: nothing in memory says "behind"
   await two.engine.recover()
   await idle()
-  assert.deepEqual(w.shape().slice(-3), ['fail:interrupted', 'step:update', 'updated'])
+  assert.deepEqual(w.shape().slice(-8), ['fail:interrupted', 'step:update', 'updated', 'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
   assert.equal(w.clone.tree, 'TM')
+  assert.equal(w.calls.filter((c) => c.op === 'localMerge').length, 2, 'merged after the update, not before it')
   two.engine.stop()
 })
-
 
 // --- T10: recovery probes ---------------------------------------------------------------------------------------------
 
@@ -2200,3 +2221,377 @@ test('F12 · one poll in flight per unit: a boundary meanwhile arms no second on
   await idle()
   assert.deepEqual(w.polling(), [60_000], 'armed again once it is back')
 })
+
+// --- T11: the merge queue (§6, §7) ------------------------------------------------------------------------------------
+
+/** `id` delivers with autoMerge (and approval) in `task`: one turn to `tree`, approved — committed, pushed, its PR open. */
+async function autoPr(w, dpm, id, task, tree) {
+  await dpm.setConfig(id, AUTO)
+  w.turn(id, tree)
+  await idle()
+  await dpm.approve('w', task, 'app', true)
+  await idle()
+  assert.deepEqual(w.shape(1, task).slice(-2), ['step:open-pr', 'pr'])
+}
+
+/** The workspace's queue of `app`, as the views show it. */
+const order = (dpm) => dpm.queue('w').repos.find((r) => r.repo === 'app')?.order ?? []
+
+/** Two scopes on `app`: t (e1, PR #12) and u (e3, PR #13), both ready and queued in that order while the queue is paused. */
+async function twoQueued(name) {
+  const w = world(name)
+  const u = w.addScope('u', 'e3')
+  const dpm = await w.boot()
+  await dpm.queuePause('w', 'app', true)
+  await autoPr(w, dpm, 'e1', 't', 'TA')
+  await autoPr(w, dpm, 'e3', 'u', 'TB')
+  assert.deepEqual(w.prs.map((p) => [p.number, p.head]), [[12, 't'], [13, 'u']])
+  w.pr.checks = 'green'
+  await w.poll()
+  u.pr.checks = 'green'
+  await w.poll()
+  assert.deepEqual(order(dpm), ['t#1', 'u#1'], 'FIFO by entry')
+  return { w, u, dpm }
+}
+
+test('two scopes on one repo: merged in order; the second is updated onto the first merge, then merged', async () => {
+  const { w, u, dpm } = await twoQueued('queue-two')
+  // Paused: in the queue, nothing merged.
+  assert.deepEqual(dpm.state('w', 't', 'app').status, { next: { do: 'wait', why: 'queue' }, text: 'ready · waiting in the merge queue' })
+  assert.equal(w.calls.some((c) => c.op === 'merge'), false)
+
+  await dpm.queuePause('w', 'app', false)
+  await idle()
+  // t: squash on the pushed sha (the head contains the default), reset to the squash, end merged.
+  assert.deepEqual(w.shape(1, 't').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  const sA = lastOf(w, 'merged').sha
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge')[0], { op: 'merge', n: 12, sha: 'k1' })
+  assert.deepEqual(w.commits[sA], { tree: 'TA', parents: ['c0'], message: 'squash of #12' })
+  assert.deepEqual([lastOf(w, 'reset').commit, w.clone.head, w.remote], [sA, sA, undefined], 'reset to the squash; the branch deleted')
+  assert.deepEqual(w.lines.filter((l) => l.kind === 'merged'), [{ id: 'e1', kind: 'merged', label: 'merged #12' }])
+  assert.deepEqual(w.notes.filter((n) => n.kind === 'merged').map((n) => n.text), ['app · merged #12'])
+
+  // u heads the queue now and works at once: its PR's facts still read clean, but its head lacks the new default
+  // (a forge without required up-to-date branches says clean, not behind): it is updated first, and stays the head.
+  assert.deepEqual(w.shape(1, 'u').slice(-2), ['step:update', 'updated'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'updateBranch'), [{ op: 'updateBranch', n: 13, expectedHead: 'k2' }])
+  const updated = w.journal(1, 'u').filter((e) => e.kind === 'updated').at(-1)
+  assert.deepEqual(w.commits[updated.sha].parents, ['k2', sA])
+  assert.deepEqual([u.clone.head, u.clone.tree], [updated.sha, 'TU'])
+  assert.deepEqual(order(dpm), ['u#1'], 'its own update keeps it the head')
+  assert.deepEqual(dpm.state('w', 'u', 'app').status.next, { do: 'wait', why: 'checks' })
+
+  // Its checks on the updated head: green → merged on that head.
+  await w.poll()
+  assert.deepEqual(w.shape(1, 'u').slice(-6), ['poll', 'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => [c.n, c.sha]), [[12, 'k1'], [13, updated.sha]])
+  const sB = w.journal(1, 'u').filter((e) => e.kind === 'merged').at(-1).sha
+  assert.deepEqual(w.commits[sB].parents, [sA])
+  assert.equal(u.clone.head, sB)
+  assert.deepEqual(order(dpm), [])
+  // §5.3: no merge takes the hold (it writes nothing into the clone); the fetch before it and the reset do.
+  assert.deepEqual(w.calls.filter((c) => c.op === 'resetSoft').map((c) => [c.to, c.held]), [[sA, true], [sB, true]])
+  assert.equal(w.held.size, 0)
+
+  // Delivery 2 of t starts from its reset commit (§4.3).
+  w.turn('e1', 'TA2')
+  await idle()
+  assert.deepEqual(w.journal(2, 't')[0].delivered, { commit: sA, tree: 'TA' })
+})
+
+test('a blocked head is skipped: it leaves the queue, the next one merges; unblocked, it enters again at the tail', async () => {
+  const { w, u, dpm } = await twoQueued('queue-blocked')
+  w.pr.mergeable = 'blocked' // a review is required on the forge
+  await w.poll()
+  assert.deepEqual(order(dpm), ['u#1'], 'BLOCKED keeps it out of the queue')
+  assert.deepEqual(dpm.state('w', 't', 'app').status.next, { do: 'wait', why: 'blocked' })
+  await dpm.queuePause('w', 'app', false)
+  await idle()
+  assert.deepEqual(w.shape(1, 'u').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.equal(u.pr.state, 'merged')
+  assert.deepEqual(order(dpm), [])
+
+  // Reviewed on the forge: t is ready again, heads the empty queue, and is updated onto u's merge first.
+  w.pr.mergeable = 'clean'
+  await w.poll()
+  assert.deepEqual(w.shape(1, 't').slice(-3), ['poll', 'step:update', 'updated'])
+  assert.deepEqual(order(dpm), ['t#1'])
+})
+
+test('pause: a paused queue takes deliveries in but merges none; resume merges the head; a stale item is dropped', async () => {
+  const w = world('queue-pause')
+  queueFile(w, ['gone#3']) // an end whose queue write a crash cut: no such delivery
+  const dpm = await w.boot()
+  await dpm.queuePause('w', 'app', true)
+  await autoPr(w, dpm, 'e1', 't', 'T1')
+  w.pr.checks = 'green'
+  await w.poll()
+  assert.deepEqual(order(dpm), ['t#1'], 'the stale head is dropped; t entered')
+  assert.deepEqual(dpm.queue('w').repos, [{ repo: 'app', paused: true, order: ['t#1'] }])
+  assert.deepEqual(w.polling(), [60_000], 'queued: the fast cadence')
+  await w.poll()
+  assert.equal(w.calls.some((c) => c.op === 'merge'), false, 'paused: the head does not work')
+  await dpm.queuePause('w', 'app', false)
+  await idle()
+  assert.deepEqual(w.shape().slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(dpm.queue('w').repos, [{ repo: 'app', paused: false, order: [] }])
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.root, 'w', 'dpm-queue.json'), 'utf8')), { app: { order: [], paused: false } })
+})
+
+test('reorder: the second moved first merges first; the other is updated onto it, then merged', async () => {
+  const { w, u, dpm } = await twoQueued('queue-move')
+  await dpm.queueMove('w', 'app', 'u#1', 0)
+  assert.deepEqual(order(dpm), ['u#1', 't#1'])
+  assert.equal(w.calls.some((c) => c.op === 'merge'), false, 'still paused')
+  await dpm.queuePause('w', 'app', false)
+  await idle()
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n), [13])
+  assert.equal(u.pr.state, 'merged')
+  assert.deepEqual(w.shape(1, 't').slice(-2), ['step:update', 'updated'])
+  await w.poll()
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n), [13, 12])
+  assert.deepEqual(w.shape(1, 't').slice(-6), ['poll', 'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(order(dpm), [])
+})
+
+test('a merge refused for missing rights calls you and leaves the queue; retry merges. Any other refusal polls again', async () => {
+  const w = world('merge-refused')
+  const dpm = await w.boot()
+  w.mergeAnswers = ['no-rights']
+  await autoPr(w, dpm, 'e1', 't', 'T1')
+  w.pr.checks = 'green'
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-4), ['poll', 'step:merge', 'fail:forge', 'call:no-merge-rights'])
+  assert.match(lastOf(w, 'fail').detail, /no rights to merge/)
+  assert.deepEqual(order(dpm), [], 'called: out of the queue')
+  assert.deepEqual(w.notes.at(-1).kind, 'called')
+  assert.match(w.notes.at(-1).text, /no rights to merge/)
+
+  // Rights granted; you retry. The forge then refuses once more (the head moved meanwhile, as it says): the facts are
+  // read again before anything else is decided — here they are the same, and the merge goes through.
+  w.mergeAnswers = ['refused']
+  await dpm.command('w', 't', 'app', 'retry')
+  await idle()
+  assert.deepEqual(w.shape().slice(-9), ['command:retry', 'step:merge', 'fail:refused', 'poll', 'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.equal(w.calls.filter((c) => c.op === 'merge').length, 3)
+
+  // A forge that keeps refusing what its facts call mergeable: the second refusal in a row backs off.
+  const b = world('merge-refused-again')
+  const d2 = await b.boot()
+  b.mergeAnswers = ['refused', 'refused']
+  await autoPr(b, d2, 'e1', 't', 'T1')
+  b.pr.checks = 'green'
+  await b.poll()
+  assert.deepEqual(b.shape().slice(-6), ['step:merge', 'fail:refused', 'poll', 'step:merge', 'fail:refused', 'poll'])
+  assert.match(lastOf(b, 'fail').detail, /read again in 120 s$/)
+  assert.equal(b.calls.filter((c) => c.op === 'merge').length, 2, 'no third try before the backoff')
+  assert.deepEqual(order(d2), ['t#1'], 'refused: still in the queue')
+  await b.fire()
+  assert.deepEqual(b.shape().slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+})
+
+test('without autoMerge: `ready` is notified once per head; nothing enters the queue', async () => {
+  const { w, dpm } = await prOpen('ready')
+  w.pr.checks = 'green'
+  await w.poll()
+  assert.deepEqual(dpm.state('w', 't', 'app').status, { next: { do: 'wait', why: 'ready' }, text: 'ready · merge PR #12 on the forge' })
+  assert.deepEqual(w.notes.filter((n) => n.kind === 'ready'), [{ kind: 'ready', text: 'app · PR #12 ready', sessionId: 'e1' }])
+  w.pr.review = 'approved'
+  await w.poll()
+  assert.equal(w.notes.filter((n) => n.kind === 'ready').length, 1, 'once')
+  assert.deepEqual(order(dpm), [])
+  assert.equal(w.calls.some((c) => c.op === 'merge'), false)
+  // A new commit is a new head to merge: ready again once it is green.
+  w.turn('e1', 'T2')
+  await idle()
+  await w.poll()
+  assert.equal(w.notes.filter((n) => n.kind === 'ready').length, 2)
+  // Merged by you on the forge: reset, end merged.
+  w.commits.s9 = { tree: 'T2', parents: ['c0'] }
+  w.originDefault = 's9'
+  Object.assign(w.pr, { state: 'merged', mergeCommit: 's9' })
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
+})
+
+test('local without autoMerge: ready, then merged by you (Merge into main) — seen by the local check, reset, end merged', async () => {
+  const w = world('local-by-you')
+  w.method = { method: 'local' }
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.shape(), ['start', 'source', 'step:commit', 'committed'])
+  assert.deepEqual(dpm.state('w', 't', 'app').status.next, { do: 'wait', why: 'ready' })
+  assert.deepEqual(w.notes.filter((n) => n.kind === 'ready'), [{ kind: 'ready', text: 'app · ready: merge it with Merge into main', sessionId: 'e1' }])
+  assert.deepEqual(w.polling(), [60_000], 'a local delivery with content is checked every minute')
+  await w.poll()
+  assert.equal(w.journal().length, 4, 'nothing merged yet')
+  // You merge it into main (a merge commit on the local origin's default).
+  w.commits.mm = { tree: 'T1', parents: ['c0', 'k1'] }
+  w.originDefault = 'mm'
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
+  assert.equal(lastOf(w, 'reset').commit, 'k1', 'the clone already is the merged tip')
+  assert.equal(w.calls.some((c) => c.op === 'localMerge'), false)
+  assert.deepEqual(w.polling(), [])
+})
+
+test('restart mid-merge: merged on the forge → found (merged, reset, end); not merged → interrupted, merged again', async () => {
+  // The effect done: the PR is merged, the answer lost.
+  const a = world('merge-crash-done')
+  let dpm = await a.boot()
+  await autoPr(a, dpm, 'e1', 't', 'T1')
+  a.pr.checks = 'green'
+  a.hang.merge = 'after'
+  await a.poll()
+  assert.deepEqual(a.shape().slice(-2), ['poll', 'step:merge'])
+  assert.equal(a.pr.state, 'merged')
+  assert.deepEqual(order(dpm), ['t#1'], 'the queue file keeps it while it merges')
+  dpm = await a.restart(dpm)
+  assert.deepEqual(a.shape().slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  const merged = lastOf(a, 'merged')
+  assert.deepEqual([merged.sha, merged.comment], [a.pr.mergeCommit, 'found merged on the forge after a restart'])
+  assert.equal(a.clone.head, merged.sha)
+  assert.equal(a.calls.filter((c) => c.op === 'merge').length, 1, 'not merged twice')
+  assert.deepEqual(order(dpm), [])
+
+  // The effect not done: interrupted, and the head merges again.
+  const b = world('merge-crash-not-done')
+  let d2 = await b.boot()
+  await autoPr(b, d2, 'e1', 't', 'T1')
+  b.pr.checks = 'green'
+  b.hang.merge = 'before'
+  await b.poll()
+  assert.equal(b.pr.state, 'open')
+  d2 = await b.restart(d2)
+  assert.deepEqual(b.shape().slice(-7), ['step:merge', 'fail:interrupted', 'step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(b.calls.filter((c) => c.op === 'merge').map((c) => c.sha), ['k1', 'k1'])
+  assert.deepEqual(order(d2), [])
+
+  // A local merge cut by a restart: the default branch has tip → found.
+  const { w: l, make } = localWorld('merge-crash-local')
+  const one = make()
+  await one.journals.writeConfig('e1', { ...m.DEFAULT_DPM_CONFIG, deliver: true, requires: { review: false, approve: false }, autoMerge: true })
+  await one.engine.recover()
+  l.hang.localMerge = 'after'
+  l.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(l.shape().slice(-1), ['step:merge'])
+  assert.equal(l.originDefault, 'k1')
+  one.engine.stop()
+  l.hang = {}
+  const two = make()
+  await two.engine.recover()
+  await idle()
+  assert.deepEqual(l.shape().slice(-4), ['merged', 'step:reset', 'reset', 'end:merged'])
+  assert.equal(lastOf(l, 'merged').comment, 'found on the default branch after a restart')
+  two.engine.stop()
+})
+
+test('F1 · a move while the head merges starts no second merge: the new head waits until that merge is reset and ended', async () => {
+  const { w, u, dpm } = await twoQueued('queue-move-mid-merge')
+  let open
+  w.gate.merge = new Promise((r) => (open = r))
+  await dpm.queuePause('w', 'app', false)
+  await idle()
+  assert.deepEqual(w.shape(1, 't').slice(-1), ['step:merge'], "t's merge is in flight")
+  await dpm.queueMove('w', 'app', 'u#1', 0)
+  await idle()
+  assert.deepEqual(order(dpm), ['u#1', 't#1'])
+  // u heads the queue but does no queue work while t's merge runs: no fetch, update or merge of its own.
+  assert.equal(w.journal(1, 'u').some((e) => e.kind === 'step' && (e.what === 'update' || e.what === 'merge')), false)
+  assert.equal(w.calls.filter((c) => c.op === 'merge').length, 1)
+  assert.equal(w.calls.some((c) => c.op === 'updateBranch'), false)
+  assert.deepEqual(dpm.state('w', 'u', 'app').status.next, { do: 'wait', why: 'queue' }, 'the view agrees')
+
+  open()
+  await idle()
+  assert.deepEqual(w.shape(1, 't').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  const sA = lastOf(w, 'merged').sha
+  // Woken once t is done: u is updated onto t's squash first, then merged.
+  assert.deepEqual(w.shape(1, 'u').slice(-2), ['step:update', 'updated'])
+  assert.deepEqual(w.commits[w.journal(1, 'u').filter((e) => e.kind === 'updated').at(-1).sha].parents, ['k2', sA])
+  await w.poll()
+  assert.deepEqual(w.shape(1, 'u').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n), [12, 13])
+  assert.equal(u.pr.state, 'merged')
+  assert.deepEqual(order(dpm), [])
+})
+
+test('F1 · a move during the head\'s merge preflight (before its step) starts no second merge; the old head gives way', async () => {
+  const { w, u, dpm } = await twoQueued('queue-move-preflight')
+  let open
+  w.gate.fetchDefault = new Promise((r) => (open = r))
+  const fetches = w.calls.filter((c) => c.op === 'fetchDefault').length
+  // Resuming awaits the head's boundary, which is the preflight held below: not awaited until it is let go.
+  const resumed = dpm.queuePause('w', 'app', false)
+  await idle()
+  assert.equal(w.calls.filter((c) => c.op === 'fetchDefault').length, fetches + 1, "t's preflight fetch is in flight")
+  assert.equal(w.journal(1, 't').some((e) => e.kind === 'step' && e.what === 'merge'), false, 'no merge step journaled yet')
+  await dpm.queueMove('w', 'app', 'u#1', 0)
+  await idle()
+  assert.deepEqual(order(dpm), ['u#1', 't#1'])
+  // u heads the queue, but t holds the repo's queue work: u fetches nothing and starts nothing.
+  assert.equal(w.calls.filter((c) => c.op === 'fetchDefault').length, fetches + 1)
+  assert.equal(w.journal(1, 'u').some((e) => e.kind === 'step' && (e.what === 'merge' || e.what === 'update')), false)
+
+  open()
+  await resumed
+  await idle()
+  // t's preflight came back to a queue it no longer heads: it starts nothing. u, woken, merges first.
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n).slice(0, 1), [13])
+  assert.deepEqual(w.shape(1, 'u').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  const sB = w.journal(1, 'u').filter((e) => e.kind === 'merged').at(-1).sha
+  // Then t heads the queue: updated onto u's squash, then merged — never two merges at once.
+  assert.deepEqual(w.shape(1, 't').slice(-2), ['step:update', 'updated'])
+  assert.deepEqual(w.commits[w.journal(1, 't').filter((e) => e.kind === 'updated').at(-1).sha].parents, ['k1', sB])
+  await w.poll()
+  assert.deepEqual(w.shape(1, 't').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n), [13, 12])
+  assert.equal(u.pr.state, 'merged')
+  assert.deepEqual(order(dpm), [])
+})
+
+for (const cmd of ['pause', 'stop']) {
+  test(`F1 · ${cmd} on the head while its merge is in flight: the next head waits until that request settles, then is updated onto it`, async () => {
+    const { w, u, dpm } = await twoQueued(`queue-${cmd}-mid-merge`)
+    let open
+    w.gate.merge = new Promise((r) => (open = r))
+    await dpm.queuePause('w', 'app', false)
+    await idle()
+    assert.deepEqual(w.shape(1, 't').slice(-1), ['step:merge'], "t's merge is in flight")
+    const fetches = w.calls.filter((c) => c.op === 'fetchDefault').length
+    await dpm.command('w', 't', 'app', cmd)
+    await idle()
+    // t is out of the queue (paused, or ended), but its request still runs: u heads the queue and starts nothing.
+    assert.deepEqual(order(dpm), ['u#1'])
+    assert.equal(w.calls.filter((c) => c.op === 'fetchDefault').length, fetches, 'u fetches nothing')
+    assert.equal(w.journal(1, 'u').some((e) => e.kind === 'step' && (e.what === 'update' || e.what === 'merge')), false)
+    assert.equal(w.calls.filter((c) => c.op === 'merge').length, 1)
+    assert.equal(w.calls.some((c) => c.op === 'updateBranch'), false)
+
+    w.gate.merge = undefined
+    open()
+    await idle()
+    // The forge merged #12 whatever became of t: its result is journaled while paused, dropped once stopped.
+    const sA = w.originDefault
+    assert.deepEqual(w.commits[sA].message, 'squash of #12')
+    if (cmd === 'pause') assert.deepEqual(w.shape(1, 't').slice(-3), ['step:merge', 'command:pause', 'merged'])
+    else assert.deepEqual(w.shape(1, 't').slice(-2), ['fail:interrupted', 'end:stopped'])
+    // Then u, woken: updated onto #12's squash, then merged — one merge at a time.
+    assert.deepEqual(w.shape(1, 'u').slice(-2), ['step:update', 'updated'])
+    assert.deepEqual(w.commits[w.journal(1, 'u').filter((e) => e.kind === 'updated').at(-1).sha].parents, ['k2', sA])
+    await w.poll()
+    assert.deepEqual(w.shape(1, 'u').slice(-5), ['step:merge', 'merged', 'step:reset', 'reset', 'end:merged'])
+    assert.deepEqual(w.calls.filter((c) => c.op === 'merge').map((c) => c.n), [12, 13])
+    assert.equal(u.pr.state, 'merged')
+    assert.deepEqual(order(dpm), [])
+    if (cmd === 'pause') {
+      // Resumed: t's merge is reset and ended (out of the queue: it has nothing more to merge).
+      await dpm.command('w', 't', 'app', 'resume')
+      await idle()
+      assert.deepEqual(w.shape(1, 't').slice(-3), ['step:reset', 'reset', 'end:merged'])
+    }
+  })
+}

@@ -447,14 +447,17 @@ test('units, state of an earlier delivery, queue, queueMove, queuePause', async 
   assert.deepEqual(d2.queue('w').repos, [{ repo: 'app', paused: false, order: ['t#3', 'other#1', 'orphan#2#1'] }])
   assert.deepEqual(d2.queue('w').open.map((u) => u.task), ['orphan#2', 'other', 't'])
 
-  // A move and a pause reach every unit whose place may change.
+  // A move and a pause reach every unit whose place may change. Paused first: the head of a running queue is decided
+  // at once (T11), and these deliveries are not ready, so they would leave it.
+  await d2.queuePause('w', 'app', true)
+  assert.deepEqual([...new Set(changes)].sort(), ['orphan#2/app', 'other/app', 't/app'])
+  changes.length = 0
   await assert.rejects(d2.queueMove('w', 'app', 'other#1', 3), /outside the queue of app \(0..2\)/)
   await assert.rejects(d2.queueMove('w', 'app', 'other#1', 1.5), /whole number/)
   await d2.queueMove('w', 'app', 'other#1', 0)
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).app.order, ['other#1', 't#3', 'orphan#2#1'])
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).lib, undefined)
   assert.deepEqual([...new Set(changes)].sort(), ['orphan#2/app', 'other/app', 't/app'])
-  await d2.queuePause('w', 'app', true)
   await d2.queuePause('w', 'app', true) // no change, no write
   await d2.queuePause('w', 'lib', true)
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')), {
@@ -464,6 +467,10 @@ test('units, state of an earlier delivery, queue, queueMove, queuePause', async 
   await assert.rejects(d2.queuePause('w', 'app', 'no'), /true or false/)
   const d3 = await again()
   assert.deepEqual(d3.queue('w').repos.map((r) => [r.repo, r.paused, r.order.length]), [['app', true, 3], ['lib', true, 0]])
+  // Resumed (T11): its head is decided — not ready (nothing committed), it leaves the queue; each new head in turn.
+  await d3.queuePause('w', 'app', false)
+  for (let i = 0; i < 50 && JSON.parse(fs.readFileSync(qfile, 'utf8')).app.order.length; i++) await settle()
+  assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).app, { order: [], paused: false })
 
   fs.writeFileSync(qfile, '{oops')
   assert.deepEqual({ ...m.readQueue(path.join(root, 'w'), (w) => warnings.push(w)) }, {})

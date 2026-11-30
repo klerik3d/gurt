@@ -1667,6 +1667,103 @@ since only T11's merge fills `Facts.local`. `dpm-git.test.mjs` covers
 Tests: two scopes on one repo, merged in order with an update of the second;
 head blocked → skipped; pause; reorder; restart mid-merge.
 
+Deviations (T11):
+
+**In or out of the queue.** Every decision settles the delivery's place
+(`keepQueue`) before rule 1, so a pause or a call takes it out too.
+- It enters when `next`, asked as if it headed the queue, answers `merge` or
+  `update`. That is §6's "ready": nothing undelivered, checks green, `clean` or
+  `behind`, effective `autoMerge`, and not `unmarked`. It goes to the tail.
+- Once in, it stays while its own step runs, while it waits for checks or
+  mergeability after its update (pending, `unknown`, nothing read yet), and
+  until its reset after the merge.
+- It leaves when it is paused, called (any reason, `no-merge-rights` and
+  `forge-failed` included), has an open fix, is red, conflicts, is `blocked`,
+  has changes requested, or has new content. Every end removes it, your
+  `stop` included (T8's open point). Coming back puts it at the tail; you can
+  move it.
+- Items with no open delivery behind them (`<task>#<n>` not the unit's open
+  delivery, a stop being carried out, a bad scope name) are dropped whenever a
+  queued delivery of that repo is decided. This covers a crash between an
+  `end` and its queue write.
+- A new head is a boundary for its unit (not awaited, since it runs in that
+  unit's own queue). `queueMove`, and `queuePause` when resuming, are a
+  boundary for the head (`Engine.queueChanged`). So a queue entry that is not
+  ready leaves as soon as it heads the queue.
+- **One at a time per repo** (review F1). The head works only while no other
+  item of the repo is doing queue work: an `update`, `merge` or `reset` step
+  running, or merged and not reset yet. A move or a resume can make a new
+  head while the old one's merge is in flight. That head waits (`wait queue`,
+  in the views too: `headsQueue` in `facts.ts`). It is woken by a boundary
+  once that work is done (ended, stopped, or the step finished).
+  The journal alone does not cover work in flight, so a head's update or
+  merge also holds an in-memory reservation of the repo's queue work
+  (`repoWork`). It is taken synchronously when the update or merge starts,
+  together with the head check, so it covers the merge's asynchronous
+  preflight (the fetch of the default branch and the merge-base check). It is
+  held until the step's effect settles, not until its result is recorded. A
+  delivery paused or stopped during its merge leaves the queue, but its forge
+  request still runs and may still merge: the next head waits for the request,
+  not for the item. A reset's effect, and an update resumed outside the queue,
+  hold it too while they run. After the preflight the head is checked again:
+  if a move or a pause handed the turn on meanwhile, nothing starts. Holds are
+  not persisted (§12), and neither is this reservation: a restart has no
+  effect in flight (a journaled step is probed).
+
+**merge (pr).** Before the step, DPM fetches the default branch under the hold
+(so only while quiet) and checks that the pushed head contains it. If not, the
+head is updated first, whatever `mergeable` says. A forge that does not
+require up-to-date branches reports such a head `clean`, not `behind`. A
+squash of it would bring in content the reset cannot match (`tree-differs` →
+`external`). Also, the next head's last poll still reads `clean` after the
+previous head merged. The merge itself takes no hold, since it writes nothing
+into the clone. `merge` answers:
+- `{sha}` → `merged`;
+- `no-rights` → `fail forge` + `call no-merge-rights`;
+- `refused` → `fail refused` (new `FailReason`), then a poll at once and a new
+  decision. For the `pr` method the fold drops `facts` on `fail refused` (§10),
+  so the next decision waits for that poll. Refusals in a row back off (60 s
+  doubled, capped at 30 min, on the counter forge failures use; a merge that
+  works resets it), so a forge that keeps refusing what it calls mergeable
+  cannot spin. Nobody is called.
+
+**merge (local, §7).** `localMerge(tip)`, with no hold (it writes only the
+bare origin). `behind` sets `seen.local.behind` (T10's open point) and
+journals `fail refused`, so the next decision updates, then merges again.
+`merged.sha` is tip.
+
+**Merged by you (local).** At every decision past rule 1, a `local` delivery
+with content reads `defaultContains(tip)` into `seen.local.merged` (T2's open
+point; a failed read keeps the last value). A `local` delivery with content
+that is not paused or called gets a 60 s timer, which is a boundary. That is
+how Merge into main is seen. **Open for T12**: Merge into main could be a
+boundary instead.
+
+**ready** (without `autoMerge`, and for an `unmarked` delivery) is notified
+once per (delivery, tip commit), in memory: «app · PR #12 ready», local «app ·
+ready: merge it with Merge into main». A new commit is a new head to merge, so
+it is notified again.
+
+**Probe.** merge: pr — `view` shows `merged` with a merge commit → `merged`
+(«found merged on the forge after a restart»). local — the default contains
+tip → `merged`. Otherwise `fail interrupted`, and the next decision merges
+again, on the pushed sha only. reset and the next delivery's `delivered` are
+T9/T10's code, unchanged.
+
+**Tests.** The fake world in `dpm-engine.test.mjs` has a clone, remote branch
+and PR per scope (`addScope`; a task without its own shares t's), plus
+`forge.merge` (a squash, then the branch deleted), `localMerge` and
+`defaultContains`. Changed T10 tests:
+- the "not yet" test is gone;
+- the local update tests are driven by the merge's `behind`;
+- the update test lost its not-head part: its `other#1` named no delivery and
+  is now dropped as stale. The two-scope tests cover "not the head".
+
+`dpm-main.test.mjs` pauses the queue before its moves, and checks that
+resuming drops the deliveries that are not ready. **Open for T12**: a renamed
+scope's items name the old task, so they are dropped as stale and lose their
+place.
+
 **T12 — wiring.**
 - `kernel.ts`: `createDpm` with the `dpmPorts` adapters, `load` → `recover`
   → `start` after RPM's, `onChange` → bus `dpm`;

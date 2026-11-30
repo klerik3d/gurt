@@ -30,8 +30,17 @@
 //   fast-forward under the hold; local: merge-tree, a merge commit, the same
 //   fast-forward. reset and `end` (merged outside DPM, closed).
 //
-// The merge queue (T11) is not here yet: a `merge` decision is logged once per
-// unit as "not yet", never acted on.
+// - The merge queue (T11, §6, §7): one per (ws, repo) in `<ws>/dpm-queue.json`.
+//   At every decision a delivery enters it when it is ready for the queue
+//   (`next` would merge or update it as the head) and leaves when it no longer
+//   is; items whose delivery is over are dropped. FIFO by entry; only the
+//   head works (update, merge), and a change of the head is a boundary for
+//   the new one. Merge: the forge's squash on the pushed sha (pr; the head
+//   must contain the default branch, else it is updated first), or a
+//   fast-forward of the local origin's default (local). Then reset and
+//   `end merged`; delivery n+1 starts from the reset commit. Without
+//   autoMerge, `ready` is notified once per head; a local delivery's default
+//   branch containing tip is "merged by you" (`defaultContains`).
 import {
   CI_LOG_MAX_CHARS,
   chainConfig,
@@ -53,10 +62,11 @@ import {
   type DpmConfig,
   type DpmChatLine,
   type Entry,
+  type Facts,
+  type FailReason,
   type Fix,
   type FixWhy,
   type NewEntry,
-  type Next,
   type PrFacts,
   type RunningStep,
   type Source,
@@ -64,9 +74,9 @@ import {
 } from '../core'
 import type { ReviewMark, SettledTurn } from '../../rpm/core'
 import type { Clock } from './api'
-import { queueItem, repoQueue } from './disk'
-import { factsOf, quietOf } from './facts'
-import { configKey, fullConfig, unitKey, type DeliveryRec, type Journals, type UnitKey } from './journals'
+import { checkTask, parseQueueItem, queueItem, repoQueue, withRepoQueue } from './disk'
+import { factsOf, headsQueue, queueWorkOf, quietOf } from './facts'
+import { configKey, fullConfig, queueKey, unitKey, type DeliveryRec, type Journals, type UnitKey } from './journals'
 import type { DpmPorts, ForgeError, SessionFacts } from './ports'
 
 type Live = { rec: DeliveryRec; state: DeliveryState }
@@ -86,11 +96,6 @@ const POLL_SLOW_MS = 10 * 60_000
 
 /** §12: `<repo>:<n>:<step>`. */
 export const dpmStepKey = (repo: string, n: number, step: number): string => `${repo}:${n}:${step}`
-
-/** Decisions that belong to later tasks: logged as "not yet", never acted on. */
-const NOT_YET: Partial<Record<Next['do'], string>> = {
-  merge: 'T11 (merge queue)'
-}
 
 /** What an update step came to (§5.4, §7): the new tip, a fail `next` decides again on, or a call. */
 type Follow =
@@ -149,6 +154,10 @@ function leaseOf(rec: DeliveryRec, state: DeliveryState): string | undefined {
   return state.pushed?.sha
 }
 
+const repoKey = (u: { ws: string; repo: string }): string => `${u.ws}\0${u.repo}`
+
+const sameList = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const isForgeError = (err: unknown): err is ForgeError => err instanceof Error && typeof (err as Partial<ForgeError>).tail === 'string'
 const name = (u: UnitKey): string => `${u.ws}/${u.task}/${u.repo}`
@@ -171,8 +180,15 @@ export class Engine {
   private blocked = new Map<string, string>()
   /** `<unit>#<n>` → the trees `needs-approval` was notified for (§12: once per tree). */
   private askedApproval = new Map<string, Set<string>>()
-  /** unit → the "not yet" decision last logged. */
-  private notYet = new Map<string, string>()
+  /** unit doing queue work → the heads that waited for it (review F1): each is a boundary once that work is done. */
+  private blockedHeads = new Map<string, Map<string, UnitKey>>()
+  /** `<ws>\0<repo>` → the units doing the repo's queue work in this process (review F1): a head's update or merge
+   *  from its synchronous start (`reserve`), through its preflight, until its effect settles (`queueEffect`); a
+   *  reset's or a resumed update's effect while it runs. Kept whatever becomes of the delivery meanwhile — paused,
+   *  stopped, out of the queue: the request is still in flight, and its result may yet land. */
+  private repoWork = new Map<string, Map<string, number>>()
+  /** `<unit>#<n>` → the tip `ready` was last notified for (§6: once per head, without autoMerge). */
+  private readyFor = new Map<string, string>()
   /** unit → its poll timer (§5.3): the delivery it polls, when it is due, its cancel. */
   private polls = new Map<string, { n: number; due: number; cancel: () => void }>()
   /** unit → polls failed in a row (the poll's backoff exponent). */
@@ -277,6 +293,9 @@ export class Engine {
       await this.journals.append(u, rec, { by: 'dpm', kind: 'fail', step: state.step.step, reason: 'interrupted', detail: 'stopped by you' })
     }
     await this.journals.append(u, rec, { by: 'dpm', kind: 'end', why: 'stopped' })
+    // T8: removing a stopped delivery from its queue is the exit rule's (§6).
+    await this.leaveQueue(u, rec.n)
+    this.wakeBlocked(u)
   }
 
   /** Carry out a journaled stop (inside serial): the end, then the configs it held. */
@@ -653,6 +672,7 @@ export class Engine {
       await this.decideNow(u)
     } finally {
       this.armPoll(u)
+      this.wakeBlocked(u)
     }
   }
 
@@ -684,17 +704,22 @@ export class Engine {
       await this.append(u, live, { by: 'dpm', kind: 'answer', key: open.key, outcome: 'cancelled', comment: lost })
       live = { rec: live.rec, state: fold(live.rec.entries) }
     }
-    // Rule 1 of `next`.
-    if (live.state.step || live.state.paused || live.state.called) return
-    if (this.backoff.has(unitKey(u))) return // a forge backoff: the timer decides
     const unit = this.journals.unit(u)
     if (!unit) return
-    const facts = factsOf(this.ports, this.journals, this.clock, unit, live.rec, live.state)
-    const n = next(live.state, facts)
-    this.logNotYet(u, live, n)
+    const s = live.state
+    // §7: merged by you (Merge into main) — read only where `next` gets past rule 1.
+    if (!s.step && !s.paused && !s.called) await this.readLocalMerged(u, s)
+    let facts = factsOf(this.ports, this.journals, this.clock, unit, live.rec, s)
+    // §6: in or out of the repo's queue, before rule 1 (paused or called leaves it); the head works.
+    facts = { ...facts, queueHead: await this.keepQueue(u, live, facts) }
+    // Rule 1 of `next`.
+    if (s.step || s.paused || s.called) return
+    if (this.backoff.has(unitKey(u))) return // a forge backoff: the timer decides
+    const n = next(s, facts)
     switch (n.do) {
       case 'wait':
         if (n.why === 'needs-approval') this.askApproval(u, live, facts.tree)
+        if (n.why === 'ready') this.notifyReady(u, live)
         return
       case 'commit': {
         // §5.1: DPM moves only `refs/heads/<task>`, and only while HEAD is on it.
@@ -721,7 +746,9 @@ export class Engine {
       case 'fix':
         return this.startFix(u, live, n.why)
       case 'update':
-        return this.startUpdate(u, live)
+        return this.startUpdate(u, live, true)
+      case 'merge':
+        return this.startMerge(u, live)
       case 'reset':
         return this.startReset(u, live)
       case 'end':
@@ -729,9 +756,6 @@ export class Engine {
       case 'call':
         if (n.why === 'external') return this.external(u, live, clone)
         return this.call(u, live, n.why, this.callDetail(n.why, live.state, facts.now))
-      default:
-        // merge: T11 (logged by logNotYet).
-        return
     }
   }
 
@@ -764,20 +788,6 @@ export class Engine {
     // The clone still at tip, or already at the PR's head (the update brought in from inside the session).
     if (halfUpdate(live.rec) && (clone.tree === s.tip.tree || (head !== undefined && clone.head === head))) return this.startUpdate(u, live)
     return this.call(u, live, 'external', `the PR's head is ${head ?? 'unknown'}, not the pushed ${s.pushed?.sha ?? 'sha'}`, head)
-  }
-
-  /** A decision that a later task carries out: one log line per unit and decision, never silent. */
-  private logNotYet(u: UnitKey, live: Live, n: Next): void {
-    const key = unitKey(u)
-    const task = NOT_YET[n.do]
-    if (!task) {
-      this.notYet.delete(key)
-      return
-    }
-    const what = n.do
-    if (this.notYet.get(key) === `${live.rec.n}:${what}`) return
-    this.notYet.set(key, `${live.rec.n}:${what}`)
-    this.warn(`dpm: ${name(u)}#${live.rec.n}: next is "${what}" — not yet: it comes with ${task}; the delivery waits`)
   }
 
   /** §12: `needs-approval`, once per tree. */
@@ -1045,11 +1055,19 @@ export class Engine {
   }
 
   /** §5.4 update: forge update-branch on the pushed sha, then the clone follows (`followForge`). */
-  private async startUpdate(u: UnitKey, live: Live): Promise<void> {
+  /** `queued`: the head's update (§6), the repo's queue work — reserved from here until its effect settles (review
+   *  F1). A resumed half-done update (`external`) is not the queue's turn: it waits for no one, but holds the repo
+   *  while its effect runs all the same. */
+  private async startUpdate(u: UnitKey, live: Live, queued = false): Promise<void> {
     // §9: the clone follows under the hold — only while quiet; the quiet boundary decides again.
     if (!quietOf(this.ports, u)) return
-    const e = await this.step(u, live, 'update')
-    this.effect(live.state.method === 'pr' ? this.runForgeUpdate(u, live.rec, e) : this.runLocalUpdate(u, live.rec, e))
+    if (queued && !this.reserve(u, live)) return
+    try {
+      const e = await this.step(u, live, 'update')
+      this.queueEffect(u, () => (live.state.method === 'pr' ? this.runForgeUpdate(u, live.rec, e) : this.runLocalUpdate(u, live.rec, e)))
+    } finally {
+      if (queued) this.release(u) // the effect holds its own claim
+    }
   }
 
   private async runForgeUpdate(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>): Promise<void> {
@@ -1165,7 +1183,7 @@ export class Engine {
   private async startReset(u: UnitKey, live: Live): Promise<void> {
     if (!quietOf(this.ports, u)) return
     const e = await this.step(u, live, 'reset')
-    this.effect(this.runReset(u, live.rec, e))
+    this.queueEffect(u, () => this.runReset(u, live.rec, e))
   }
 
   /** The commit a merged delivery merged as: DPM's merge, the forge's merge commit, or (local) tip itself. */
@@ -1195,19 +1213,320 @@ export class Engine {
     await this.record(u, rec.n, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit }))
   }
 
+  // --- the merge queue (§6, §7; T11) ---------------------------------------------------------------------------
+
+  /**
+   * Whether the delivery belongs in its repo's queue now (§6: "enters when it is ready, leaves when it no longer
+   * is"). Ready for the queue: `next` would update or merge it as the head — no undelivered content, checks green,
+   * mergeable clean or behind, effective autoMerge and a mark. Once in, it stays while its own step runs, and
+   * while it waits for the checks or the forge's mergeability after its update (pending, unknown, not read yet)
+   * or for its reset after the merge. Paused, called, a fix, red, a conflict, BLOCKED, changes requested, new
+   * content: out (a BLOCKED head does not stall the queue). Ended: out.
+   */
+  private queueWants(live: Live, facts: Facts, queued: boolean): boolean {
+    const s = live.state
+    if (s.ended || stopping(live.rec) || s.paused || s.called) return false
+    if (s.step) return queued
+    const n = next(s, { ...facts, queueHead: true })
+    if (n.do === 'merge' || n.do === 'update') return true
+    return queued && ((n.do === 'wait' && n.why === 'checks') || n.do === 'reset')
+  }
+
+  /** In or out of the queue per `queueWants`; whether the delivery heads it and may work (the queue is not paused,
+   *  and no other item's update, merge or reset is in flight — then it is remembered, and woken when that ends). */
+  private async keepQueue(u: UnitKey, live: Live, facts: Facts): Promise<boolean> {
+    const item = queueItem(u.task, live.rec.n)
+    const queued = repoQueue(this.journals.queue(u.ws), u.repo)?.order.includes(item) === true
+    // Not queued and not entering: nothing to read or write (no autoMerge, or not ready).
+    if (!queued && !this.queueWants(live, facts, false)) return false
+    const q = await this.editQueue(u.ws, u.repo, (order) => {
+      const inQ = order.includes(item)
+      const want = this.queueWants(live, facts, inQ)
+      if (want === inQ) return order
+      return want ? [...order, item] : order.filter((x) => x !== item)
+    }, item)
+    if (q.paused || q.order[0] !== item) return false
+    return this.mayWork(u, live)
+  }
+
+  /**
+   * The delivery heads its repo's queue and may work now (checked synchronously, so nothing can change between the
+   * check and a reservation): no other unit does queue work in this process (`repoWork`: in or out of the queue,
+   * paused or stopped), the queue is not paused, and no other item has queue work journaled (`headsQueue`). When
+   * something else works, the delivery is remembered as a waiting head of it, and woken once that is done
+   * (`wakeBlocked`).
+   */
+  private mayWork(u: UnitKey, live: Live): boolean {
+    const item = queueItem(u.task, live.rec.n)
+    const others = [...(this.repoWork.get(repoKey(u))?.keys() ?? [])].filter((k) => k !== unitKey(u))
+    if (others.length) {
+      for (const k of others) this.waitFor(k, u)
+      return false
+    }
+    if (headsQueue(this.journals, u.ws, u.repo, item)) return true
+    for (const other of repoQueue(this.journals.queue(u.ws), u.repo)?.order ?? []) {
+      const p = other !== item && queueWorkOf(this.journals, u.ws, u.repo, other) ? parseQueueItem(other) : undefined
+      if (p) this.waitFor(unitKey({ ws: u.ws, task: p.task, repo: u.repo }), u)
+    }
+    return false
+  }
+
+  private waitFor(busy: string, head: UnitKey): void {
+    const waiting = this.blockedHeads.get(busy) ?? new Map<string, UnitKey>()
+    waiting.set(unitKey(head), { ...head })
+    this.blockedHeads.set(busy, waiting)
+  }
+
+  /** Reserve the repo's queue work for `u` (synchronously: no await between the check and the claim), when it may
+   *  work (`mayWork`). Released (`release`) once the step's effect holds its own claim (`queueEffect`), or when it
+   *  starts none. */
+  private reserve(u: UnitKey, live: Live): boolean {
+    if (!this.mayWork(u, live)) return false
+    this.claim(u)
+    return true
+  }
+
+  /** Counted: a merge's effect may record its result, and the reset it decides claim the repo, before it settles. */
+  private claim(u: UnitKey): void {
+    const units = this.repoWork.get(repoKey(u)) ?? new Map<string, number>()
+    units.set(unitKey(u), (units.get(unitKey(u)) ?? 0) + 1)
+    this.repoWork.set(repoKey(u), units)
+  }
+
+  private release(u: UnitKey): void {
+    const units = this.repoWork.get(repoKey(u))
+    const c = (units?.get(unitKey(u)) ?? 0) - 1
+    if (c > 0) units?.set(unitKey(u), c)
+    else units?.delete(unitKey(u))
+    if (units?.size === 0) this.repoWork.delete(repoKey(u))
+    this.wakeBlocked(u)
+  }
+
+  /**
+   * A queue step's effect (update, merge, reset; review F1): the repo's queue work is the unit's until the effect
+   * settles — not until its result is recorded. A Pause, a stop or a move meanwhile changes the journal and the
+   * queue, not the request in flight, so no other head starts while it runs.
+   */
+  private queueEffect(u: UnitKey, run: () => Promise<void>): void {
+    this.claim(u)
+    this.effect(run().finally(() => this.release(u)))
+  }
+
+  /** The heads that waited for this unit's queue work get a boundary once it is done: no effect of it runs, and it
+   *  has no queue work journaled as an item of its queue (ended, stopped, paused out of the queue, or the step
+   *  finished without a merge). Not awaited: each runs in its own unit's queue, and decides again. */
+  private wakeBlocked(u: UnitKey): void {
+    const k = unitKey(u)
+    const waiting = this.blockedHeads.get(k)
+    if (!waiting) return
+    if (this.repoWork.get(repoKey(u))?.has(k) === true) return // its update, merge or reset still runs
+    const live = this.journals.open(u)
+    const item = live && queueItem(u.task, live.rec.n)
+    if (item && repoQueue(this.journals.queue(u.ws), u.repo)?.order.includes(item) === true && queueWorkOf(this.journals, u.ws, u.repo, item)) return
+    this.blockedHeads.delete(k)
+    for (const head of waiting.values()) void this.boundary(head)
+  }
+
+  /** A delivery that ended (merged, closed, stopped) leaves its queue; the next item heads it. */
+  private async leaveQueue(u: UnitKey, n: number): Promise<void> {
+    const item = queueItem(u.task, n)
+    if (repoQueue(this.journals.queue(u.ws), u.repo)?.order.includes(item) !== true) return
+    await this.editQueue(u.ws, u.repo, (order) => order.filter((x) => x !== item))
+  }
+
+  /** The item names an open delivery of the repo, not stopping: anything else is dropped from the queue (an end
+   *  whose queue write a crash cut, a scope gone). */
+  private queuedOpen(ws: string, repo: string, item: string): boolean {
+    const p = parseQueueItem(item)
+    if (!p) return false
+    try {
+      const live = this.journals.open({ ws, task: checkTask(p.task), repo })
+      return live !== undefined && live.rec.n === p.n && !stopping(live.rec)
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * One edit of a repo's queue (inside `serial(queueKey(ws))`, which no holder of it waits on a unit inside):
+   * stale items dropped, then `edit`; written only when it changed. A new head is a boundary for its unit (not
+   * awaited: it runs in that unit's own queue), unless it is `self`, which is deciding now.
+   */
+  private async editQueue(ws: string, repo: string, edit: (order: string[]) => string[], self?: string): Promise<{ order: string[]; paused: boolean }> {
+    let before: string[] = []
+    let after: string[] = []
+    let paused = false
+    await this.journals.serial(queueKey(ws), async () => {
+      const q = this.journals.queue(ws)
+      const r = repoQueue(q, repo)
+      before = [...(r?.order ?? [])]
+      paused = r?.paused ?? false
+      after = edit(before.filter((item) => this.queuedOpen(ws, repo, item)))
+      if (sameList(before, after)) return
+      await this.journals.writeQueue(ws, withRepoQueue(q, repo, { order: after, paused }))
+    })
+    if (sameList(before, after)) return { order: after, paused }
+    // Every item's place (and so its status line) may have changed.
+    for (const task of new Set([...before, ...after].map((x) => parseQueueItem(x)?.task).filter((t): t is string => t !== undefined))) {
+      this.journals.emit({ ws, task, repo })
+    }
+    const head = after[0]
+    if (!paused && head && head !== before[0] && head !== self) this.wakeItem(ws, repo, head)
+    return { order: after, paused }
+  }
+
+  private wakeItem(ws: string, repo: string, item: string): void {
+    const p = parseQueueItem(item)
+    if (p) void this.boundary({ ws, task: p.task, repo })
+  }
+
+  /** Your change of a queue (move, pause, §12): a boundary for its head, which may start working now. */
+  async queueChanged(ws: string, repo: string): Promise<void> {
+    const q = repoQueue(this.journals.queue(ws), repo)
+    const p = q && !q.paused && q.order[0] ? parseQueueItem(q.order[0]) : undefined
+    if (p) await this.boundary({ ws, task: p.task, repo })
+  }
+
+  /** §6 without autoMerge: «PR #n ready», once per head (a new commit is something else to merge). */
+  private notifyReady(u: UnitKey, live: Live): void {
+    const key = `${unitKey(u)}#${live.rec.n}`
+    const s = live.state
+    if (this.readyFor.get(key) === s.tip.commit) return
+    this.readyFor.set(key, s.tip.commit)
+    const text = s.method === 'pr' ? `${u.repo} · PR #${s.pr?.number ?? '?'} ready` : `${u.repo} · ready: merge it with Merge into main`
+    this.ports.notify.notify({ ws: u.ws, task: u.task, repo: u.repo, kind: 'ready', ...this.sessionOf(s), text })
+  }
+
+  /**
+   * §7 local: the default branch of the local origin contains tip — merged by you (Merge into main), or by an
+   * earlier merge of DPM's whose result a crash lost. Kept in `seen.local.merged` (`Facts.local`, T3: it counts only
+   * with content). A failed read keeps what was seen before.
+   */
+  private async readLocalMerged(u: UnitKey, s: DeliveryState): Promise<void> {
+    if (s.method !== 'local' || (!s.commits.length && !s.adopted)) return
+    let merged: boolean
+    try {
+      merged = await this.ports.git.defaultContains(u.ws, u.task, u.repo, s.tip.commit)
+    } catch (err) {
+      this.warn(`dpm: ${name(u)}#${s.n}: cannot tell whether the default branch has ${s.tip.commit}: ${errText(err)}`)
+      return
+    }
+    this.seeLocal(u, { merged })
+  }
+
+  /** `seen.local` of the unit, patched (in memory: what DPM last read of the local origin). */
+  private seeLocal(u: UnitKey, patch: { behind?: boolean; merged?: boolean }): void {
+    const seen = this.journals.unit(u)?.seen
+    if (!seen) return
+    this.journals.see(u, { ...seen, local: { behind: seen.local?.behind ?? false, merged: seen.local?.merged ?? false, ...patch } })
+  }
+
+  /**
+   * §6 merge, the head only. pr: the forge's squash merge is taken only for a head that contains the default branch
+   * (fetched now, under the hold, so only while quiet) — the reset after it must not change content, and a forge
+   * that does not require up-to-date branches reports such a head `clean`, not `behind`. A head without it is
+   * updated first. local: the merge itself finds out (`localMerge` answers `behind`).
+   */
+  private async startMerge(u: UnitKey, live: Live): Promise<void> {
+    const s = live.state
+    // The repo's queue work is this head's from now (review F1): no other head starts an update or a merge while
+    // the preflight below runs, nor while the merge's effect runs — whatever becomes of this delivery meanwhile.
+    if (!this.reserve(u, live)) return
+    try {
+      if (s.method === 'pr') {
+        if (!quietOf(this.ports, u) || !this.ports.sessions.hold(u.ws, u.task, u.repo)) return // the quiet boundary decides again
+        const head = s.pushed?.sha ?? s.tip.commit
+        let behind: string | undefined
+        try {
+          const def = await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
+          if ((await this.ports.git.mergeBase(u.ws, u.task, u.repo, def.commit, head)) !== def.commit) behind = `${def.branch} (${def.commit})`
+        } catch (err) {
+          this.ports.sessions.release(u.ws, u.task, u.repo)
+          return await this.call(u, live, 'git-failed', `fetching the default branch before the merge: ${errText(err)}`)
+        }
+        this.ports.sessions.release(u.ws, u.task, u.repo)
+        // Still the head? A move or a pause during the preflight hands the turn on: nothing starts.
+        if (!this.mayWork(u, live)) return
+        if (behind) {
+          this.warn(`dpm: ${name(u)}#${live.rec.n}: ${head} does not contain ${behind}: updated before the merge`)
+          return await this.startUpdate(u, live, true)
+        }
+      }
+      const e = await this.step(u, live, 'merge')
+      this.queueEffect(u, () => (s.method === 'pr' ? this.runForgeMerge(u, live.rec, e) : this.runLocalMerge(u, live.rec, e)))
+    } finally {
+      this.release(u) // the effect holds its own claim
+    }
+  }
+
+  /** §6: `merge` on the pushed sha (squash, `--match-head-commit`, `--delete-branch`: the forge port, T6). */
+  private async runForgeMerge(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>): Promise<void> {
+    const state = fold(rec.entries)
+    const sha = state.pushed?.sha
+    const pr = state.pr
+    if (!sha || !pr) return this.fail(u, rec.n, e.key, 'interrupted', 'nothing is pushed into a PR to merge')
+    let r: { sha: string } | 'no-rights' | 'refused'
+    try {
+      if (this.cancelled.has(cutKey(u, e.key))) return
+      r = await this.ports.forge.merge(u.ws, u.repo, pr.number, sha)
+    } catch (err) {
+      return this.forgeFailed(u, rec.n, e.key, err)
+    }
+    if (r === 'no-rights') return this.failCall(u, rec.n, e.key, 'forge', `the forge refused to merge PR #${pr.number}: no rights to merge`, 'no-merge-rights')
+    if (r === 'refused') {
+      // §6: any other refusal (head moved, not mergeable) — a new poll and a new decision. Refusals in a row (a forge
+      // that keeps refusing what its facts call mergeable) back off like forge failures; a merge that works resets it.
+      await this.record(u, rec.n, e.key, async (live) => {
+        const k = unitKey(u)
+        const again = (this.backoffN.get(k) ?? 0) > 0
+        const wait = again ? ` in ${Math.round(this.backOff(u) / 1000)} s` : ''
+        if (!again) this.backoffN.set(k, 1)
+        await this.append(u, live, { by: 'dpm', kind: 'fail', step: e.step, reason: 'refused', detail: `the forge refused to merge PR #${pr.number} at ${sha}: read again${wait}` })
+      })
+      return this.poll(u, rec.n)
+    }
+    const merged = r.sha
+    await this.record(u, rec.n, e.key, (live) => this.mergedEntry(u, live, e.step, merged))
+  }
+
+  /** §7: fast-forward the local origin's default to tip; refused as behind → `fail refused`, then the update. */
+  private async runLocalMerge(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>): Promise<void> {
+    const tip = fold(rec.entries).tip.commit
+    let r: 'ok' | 'behind'
+    try {
+      if (this.cancelled.has(cutKey(u, e.key))) return
+      r = await this.ports.git.localMerge(u.ws, u.task, u.repo, tip)
+    } catch (err) {
+      return this.failCall(u, rec.n, e.key, 'git', errText(err), 'git-failed')
+    }
+    if (r === 'behind') {
+      return this.record(u, rec.n, e.key, async (live) => {
+        // T10: `behind` is T11's to fill — the next decision updates (merge-tree, a merge commit), then merges.
+        this.seeLocal(u, { behind: true })
+        await this.append(u, live, { by: 'dpm', kind: 'fail', step: e.step, reason: 'refused', detail: `the default branch has commits ${tip} lacks: updated first` })
+      })
+    }
+    await this.record(u, rec.n, e.key, (live) => this.mergedEntry(u, live, e.step, tip))
+  }
+
   // --- the watch (§5.3) ------------------------------------------------------------------------------------------
 
   /**
    * The unit's poll timer, for what its delivery is now: only while the app runs (`start`), for an open `pr`
    * delivery with a PR that is not paused. A timer due sooner than the cadence wants is kept; a later one is
    * replaced. Failures in a row stretch it (60 s doubled, capped at 30 min).
+   *
+   * A `local` delivery with content (T11, §7) has no forge to read: its timer is a boundary every 60 s, which reads
+   * the local origin (merged by you with Merge into main; the queue). Not while it is called: that decision waits
+   * for you.
    */
   private armPoll(u: UnitKey): void {
     const key = unitKey(u)
     const live = this.journals.open(u)
     const s = live?.state
     const cur = this.polls.get(key)
-    if (!live || !s || !this.subs.length || s.ended || s.paused || s.method !== 'pr' || !s.pr || stopping(live.rec)) {
+    const watched = s?.method === 'pr' ? s.pr !== undefined : s !== undefined && (s.commits.length > 0 || s.adopted) && !s.called
+    if (!live || !s || !this.subs.length || s.ended || s.paused || !watched || stopping(live.rec)) {
       cur?.cancel()
       this.polls.delete(key)
       return
@@ -1215,7 +1534,7 @@ export class Engine {
     if (this.inflight.has(key)) return // the poll in flight arms the next one when it is back
     const queued = repoQueue(this.journals.queue(u.ws), u.repo)?.order.includes(queueItem(u.task, live.rec.n)) === true
     const f = s.facts
-    let ms = !f || f.checks === 'pending' || f.mergeable === 'unknown' || queued || s.step ? POLL_FAST_MS : POLL_SLOW_MS
+    let ms = s.method === 'local' || !f || f.checks === 'pending' || f.mergeable === 'unknown' || queued || s.step ? POLL_FAST_MS : POLL_SLOW_MS
     const fails = this.pollFails.get(key) ?? 0
     if (fails) ms = Math.max(ms, Math.min(BACKOFF_MS * 2 ** (fails - 1), BACKOFF_MAX_MS))
     const due = this.clock.now() + ms
@@ -1228,7 +1547,7 @@ export class Engine {
       cancel: this.clock.after(ms, () => {
         if (this.polls.get(key) !== timer) return
         this.polls.delete(key)
-        void this.poll(u, n)
+        void (s.method === 'pr' ? this.poll(u, n) : this.boundary(u))
       })
     }
     this.polls.set(key, timer)
@@ -1344,9 +1663,17 @@ export class Engine {
     if (seen?.local?.behind) this.journals.see(u, { ...seen, local: { ...seen.local, behind: false } })
   }
 
-  /** §4.3, §5.3: `end` merged or closed, with its chat line in the sessions of the sources and the notification. */
+  /** §6 `merged`: the sha the delivery merged as (the forge's squash commit; local: tip). The reset follows. */
+  private async mergedEntry(u: UnitKey, live: Live, step: number, sha: string, comment?: string): Promise<void> {
+    await this.append(u, live, { by: 'dpm', kind: 'merged', step, sha, ...(comment && { comment }) })
+    this.backoffN.delete(unitKey(u))
+  }
+
+  /** §4.3, §5.3: `end` merged or closed, with its chat line in the sessions of the sources and the notification;
+   *  it leaves its repo's queue (§6), whose next item heads it. */
   private async end(u: UnitKey, live: Live, why: 'merged' | 'closed'): Promise<void> {
     const e = (await this.append(u, live, { by: 'dpm', kind: 'end', why })) as EntryOf<'end'>
+    await this.leaveQueue(u, live.rec.n)
     const state = fold(live.rec.entries)
     const line = dpmChatLines.ended(state, e)
     if (line) {
@@ -1361,8 +1688,8 @@ export class Engine {
     return ids.map((id) => state.sources.find((s) => s.id === id)).filter((s): s is Source => s !== undefined)
   }
 
-  /** `fail`, then the next decision (tree-moved, not-quiet, interrupted, conflict: `next` decides again). */
-  private fail(u: UnitKey, n: number, key: string, reason: 'tree-moved' | 'not-quiet' | 'interrupted' | 'conflict' | 'git' | 'forge', detail: string): Promise<void> {
+  /** `fail`, then the next decision (tree-moved, not-quiet, interrupted, conflict, refused: `next` decides again). */
+  private fail(u: UnitKey, n: number, key: string, reason: FailReason, detail: string): Promise<void> {
     return this.record(u, n, key, async (live) => {
       const step = live.state.step?.step ?? 0
       await this.append(u, live, { by: 'dpm', kind: 'fail', step, reason, detail })
@@ -1447,12 +1774,12 @@ export class Engine {
           case 'update':
             await this.probeUpdate(u, live, step)
             break
+          case 'merge':
+            await this.probeMerge(u, live, step)
+            break
           case 'reset':
             await this.probeReset(u, live, step)
             break
-          default:
-            this.warn(`dpm: ${name(u)}#${live.rec.n}: step ${step.key} (${step.what}) has no result — not yet: its probe comes with T11`)
-            return
         }
       } catch (err) {
         // The probe could not tell: decide again. Each of these effects is safe to repeat (the push and the
@@ -1602,6 +1929,22 @@ export class Engine {
     // the update (T10 review F7) instead of a merge.
     const seen = this.journals.unit(u)?.seen
     if (seen) this.journals.see(u, { ...seen, local: { behind: true, merged: seen.local?.merged ?? false } })
+  }
+
+  /** §12 merge: pr — `view` says merged (its merge commit is the one DPM's merge made); local — the default branch
+   *  contains tip. Otherwise `fail interrupted`, and the next decision merges again (on the pushed sha only). */
+  private async probeMerge(u: UnitKey, live: Live, step: RunningStep): Promise<void> {
+    const s = live.state
+    if (s.method === 'pr') {
+      const f = s.pr ? await this.ports.forge.view(u.ws, u.repo, s.pr.number) : undefined
+      if (f?.state === 'merged' && f.mergeCommit) return this.mergedEntry(u, live, step.step, f.mergeCommit, 'found merged on the forge after a restart')
+      await this.interrupted(u, step, 'gurt restarted during the merge; the PR is not merged')
+      return
+    }
+    if (await this.ports.git.defaultContains(u.ws, u.task, u.repo, s.tip.commit)) {
+      return this.mergedEntry(u, live, step.step, s.tip.commit, 'found on the default branch after a restart')
+    }
+    await this.interrupted(u, step, 'gurt restarted during the merge; the default branch does not have tip')
   }
 
   /** §12 reset: the clone's HEAD is the merge commit. */

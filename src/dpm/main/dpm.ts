@@ -262,6 +262,8 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
         await journals.writeQueue(ws, withRepoQueue(q, repo, { order, paused: r.paused }))
       })
       emitQueue(ws, repo, order)
+      // A new head may start working now (§6: only the head works).
+      if (order.length) await engine.queueChanged(ws, repo)
     },
     async queuePause(ws, repo, paused) {
       checkSegment('workspace', ws)
@@ -276,6 +278,8 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
         await journals.writeQueue(ws, withRepoQueue(q, repo, { order: [...order], paused }))
       })
       if (order) emitQueue(ws, repo, order)
+      // Resumed: the head works again.
+      if (order && !paused) await engine.queueChanged(ws, repo)
     },
 
     stepRunning(ws, task) {

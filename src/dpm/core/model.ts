@@ -82,8 +82,11 @@ export type CallReason =
   | 'session-gone' | 'git-failed' | 'forge-failed'
 
 /** Why a step produced no result. `conflict`: an update met a conflict (forge
- *  update-branch, or the local `mergeTree`) — `next` answers with fix(conflict). */
-export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge' | 'conflict'
+ *  update-branch, or the local `mergeTree`) — `next` answers with fix(conflict).
+ *  `refused` (T11): a merge the forge refused (the head moved, not mergeable), or a
+ *  local merge behind the default branch — the facts are read again (pr: the fold
+ *  drops them, a new poll follows) and `next` decides again; nobody is called. */
+export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge' | 'conflict' | 'refused'
 
 export type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
 

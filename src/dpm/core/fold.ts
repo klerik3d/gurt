@@ -4,9 +4,10 @@
 // - A result entry (`committed`, `pushed`, `pr`, `rerun`, `fix`, `updated`,
 //   `merged`, `reset`, `fail`) closes the running step of its number.
 // - `facts` is the last poll *since the last push or rerun*: `pushed`, a
-//   forge `updated` and `rerun` drop it, so a head's checks are judged only
-//   by a poll that came after them — never the old head's, and never the red
-//   result that asked for the rerun (§5.3, §5.4 "still red after that").
+//   forge `updated`, `rerun` and a refused merge (`fail refused`, T11) drop
+//   it, so a head's checks are judged only by a poll that came after them —
+//   never the old head's, and never the red result that asked for the rerun
+//   (§5.3, §5.4 "still red after that").
 // - `force` is set only for the `pr` method (no push otherwise).
 // - Your command clears `called`; a new source clears the calls a source can
 //   answer (`uncovered`, `no-commit-text`, `fix-no-change`; §4.2).
@@ -172,6 +173,8 @@ function apply(state: DeliveryState, e: Entry): void {
       break
     case 'fail':
       if (e.reason === 'conflict') state.updateConflict = true
+      // A refused merge (T11): the facts it was decided on are not trusted any more; the next poll decides.
+      if (e.reason === 'refused' && state.method === 'pr') delete state.facts
       // tree-moved, not-quiet, interrupted: `next` decides again; git and forge
       // failures are followed by the engine's `call`.
       settle(e.step)
