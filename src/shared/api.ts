@@ -86,6 +86,8 @@ export interface EnvImageStatus {
 
 /** Editable settings of a draft session (all optional — only supplied keys change). */
 export interface SessionDraftPatch {
+  /** Another client drops the picks made for the one before (`configValues`):
+   *  they name that client's models and efforts. */
   agent?: string
   /** Re-point the not-yet-started session onto another env definition. */
   env?: string
@@ -109,8 +111,13 @@ export interface SessionDraftPatch {
    *  policy. Absent leaves them unchanged. */
   network?: SessionNetwork
   startPrompt?: string
-  /** Config-option picks (model, effort, …), keyed by option id. */
+  /** Config-option picks (model, effort, …), keyed by option id: the whole
+   *  set, replacing the stored one. */
   configValues?: Record<string, string | boolean>
+  /** Config-option picks laid over the stored ones (after `configValues`). The
+   *  Config tab sends only the option picked: the whole set as the pane last
+   *  read it would undo a pick made just before whose refresh has not arrived. */
+  configPicks?: Record<string, string | boolean>
 }
 
 export interface GurtApi {

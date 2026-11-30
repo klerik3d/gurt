@@ -465,8 +465,11 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
         : skills.filter((k) => k.name !== name)
     })
 
+  // Only the option picked: main lays it over the stored ones (`configPicks`).
+  // The whole set as this pane last read it would undo a pick made just
+  // before whose refresh has not arrived yet (model, then effort, quickly).
   const setConfig = (opt: SessionConfigOption, value: string | boolean) =>
-    patch({ configValues: { ...configValues, [opt.id]: value } })
+    patch({ configPicks: { [opt.id]: value } })
   const cfgOptions = (agentConfig?.configOptions ?? []).filter((o) => o.category !== 'mode')
 
   // MODEL/EFFORT are pulled out of `cfgOptions` into the always-visible

@@ -196,7 +196,14 @@ export function editDraft(mgr: DraftsCtx, sessionId: string, patch: SessionDraft
     // (docs/requirements-agent-history.md §4.2). A draft's history directory
     // is empty and unstarted, so nothing live is ever orphaned by this — a
     // started session cannot reach here, since it cannot change agent.
-    if (patch.agent !== s.info.agent) void mgr.events.releaseContainer(s.info.id, 'user')
+    if (patch.agent !== s.info.agent) {
+      void mgr.events.releaseContainer(s.info.id, 'user')
+      // The picks name the old client's models and efforts: another client
+      // starts from its own defaults (as the review's reviewer does), not on
+      // a model it may not have — the Config tab shows the new one's chips
+      // unpicked, which is what it then runs on.
+      s.info.configValues = undefined
+    }
     s.info.agent = patch.agent
   }
   if (patch.autoAllow !== undefined) {
@@ -216,6 +223,10 @@ export function editDraft(mgr: DraftsCtx, sessionId: string, patch: SessionDraft
   if (patch.startPrompt !== undefined) s.info.startPrompt = patch.startPrompt
   if (patch.configValues !== undefined)
     s.info.configValues = Object.keys(patch.configValues).length ? patch.configValues : undefined
+  if (patch.configPicks !== undefined) {
+    const values = { ...s.info.configValues, ...patch.configPicks }
+    s.info.configValues = Object.keys(values).length ? values : undefined
+  }
   // absent leaves repos unchanged; never touches the env. Re-pointing repos,
   // their modes, env or role releases the draft's container if a failed
   // start left one — it was provisioned for the old target (a mode decides
