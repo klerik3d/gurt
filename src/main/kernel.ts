@@ -414,7 +414,22 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   })
   sessions.setRpmTools(rpm.tools)
   notifications.setQuiets((id) => rpm.quiets(id))
-  rpm.onChange((e) => bus.emit('rpm', e))
+  // The executor's mark follows its run: check/review going on around an idle
+  // session is work, not idleness (`SessionInfo.flow`).
+  const syncFlow = (executor: string): void => {
+    const st = rpm.state(executor)
+    const p = st?.live ? st.status.phase : undefined
+    sessions.setFlow(
+      executor,
+      p === 'check' || p === 'fix-check' ? 'check'
+      : p === 'review' ? (st?.status.phase === 'review' && st.status.waitingPlan ? 'queued' : 'review')
+      : undefined
+    )
+  }
+  rpm.onChange((e) => {
+    syncFlow(e.executor)
+    bus.emit('rpm', e)
+  })
 
   // DPM over its ports (docs/requirements-delivery.md §11, T12), beside RPM,
   // whose marks and live runs it reads. Built now, like RPM; its journals are
@@ -586,6 +601,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     progress(94, 'recovering deliveries')
     await dpm.recover().catch((e: unknown) => log.error('internal.fail', { site: 'dpm-recover', err: e }))
     dpm.start()
+    for (const s of sessions.allSessions()) syncFlow(s.id)
     progress(96, 'resuming queue')
     sessions.schedule()
     reapForQueue()

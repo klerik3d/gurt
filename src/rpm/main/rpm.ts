@@ -11,6 +11,7 @@ import {
   type EntryOf,
   type HistoryItem,
   type ReviewMark,
+  type RpmBrief,
   type RpmCommand,
   type RpmConfig,
   type RpmState,
@@ -139,14 +140,33 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
       return rec ? withChat(engine.decorate(view(fold(rec.entries), rec.entries))) : undefined
     },
     config: (executor) => journals.config(executor),
+    overview: () =>
+      ports.sessions.list().flatMap((executor): RpmBrief[] => {
+        if (ports.sessions.info(executor)?.role !== 'executor') return []
+        const enabled = journals.config(executor).enabled
+        const rec = journals.last(executor)
+        if (!rec) return [{ executor, enabled, live: false }]
+        // The status only, but through the same view and decoration as
+        // `state`, so the two never disagree (`waitingPlan` is the engine's).
+        const { live, status } = engine.decorate(view(fold(rec.entries), rec.entries))
+        return [{ executor, enabled, live, status }]
+      }),
     async setConfig(executor, patch) {
       checkPatch(patch)
       await journals.serial(executor, async () => {
         const cur = journals.config(executor)
-        const next: RpmConfig = { ...cur, ...patch, ...(patch.reviewer && { reviewer: { ...patch.reviewer } }) }
+        // The same client: the patch's options land on the stored ones, so a pick that
+        // sends only its own option (the Review tab's) keeps the picks made before it,
+        // also those whose refresh the pane has not seen yet. Another client starts
+        // from the patch's options alone.
+        const reviewer = patch.reviewer && {
+          agent: patch.reviewer.agent,
+          options: patch.reviewer.agent === cur.reviewer.agent ? { ...cur.reviewer.options, ...patch.reviewer.options } : { ...patch.reviewer.options }
+        }
+        const next: RpmConfig = { ...cur, ...patch, ...(reviewer && { reviewer }) }
         await journals.writeConfig(executor, next)
         const live = journals.live(executor)
-        if (live) await journals.append(executor, live.rec, { by: 'you', kind: 'config', patch })
+        if (live) await journals.append(executor, live.rec, { by: 'you', kind: 'config', patch: { ...patch, ...(reviewer && { reviewer }) } })
         else journals.emit(executor, journals.last(executor)?.n ?? 0)
       })
       // A patch is your entry: at a boundary it is acted on now (e.g. `end disabled`).

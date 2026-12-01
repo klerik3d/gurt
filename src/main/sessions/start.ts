@@ -5,7 +5,9 @@ import {
   anchorRepo,
   missingRepoReason,
   type AcpHttpMcpServer,
+  type AgentDraftSummary,
   type AgentSessionRequest,
+  type AgentSessionUpdate,
   type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
@@ -55,6 +57,8 @@ export interface StartCtx {
     mounts: { repo: string; mode: RepoMode }[]
     onComplete: (p: ChangeProposal) => void
     onCreateSession: (req: AgentSessionRequest) => Promise<{ sessionId: string; title: string }>
+    onUpdateSession: (sessionId: string, upd: AgentSessionUpdate) => Promise<AgentDraftSummary>
+    onListDrafts: () => AgentDraftSummary[]
     admin?: AdminHooks
     proactive?: ProactiveHooks
     watcher?: WatcherToolHooks
@@ -273,6 +277,8 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
   mgr.bus.emit('session.activity', { sessionId: s.info.id })
   s.info.state = 'starting'
   s.startInFlight = true
+  // Launched: whatever becomes of this start, the draft is the user's now.
+  s.info.handedOff = true
   s.info.queuedAt = undefined
   s.startError = undefined
   s.startedAt = Date.now()
@@ -395,7 +401,12 @@ export function startMeta(agent: AgentManifest,
 export async function applyStartConfig(mgr: StartCtx, s: Session, conn: Connection): Promise<void> {
   const values = s.info.configValues
   if (!values) return
-  for (const [configId, value] of Object.entries(values)) {
+  // The model first: picking one may rewrite its siblings (another model's
+  // effort levels, reset to its default), so an effort set before it would be
+  // lost. The picks keep the order they were made in, which may be either.
+  const isModel = (id: string): boolean => s.configOptions?.find((o) => o.id === id)?.category === 'model'
+  const ordered = Object.entries(values).sort(([a], [b]) => Number(isModel(b)) - Number(isModel(a)))
+  for (const [configId, value] of ordered) {
     const opt = s.configOptions?.find((o) => o.id === configId)
     // Skip when the option isn't offered here or already holds the value.
     if (!opt || opt.currentValue === value) continue

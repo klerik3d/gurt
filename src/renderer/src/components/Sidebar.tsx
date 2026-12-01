@@ -11,6 +11,7 @@ import {
   type SetStateAction
 } from 'react'
 import {
+  sessionFlow,
   sessionStatus,
   type ChangedFile,
   type DiffTarget,
@@ -39,6 +40,7 @@ import { ScopeFilter, ScopeFocusToggle, ScopeSort } from './ScopeControls'
 import { useScopeAnchor } from '../scopeAnchor'
 import { ScopeRow } from './ScopeRow'
 import { useScopeBadges } from '../../../dpm/ui'
+import type { ScopeStatus } from '../scopeStatus'
 import { scopeNameInput } from '../../../shared/scopeName'
 import {
   TaskRepositories,
@@ -88,6 +90,7 @@ export function Sidebar({
   ws,
   selection,
   changes,
+  scopeStatuses,
   activity,
   focusSignal,
   readStateReady,
@@ -123,8 +126,10 @@ export function Sidebar({
   /** Name of the workspace currently shown; null while the tree loads. */
   ws: string | null
   selection: Selection
-  /** Per-task git changes keyed `ws/task` — drives the actionable badge. */
+  /** Per-task git changes keyed `ws/task` — diff mode's repos and files. */
   changes: Record<string, RepoChanges[]>
+  /** Each scope row's status strip, keyed `ws/task` (App, scopeStatus.ts). */
+  scopeStatuses: Record<string, ScopeStatus>
   /** Live runtime overlay per session id — splits `started` into running/waiting/idle. */
   activity: Record<string, SessionActivity>
   /** Bumped by App on ⌘2 (`gotoTasks`) — focuses the tree, including on the
@@ -824,7 +829,7 @@ export function Sidebar({
                 open={!isCollapsed}
                 selected={taskSelected}
                 cursor={cursorKey === rowKey(row)}
-                repos={changes[tkey] ?? []}
+                status={scopeStatuses[tkey]}
                 label={task.origin?.label}
                 delivery={deliveryBadges.get(task.name)}
                 editing={!!editing}
@@ -856,7 +861,7 @@ export function Sidebar({
               {!isCollapsed && mode === 'sessions' &&
                 sessionLines(task).map(({ s, nested, reviews, open }) => {
                   const status = sessionStatus({ ...s, ...activity[s.id] })
-                  const dot = sessionDot(status)
+                  const dot = sessionDot(status, sessionFlow({ ...s, ...activity[s.id] }))
                   const srow: Row = { kind: 'session', id: s.id, ws: wsName, task: task.name }
                   const selected = isSelected(srow)
                   const renamingThis = renaming && rowKey(renaming) === rowKey(srow)

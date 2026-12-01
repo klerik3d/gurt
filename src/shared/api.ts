@@ -48,7 +48,7 @@ import type { TerminalInfo, TerminalSnapshot } from './terminal'
 import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigationResult } from './files'
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
-import type { RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
+import type { RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
 import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
@@ -87,6 +87,8 @@ export interface EnvImageStatus {
 
 /** Editable settings of a draft session (all optional — only supplied keys change). */
 export interface SessionDraftPatch {
+  /** Another client drops the picks made for the one before (`configValues`):
+   *  they name that client's models and efforts. */
   agent?: string
   /** Re-point the not-yet-started session onto another env definition. */
   env?: string
@@ -110,8 +112,13 @@ export interface SessionDraftPatch {
    *  policy. Absent leaves them unchanged. */
   network?: SessionNetwork
   startPrompt?: string
-  /** Config-option picks (model, effort, …), keyed by option id. */
+  /** Config-option picks (model, effort, …), keyed by option id: the whole
+   *  set, replacing the stored one. */
   configValues?: Record<string, string | boolean>
+  /** Config-option picks laid over the stored ones (after `configValues`). The
+   *  Config tab sends only the option picked: the whole set as the pane last
+   *  read it would undo a pick made just before whose refresh has not arrived. */
+  configPicks?: Record<string, string | boolean>
 }
 
 export interface GurtApi {
@@ -536,6 +543,8 @@ export interface GurtApi {
    *  `name` holding a template draft, disabled until switched on. Deleted like
    *  any scope (`removeTask`). */
   proactiveCreate(ws: string, name: string): Promise<void>
+  /** Clone a proactive agent — schedule, limits and template — switched off, with no runs. Resolves to its name. */
+  proactiveDuplicate(ws: string, name: string): Promise<string>
   /** Change a proactive agent's schedule and limits; omitted keys stay. */
   proactiveUpdate(ws: string, name: string, patch: Partial<ProactiveConfig>): Promise<void>
   /** Start a run now, whatever the schedule says; answers its session id.
@@ -568,6 +577,9 @@ export interface GurtApi {
   rpmState(executor: string, run?: number): Promise<RpmState | undefined>
   /** The executor's review settings (a draft's too). */
   rpmConfig(executor: string): Promise<RpmConfig>
+  /** Every executor's RPM switch and last-run status in one read — the scope
+   *  rows' review slot. Re-read on the `rpm` event. */
+  rpmOverview(): Promise<RpmBrief[]>
   rpmSetConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
   /** Your verdict on a finding of the live run. */
   rpmVerdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
@@ -786,6 +798,7 @@ const METHODS = {
   // configuration is a template draft, which it cannot edit (§2.4 of the
   // operator doc); docs/design-proactive-agents.md §9 phase 2.
   proactiveCreate: 'none',
+  proactiveDuplicate: 'none',
   proactiveUpdate: 'none',
   proactiveRunNow: 'none',
   // Watchers: the same — reading their state can become `read` later (§14).
@@ -802,6 +815,8 @@ const METHODS = {
   rpmRuns: 'read',
   rpmState: 'read',
   rpmConfig: 'read',
+  // Spans every workspace; an operator is scoped to one and reads rpmState.
+  rpmOverview: 'none',
   rpmSetConfig: 'none',
   rpmVerdict: 'none',
   rpmSeverity: 'none',
