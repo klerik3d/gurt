@@ -37,7 +37,10 @@ export function fold(journal: readonly Entry[]): RunState {
     lastYou: 0,
     fresh: [],
     sent: [],
-    history: {}
+    history: {},
+    // A review entry (requirements-rpm-review-entry §4.2): the goal, and that no turn opened it.
+    ...(first.goal !== undefined && { goal: first.goal }),
+    ...(first.origin === 'manual' && { manual: true as const })
   }
   for (const e of journal.slice(1)) apply(run, e)
   return run
@@ -94,6 +97,8 @@ function apply(run: RunState, e: Entry): void {
       delete run.failed
       if (e.rule === 'rerun') delete run.rerun
       if (e.what === 'executor') {
+        // The goal went out with this step's message (§7.2): later messages do not repeat it.
+        run.briefed = true
         // A 3в step carries only the check's output (t1v6 §6): notes wait for the next findings message.
         if (e.rule !== '3в') run.pendingNotes = []
         // Only the items this step carries reach the executor; a fix-check step carries none.

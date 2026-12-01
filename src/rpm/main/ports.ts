@@ -11,6 +11,9 @@ export interface RpmPorts {
   check: CheckPort
   notify: NotifyPort
   store: StorePort
+  /** The forge, through the github MCP server (requirements-rpm-review-entry §8). Optional: without it
+   *  a review entry diffs against the local `origin/<branch>` as it is. */
+  forge?: ForgePort
 }
 
 // --- §4.1 SessionsPort — the session manager -------------------------------------
@@ -28,6 +31,8 @@ export interface SessionFacts {
   planHoldUntil?: string
   /** An RPM reviewer: its executor and the step key it was created for (task 8: `submit_review` finds its run by it). */
   reviewerOf?: { executor: string; key: string }
+  /** The draft's first message (`SessionInfo.startPrompt`): a review entry's goal (requirements-rpm-review-entry §3). */
+  startPrompt?: string
 }
 
 /** Lives in rpm/core (task 8) so src/shared can take it without pulling node-side rpm/main into the renderer's typecheck. */
@@ -61,6 +66,9 @@ export interface SessionsPort {
   onDeleted(fn: (id: string) => void): () => void
   /** A draft was copied (Duplicate/Recreate): RPM copies the config. */
   onCopied(fn: (from: string, to: string) => void): () => void
+  /** A review-entry executor started without running its first message (requirements-rpm-review-entry §6.2):
+   *  RPM opens the run. Emitted after the started session is on disk. */
+  onEntry(fn: (sessionId: string) => void): () => void
 
   /** A host message to the executor. Queued like a typed one, not a user action.
    *  Shows in chat as `line`. Idempotent by key. */
@@ -98,6 +106,13 @@ export interface SessionsPort {
 
 export interface GitPort {
   trees(ws: string, task: string, repos: string[]): Promise<RepoTree[]>
+  /** The branch `origin/HEAD` points at in the clone, else `main` (requirements-rpm-review-entry §6.3). */
+  defaultBranch(ws: string, task: string, repo: string): Promise<string>
+  /**
+   * The review entry's base (§6.3): `merge-base origin/<branch> HEAD`. An unborn HEAD gives the empty
+   * tree (`empty: true`, its id in `commit`); a missing `origin/<branch>` or no common history, an error.
+   */
+  mergeBase(ws: string, task: string, repo: string, branch: string): Promise<{ commit: string; empty?: true } | { error: string }>
   /** Diff of the working tree (untracked files included) against the base commit. Cut to maxChars per repo. */
   diff(
     ws: string,
@@ -123,6 +138,12 @@ export interface CheckPort {
 
 export interface NotifyPort {
   notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' } }): void
+}
+
+/** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */
+export interface ForgePort {
+  /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). Never throws. */
+  refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string }>
 }
 
 export interface StorePort {

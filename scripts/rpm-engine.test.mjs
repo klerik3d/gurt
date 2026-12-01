@@ -56,7 +56,11 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     lines: [],
     sentKeys: new Map(),
     last: {},
-    listeners: { settled: new Set(), deleted: new Set(), copied: new Set() },
+    listeners: { settled: new Set(), deleted: new Set(), copied: new Set(), entry: new Set() },
+    // The review entry's git and forge (requirements-rpm-review-entry §6.3).
+    mergeBase: /** @type {{ commit?: string, empty?: true, error?: string }} */ ({ commit: 'ba5e00' }),
+    refresh: /** @type {{ ok: boolean, detail?: string }} */ ({ ok: true }),
+    emptyDiff: false,
     ticks: new Set(),
     turns: 0,
     reviewers: 0,
@@ -96,6 +100,7 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       lastSettled: (id) => w.last[id],
       onDeleted: on(w.listeners.deleted),
       onCopied: on(w.listeners.copied),
+      onEntry: on(w.listeners.entry),
       async send(id, msg) {
         log('send', { id, key: msg.key, kind: msg.line.kind, text: msg.text })
         w.lines.push({ id, line: msg.line })
@@ -110,7 +115,7 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       cancelTurn: async (id) => log('cancelTurn', { id }),
       async createReviewer(r) {
         const id = `r${++w.reviewers}`
-        log('createReviewer', { id, key: r.key, title: r.title })
+        log('createReviewer', { id, key: r.key, title: r.title, prompt: r.prompt })
         w.lines.push({ id, line: r.line })
         w.facts[id] = { id, ws: 'w', task: 't', title: r.title, role: 'reviewer', agent: r.agent, writeRepos: [], state: 'started', reviewerOf: { executor: r.executor, key: r.key } }
         const a = w.reviewer.shift() ?? {}
@@ -140,7 +145,14 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     },
     git: {
       trees: async (_ws, _task, repos) => repos.map((repo) => ({ repo, head: 'c0ffee', tree: `tree${w.tree}` })),
-      async diff(_ws, _task, _repo, _base, maxChars) {
+      defaultBranch: async () => 'main',
+      async mergeBase(_ws, _task, repo, branch) {
+        log('mergeBase', { repo, branch })
+        return w.mergeBase
+      },
+      async diff(_ws, _task, _repo, base, maxChars) {
+        log('diff', { base, maxChars })
+        if (w.emptyDiff) return { text: '', truncated: false, files: [] }
         if (w.editDuringDiff && maxChars === 0) {
           w.editDuringDiff = false
           w.tree++ // someone edits in the Files view while the mark is being built
@@ -179,6 +191,12 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       }
     },
     notify: { notify: (n) => w.notes.push(n) },
+    forge: {
+      async refreshBase(_ws, _task, repo, branch) {
+        log('refreshBase', { repo, branch })
+        return w.refresh
+      }
+    },
     store: { dir: (ws, task) => path.join(w.root, ws, task, 'rpm') }
   }
   w.clock = {
@@ -1057,4 +1075,225 @@ test('catch-up · a later turn without changes does not hide the unreviewed chan
   const s = await w.rest()
   assert.equal(w.phase(s), 'passed')
   assert.equal(s.journal[0].turnId, 'e1:1')
+})
+
+// --- the review entry (requirements-rpm-review-entry, phase 1) ---------------------------------
+
+const GOAL = 'Export to CSV; must handle 1M rows.'
+
+/** A draft executor picks *review*, then starts: the manager asks `entryOf` and emits the entry event. */
+async function reviewEntry(w, { goal = GOAL, fire = true } = {}) {
+  w.facts.e1 = { ...w.facts.e1, state: 'draft', startPrompt: goal }
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setEntry('e1', { start: 'review' })
+  w.facts.e1.state = 'started'
+  assert.equal(w.rpm.entryOf('e1'), w.rpm.entry('e1').id, 'the start skips the first message')
+  if (fire) for (const fn of w.listeners.entry) fn('e1')
+}
+/** Poll for a condition that needs no run (an entry consumed, a copy written). */
+async function poll(fn, what) {
+  for (let i = 0; i < 2000; i++) {
+    const v = fn()
+    if (v) return v
+    await new Promise((r) => setTimeout(r, 2))
+  }
+  assert.fail(`timed out waiting for ${what}`)
+}
+const entryLines = (w) => w.lines.filter((l) => l.id === 'e1' && l.line.kind === 'start').map((l) => l.line)
+
+test('review entry, no check: run 1 opens with no turn, a full review first; the goal is the task, in the first executor message only', async () => {
+  const w = world('entry-open', {
+    checks: [],
+    reviewer: [{ findings: [['major', 'one'], ['major', 'two']] }, { verify: [['F1', true], ['F2', false]] }, { verify: [['F2', true]] }],
+    executor: [{ edit: true, replies: [['F1', 'fixed'], ['F2', 'fixed']] }, { edit: true, replies: [['F2', 'fixed']] }]
+  })
+  await reviewEntry(w)
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.deepEqual(w.kinds().slice(0, 3), ['start', 'step:review', 'review'], 'no turn, no check: straight to a full review')
+  const start = s.journal[0]
+  assert.equal(start.origin, 'manual')
+  assert.equal(start.turnId, undefined)
+  assert.equal(start.goal, GOAL)
+  assert.equal(start.entry, w.rpm.entry('e1').id)
+  assert.deepEqual(start.base, [{ repo: 'app', commit: 'ba5e00', from: 'default-branch', ref: 'origin/main' }])
+  assert.equal(s.journal[1].full, true)
+  // The base ref was refreshed first, then the merge-base taken; the diff is against it, not HEAD.
+  assert.deepEqual(w.ops('refreshBase'), [{ op: 'refreshBase', repo: 'app', branch: 'main' }])
+  assert.deepEqual(w.ops('mergeBase'), [{ op: 'mergeBase', repo: 'app', branch: 'main' }])
+  assert.ok(w.ops('diff').every((d) => d.base === 'ba5e00'))
+  // The reviewer's task is the goal, first.
+  const prompt = w.ops('createReviewer')[0].prompt
+  assert.match(prompt, new RegExp(`## Task\\n\\n${GOAL.replace(/[.]/g, '\\.')}`))
+  // The executor's first RPM message carries the goal and the base; its second does not.
+  const sends = w.ops('send')
+  assert.equal(sends.length, 2)
+  assert.match(sends[0].text, /^The task \(from the user\):\n\nExport to CSV/)
+  assert.match(sends[0].text, /The branch's changes against `origin\/main` are under review; you continue on `t`\./)
+  assert.match(sends[0].text, /gurt review: work on these findings\./)
+  assert.doesNotMatch(sends[1].text, /Export to CSV|The task \(from the user\)/)
+  // The entry is spent; the chat says what the review is against, with the goal behind ▾.
+  assert.ok(w.rpm.entry('e1').consumed)
+  assert.equal(w.rpm.entryOf('e1'), undefined)
+  assert.deepEqual(entryLines(w).map((l) => [l.run, l.seq, l.more, l.text]), [[1, 1, 'review started — against origin/main @ ba5e00', GOAL]])
+  assert.deepEqual(w.ops('hold'), [{ op: 'hold', id: 'e1' }])
+  assert.deepEqual(w.errors, [])
+})
+
+test('review entry with a red check: the executor fixes it first, and that message carries the goal', async () => {
+  const w = world('entry-red', {
+    check: [1],
+    reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }],
+    executor: [{ edit: true }, { edit: true, replies: [['F1', 'fixed']] }]
+  })
+  await reviewEntry(w)
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.deepEqual(w.kinds().slice(0, 5), ['start', 'step:check', 'check', 'step:executor', 'turn'])
+  const [first, second] = w.ops('send')
+  assert.equal(first.kind, 'check-red')
+  assert.match(first.text, /^The task \(from the user\):\n\nExport to CSV[\s\S]*the check failed/)
+  assert.equal(second.kind, 'handoff')
+  assert.doesNotMatch(second.text, /Export to CSV/)
+})
+
+test('review entry: a user turn before the first RPM executor step does not suppress the goal', async () => {
+  const w = world('entry-user-turn', {
+    check: ['hang'],
+    reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }],
+    executor: [{ edit: true, replies: [['F1', 'fixed']] }]
+  })
+  await reviewEntry(w)
+  await w.until((s) => s.status.phase === 'check', 'the first check runs')
+  w.userTurn() // you ask the executor something while the first check runs
+  await w.until((s) => s.journal.some((e) => e.kind === 'turn' && e.origin === 'user'), 'your turn is recorded')
+  w.finishCheck()
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  const sends = w.ops('send')
+  assert.match(sends[0].text, /^The task \(from the user\):\n\nExport to CSV/)
+})
+
+test('review entry with an empty diff: no run, a line with the goal, the entry consumed', async () => {
+  const w = world('entry-empty', { checks: [] })
+  w.emptyDiff = true
+  await reviewEntry(w)
+  await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(w.rpm.runs('e1'), [])
+  assert.deepEqual(entryLines(w).map((l) => [l.run, l.more, l.text]), [[0, 'Nothing to review: `t` has no changes against `origin/main`.', GOAL]])
+  assert.deepEqual(w.ops('hold'), [])
+})
+
+test('review entry on an unborn repo: the base is the empty tree, everything in it is reviewed', async () => {
+  const w = world('entry-unborn', { checks: [], reviewer: [{}] })
+  w.mergeBase = { commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', empty: true }
+  await reviewEntry(w)
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', from: 'empty' }])
+  assert.equal(entryLines(w)[0].more, 'review started — against nothing (no commit yet)')
+})
+
+test('review entry with RPM turned off after Run: the start still skips the goal; RPM refuses with a line, nothing runs', async () => {
+  // Run pressed with *review*; the session waits in the queue (or is starting) when review is turned off.
+  const w = world('entry-off', { checks: [] })
+  await reviewEntry(w, { fire: false })
+  await w.rpm.setConfig('e1', { enabled: false })
+  assert.equal(w.rpm.entryOf('e1'), w.rpm.entry('e1').id, 'the goal never becomes a task')
+  for (const fn of w.listeners.entry) fn('e1')
+  await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(w.rpm.runs('e1'), [])
+  assert.match(entryLines(w)[0].more, /^Review is off, so the goal was not acted on/)
+  assert.equal(entryLines(w)[0].text, GOAL)
+  assert.deepEqual(w.ops('send'), [])
+})
+
+test('review turned off on the draft: the hidden choice goes back to fix, so the first message is a task again', async () => {
+  const w = world('entry-off-draft')
+  w.facts.e1 = { ...w.facts.e1, state: 'draft', startPrompt: GOAL }
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setEntry('e1', { start: 'review' })
+  const id = w.rpm.entry('e1').id
+  await w.rpm.setConfig('e1', { enabled: false })
+  assert.deepEqual(w.rpm.entry('e1'), { id, start: 'fix' })
+  w.facts.e1.state = 'started'
+  assert.equal(w.rpm.entryOf('e1'), undefined)
+})
+
+test('review entry with no base: refused with the reason; a ref not refreshed is only noted', async () => {
+  const w = world('entry-no-base', { checks: [] })
+  w.mergeBase = { error: 'origin/main is not in the clone' }
+  w.refresh = { ok: false, detail: 'network down' }
+  await reviewEntry(w)
+  await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(w.rpm.runs('e1'), [])
+  assert.equal(entryLines(w)[0].more, 'No base to review against: origin/main is not in the clone')
+
+  const v = world('entry-not-refreshed', { checks: [], reviewer: [{}] })
+  v.refresh = { ok: false, detail: 'network down' }
+  await reviewEntry(v)
+  assert.equal(v.phase(await v.rest()), 'passed')
+  assert.equal(entryLines(v)[0].text, `${GOAL}\n\norigin/main not refreshed: network down`)
+})
+
+test('recovery: a started review entry whose event was lost opens once; a run whose entry was not marked consumed opens nothing more', async () => {
+  // Row 1: the session started, the event never handled (a crash right after the start).
+  const w = world('entry-recover', { checks: [], reviewer: [{}] })
+  await reviewEntry(w, { fire: false })
+  w.rpm.stop()
+  await w.boot()
+  assert.equal(w.phase(await w.rest()), 'passed')
+  assert.equal(w.rpm.runs('e1').length, 1)
+  assert.ok(w.rpm.entry('e1').consumed)
+  await w.boot()
+  assert.equal(w.rpm.runs('e1').length, 1, 'a second boot opens nothing')
+
+  // Row 2: `start` written, `entry.json` not marked consumed yet.
+  const file = path.join(w.root, 'w', 't', 'rpm', 'e1', 'entry.json')
+  const entry = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete entry.consumed
+  fs.writeFileSync(file, JSON.stringify(entry))
+  w.rpm.stop()
+  await w.boot()
+  await poll(() => w.rpm.entry('e1').consumed, 'consumed on recovery')
+  assert.equal(w.rpm.runs('e1').length, 1)
+  assert.equal(entryLines(w).length, 1, 'no second start line')
+  assert.equal(w.ops('createReviewer').length, 1)
+})
+
+test('a later turn-entry run carries the goal of the review entry before its own task', async () => {
+  const w = world('entry-later', { checks: [], reviewer: [{}, {}] })
+  await reviewEntry(w)
+  assert.equal(w.phase(await w.rest()), 'passed')
+  w.userTurn()
+  await w.until((s) => s.run === 2 && s.status.phase === 'passed', 'run 2 passes')
+  const s2 = w.state()
+  assert.equal(s2.journal[0].origin, 'turn')
+  assert.deepEqual(s2.journal[0].base, [{ repo: 'app', commit: 'c0ffee', from: 'checkpoint' }])
+  const prompt = w.ops('createReviewer')[1].prompt
+  assert.match(prompt, /## Task\n\nExport to CSV; must handle 1M rows\.\n\n---\n\nAdd the feature\./)
+})
+
+test('the entry choice: only a draft executor sets it; Duplicate carries it as a fresh one', async () => {
+  const w = world('entry-choice')
+  w.facts.e1 = { ...w.facts.e1, state: 'draft' }
+  await w.boot()
+  assert.equal(w.rpm.entry('e1'), undefined, 'no file = fix')
+  await w.rpm.setEntry('e1', { start: 'review' })
+  const first = w.rpm.entry('e1')
+  assert.equal(first.start, 'review')
+  await assert.rejects(w.rpm.setEntry('e1', { start: 'nope' }), /start must be "fix" or "review"/)
+  w.facts.e2 = { ...w.facts.e1, id: 'e2' }
+  for (const fn of w.listeners.copied) fn('e1', 'e2')
+  await poll(() => w.rpm.entry('e2'), 'the copy has an entry')
+  assert.equal(w.rpm.entry('e2').start, 'review')
+  assert.notEqual(w.rpm.entry('e2').id, first.id)
+  assert.equal(w.rpm.entry('e2').consumed, undefined)
+  w.facts.e1.state = 'started'
+  await assert.rejects(w.rpm.setEntry('e1', { start: 'fix' }), /on the draft/)
+  w.facts.r9 = { ...w.facts.e1, id: 'r9', role: 'reviewer' }
+  await assert.rejects(w.rpm.setEntry('r9', { start: 'fix' }), /Only an executor/)
+  assert.equal(w.rpm.entryOf('r9'), undefined)
 })

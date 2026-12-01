@@ -2,6 +2,7 @@
 //
 //   <store.dir(ws, task)>/<executorId>/
 //     config.json      RpmConfig — durable write (temp file, fsync, rename, fsync dir)
+//     entry.json       EntryChoice — a draft's entry choice (requirements-rpm-review-entry §6.4); same write
 //     runs/<n>.jsonl   run n's journal: one Entry per line; append + fsync per entry
 //     base-overrides.json  { [messageKey]: { repo, commit }[] } — DPM's base for the run its
 //                      message opens (requirements-delivery.md §5.4); durable write like config.json
@@ -14,11 +15,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Entry, RpmConfig } from '../core'
+import type { Entry, EntryChoice, RpmConfig } from '../core'
 
 export const configFile = (dir: string): string => path.join(dir, 'config.json')
 export const overridesFile = (dir: string): string => path.join(dir, 'base-overrides.json')
 export const dpmSeenFile = (dir: string): string => path.join(dir, 'dpm-turn.json')
+export const entryFile = (dir: string): string => path.join(dir, 'entry.json')
 
 /** One base override per message key, oldest first. */
 export type BaseOverrides = Record<string, { repo: string; commit: string }[]>
@@ -166,6 +168,25 @@ export function readDpmSeen(dir: string): string | undefined {
   }
 }
 
+/** The draft's entry choice; undefined when absent or unreadable (= 'fix', today's entry). */
+export function readEntry(dir: string, warn: (msg: string) => void): EntryChoice | undefined {
+  const file = entryFile(dir)
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+  try {
+    const v = JSON.parse(text) as Partial<EntryChoice> | null
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || (v.start !== 'fix' && v.start !== 'review')) throw new Error('not an entry choice')
+    return { id: v.id, start: v.start, ...(typeof v.consumed === 'string' && { consumed: v.consumed }) }
+  } catch {
+    warn(`rpm: ${file}: unreadable entry choice, read as "fix"`)
+    return undefined
+  }
+}
+
 export async function writeDpmSeen(dir: string, turnId: string): Promise<void> {
   await writeJsonDurable(dir, dpmSeenFile(dir), { turnId })
 }
@@ -178,6 +199,10 @@ export async function writeOverrides(dir: string, overrides: BaseOverrides): Pro
 /** Durable write: a complete temp file, fsync'd, renamed over the target, then the directory fsync'd. */
 export async function writeConfig(dir: string, config: RpmConfig): Promise<void> {
   await writeJsonDurable(dir, configFile(dir), config)
+}
+
+export function writeEntry(dir: string, entry: EntryChoice): Promise<void> {
+  return writeJsonDurable(dir, entryFile(dir), entry)
 }
 
 async function writeJsonDurable(dir: string, file: string, value: unknown): Promise<void> {

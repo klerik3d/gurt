@@ -93,13 +93,13 @@ const blocker = (claim) => ({ severity: 'blocker', claim, scenario: 'x' })
  * the step entry that would follow, asserts `wait step-running`, then writes
  * the result. The tree changes when a result says `change`.
  */
-function sim({ checks = APP, config = CFG } = {}) {
+function sim({ checks = APP, config = CFG, start = /** @type {Record<string, unknown>} */ ({ turnId: 'u0' }), base = /** @type {Record<string, unknown>[]} */ ([{ repo: 'app', commit: 'c0' }]) } = {}) {
   const j = []
   let tree = 'T0'
   let trees = 0
   let checksNow = checks
   const push = (by, body, comment) => j.push({ seq: j.length + 1, at: `t${j.length + 1}`, by, ...(comment ? { comment } : {}), ...body })
-  push('rpm', { kind: 'start', executor: 'e1', run: 1, turnId: 'u0', base: [{ repo: 'app', commit: 'c0' }], config })
+  push('rpm', { kind: 'start', executor: 'e1', run: 1, ...start, base, config })
   const fold = () => m.fold(j)
   const now = () => m.next(fold(), { tree, checks: checksNow })
   const change = () => (tree = `T${++trees}`)
@@ -564,4 +564,51 @@ test('a step key names its run, read from the end', () => {
   assert.equal(m.runOfStepKey(m.stepKey('e1', 3, 7)), 3)
   assert.equal(m.runOfStepKey('odd:id:12:4'), 12, 'an executor id with a colon')
   assert.equal(m.runOfStepKey('rv-1'), undefined, 'not a step key')
+})
+
+// --- the review entry (requirements-rpm-review-entry, phase 1) -------------------------------------
+
+const MANUAL = { origin: 'manual', goal: 'Export to CSV; must handle 1M rows.', entry: 'n1' }
+const DEFAULT_BASE = [{ repo: 'app', commit: 'mb0', from: 'default-branch', ref: 'origin/main' }]
+
+test('fold: a manual start carries the goal, no turn, and is not briefed until an RPM executor step', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE })
+  let run = s.fold()
+  assert.equal(run.goal, MANUAL.goal)
+  assert.equal(run.manual, true)
+  assert.deepEqual(run.base, DEFAULT_BASE)
+  assert.equal(run.briefed, undefined)
+  assert.equal(run.lastTurn, undefined)
+  // next: no check yet → check (2); green → a full review (6): no review yet, so the code "changed".
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  // Your own turn does not brief the executor: it never got the goal.
+  s.userTurn({}, { change: false })
+  assert.equal(s.fold().briefed, undefined)
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  run = s.fold()
+  assert.equal(run.briefed, true, 'the first RPM executor step took the goal along')
+})
+
+test('fold: a manual start with no check goes straight to a full review; a red check goes to the executor (3в), which briefs too', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [] })
+  s.expect({ do: 'review', full: true, verify: [] })
+
+  const r = sim({ start: MANUAL, base: DEFAULT_BASE })
+  r.step({ do: 'check' }, { ok: false })
+  r.step({ do: 'fix-check' }, { change: true })
+  assert.equal(r.fold().briefed, true)
+})
+
+test('fold: a journal written before the review entry (turnId, no origin, bare bases) folds as before', () => {
+  const s = sim()
+  const run = s.fold()
+  assert.equal(run.goal, undefined)
+  assert.equal(run.manual, undefined)
+  assert.equal(run.briefed, undefined)
+  assert.deepEqual(run.base, [{ repo: 'app', commit: 'c0' }])
+  assert.ok(!('goal' in run) && !('manual' in run), 'no new keys on an old journal')
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] })
+  s.mark()
 })

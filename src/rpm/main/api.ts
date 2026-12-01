@@ -1,6 +1,6 @@
 // RPM's public interface for the app (t3v2 §3.1, §4.3).
 import type { SessionRole } from '../../shared/types'
-import type { ReviewMark, RpmBrief, RpmCommand, RpmConfig, RpmState, RpmToolDef, RunSummary, Severity, VerdictTo } from '../core'
+import type { EntryChoice, ReviewMark, RpmBrief, RpmCommand, RpmConfig, RpmState, RpmToolDef, RunSummary, Severity, VerdictTo } from '../core'
 import type { RpmPorts } from './ports'
 import { createRpmImpl } from './rpm'
 
@@ -43,6 +43,10 @@ export interface Rpm {
    *  review slot, without a `state` read per executor. */
   overview(): RpmBrief[]
   setConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
+  /** A draft executor's entry choice (requirements-rpm-review-entry §6.4); undefined = 'fix'. */
+  entry(executor: string): EntryChoice | undefined
+  /** Choose how the draft's review starts. Refused for anything but a draft executor. */
+  setEntry(executor: string, patch: { start: 'fix' | 'review' }): Promise<void>
   verdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
   severity(executor: string, id: string, to: Severity, comment?: string): Promise<void>
   note(executor: string, text: string): Promise<void>
@@ -60,6 +64,9 @@ export interface Rpm {
   owns(sessionId: string): boolean
   /** Its usual proposal/turn-ended notifications stay quiet (§11). */
   quiets(sessionId: string): boolean
+  /** For the session manager at the start (§6.2): the entry id when this executor is a review entry that
+   *  has not opened yet and review is on — its first message is the goal, not a task. Else undefined. */
+  entryOf(sessionId: string): string | undefined
   /** Archiving refuses (§12). */
   stepRunning(ws: string, task: string): boolean
   /** For the Diff view now and DPM later. */

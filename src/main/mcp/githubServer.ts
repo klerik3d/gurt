@@ -50,8 +50,8 @@ const isToolResult = (v: HostGitAccess | ToolResult): v is ToolResult => 'conten
 function serverInstructions(mode: McpMode): string {
   const remoteOps =
     mode === 'full'
-      ? 'pulling, pushing, and opening pull requests'
-      : 'pulling from origin'
+      ? 'fetching, pulling, pushing, and opening pull requests'
+      : 'fetching and pulling from origin'
   const writeNote =
     mode === 'full'
       ? ''
@@ -68,8 +68,16 @@ function serverInstructions(mode: McpMode): string {
   )
 }
 
-/** Build the MCP server for one clone; write tools are only registered in full mode. */
-function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): McpServer {
+/** A branch name `git_fetch` accepts: what can sit under `refs/heads/` without being read as an option,
+ *  a refspec or a path escape. */
+export const FETCH_BRANCH = /^(?!-)(?!\/)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]+$/
+
+/**
+ * Build the MCP server for one clone; write tools are only registered in full mode. Exported for the host's
+ * own in-process client (`rpmPorts/forge.ts`, requirements-rpm-review-entry §8): RPM reads the forge
+ * through the same tools, with the same credential path, as an agent does.
+ */
+export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): McpServer {
   const server = new McpServer(
     { name: 'gurt-github', version: '0.1.0' },
     { instructions: serverInstructions(mode) }
@@ -89,6 +97,23 @@ function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): M
         'shell `git pull`, which has no credentials here and will fail.'
     },
     () => gitTool(['pull', '--ff-only'])
+  )
+
+  server.registerTool(
+    'git_fetch',
+    {
+      description:
+        'Fetch one branch of origin into its remote-tracking ref (origin/<branch>), without ' +
+        'touching the working tree. Use this instead of a shell `git fetch`, which has no ' +
+        'credentials here and will fail.',
+      inputSchema: {
+        ref: z.string().describe('The branch on origin to fetch, e.g. "main"')
+      }
+    },
+    ({ ref: branch }) => {
+      if (!FETCH_BRANCH.test(branch)) return errorResult(`not a branch name: "${branch}"`)
+      return gitTool(['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
+    }
   )
 
   if (mode === 'full') {

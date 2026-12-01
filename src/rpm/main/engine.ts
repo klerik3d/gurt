@@ -10,7 +10,11 @@
 //   through it, so a long check never blocks your entries.
 // - `recover` (§8.2): replay the turn RPM did not get to record, interrupt a
 //   check or a review that was cut by the restart, wait for an executor step.
+// - The review entry (requirements-rpm-review-entry §6): an executor that
+//   started without running its first message opens a run at once, on the
+//   merge-base with the default branch, with that message as the goal.
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import {
   checkMessage,
   chatLines,
@@ -20,6 +24,7 @@ import {
   ownerOf,
   reviewerPrompt,
   tracked,
+  type Brief,
   type CallReason,
   type CheckRun,
   type Entry,
@@ -37,7 +42,7 @@ import {
   stepKey
 } from '../core'
 import type { Clock } from './api'
-import type { Journals, RunRec } from './journals'
+import type { Journals, RunRec, StartFields } from './journals'
 import type { RpmPorts, SessionFacts } from './ports'
 import { treeId } from './trees'
 
@@ -90,6 +95,7 @@ export class Engine {
       s.onSettled((t) => void this.settled(t)),
       s.onDeleted((id) => void this.deleted(id)),
       s.onCopied((from, to) => void this.copied(from, to)),
+      s.onEntry((id) => void this.guarded(id, 'entry', () => this.openReview(id))),
       this.clock.every(POLL_MS, () => this.poll())
     )
   }
@@ -170,6 +176,15 @@ export class Engine {
         // 3. The boundary.
         await this.decide(executor)
       })
+    }
+    // A review entry whose `session.rpmEntry` was not handled (a crash after the start), or whose run
+    // opened without its entry marked consumed (requirements-rpm-review-entry §10, rows 1 and 2). After
+    // the loop above: a run opened here starts a step that the loop must not take for an interrupted one.
+    for (const id of this.ports.sessions.list()) {
+      const f = this.ports.sessions.info(id)
+      if (f?.role !== 'executor' || f.state !== 'started') continue
+      const entry = this.journals.entry(id)
+      if (entry?.start === 'review' && !entry.consumed) await this.guarded(id, 'entry', () => this.openReview(id))
     }
   }
 
@@ -306,9 +321,14 @@ export class Engine {
   }
 
   private async copied(from: string, to: string): Promise<void> {
+    // Read now: Recreate deletes the source right after the event.
+    const config = this.journals.config(from)
+    const entry = this.journals.entry(from)
     await this.journals
       .serial(to, async () => {
-        await this.journals.writeConfig(to, this.journals.config(from))
+        await this.journals.writeConfig(to, config)
+        // The entry choice goes along, as a fresh one: its own id, not consumed (requirements-rpm-review-entry §6.4).
+        if (entry) await this.journals.writeEntry(to, { id: randomUUID(), start: entry.start })
         // The copy has no run; announce its settings like `setConfig` does,
         // so readers of every executor (`rpmOverview`) see them now.
         this.journals.emit(to, 0)
@@ -597,8 +617,14 @@ export class Engine {
     try {
       const run = fold(rec.entries)
       const lastCheck = [...rec.entries].reverse().find((x): x is EntryOf<'check'> => x.kind === 'check')
+      // A review entry's goal, then what was typed since; a later run carries the latest goal before its
+      // own task (requirements-rpm-review-entry §7.1).
+      const task =
+        run.goal !== undefined
+          ? [run.goal, ...this.ports.sessions.userPrompts(executor)]
+          : [this.latestGoal(executor, rec.n) ?? '', ...this.ports.sessions.userPrompts(executor, this.prevRunEnd(executor, rec.n))]
       const input: ReviewerInput = {
-        task: this.ports.sessions.userPrompts(executor, this.prevRunEnd(executor, rec.n)),
+        task: task.filter((t) => t.trim()),
         diffs: await Promise.all(run.base.map(async (b) => ({ repo: b.repo, ...(await this.ports.git.diff(f.ws, f.task, b.repo, b.commit, DIFF_MAX)) }))),
         check: hasChecks && lastCheck ? { ok: lastCheck.ok, runs: lastCheck.runs, ...(lastCheck.skipped && { skipped: true as const }) } : 'not-configured',
         verify: e.items ?? [],
@@ -632,14 +658,20 @@ export class Engine {
     const i = rec.entries.findIndex((x) => x.seq === e.seq)
     const before = fold(rec.entries.slice(0, i))
     const withStep = fold(rec.entries.slice(0, i + 1))
+    // The first RPM executor step of a review-entry run carries the goal (§7.2): the fold before the step
+    // says whether one went out already, so a re-send after a restart carries it too.
+    const brief: Brief | undefined =
+      before.goal !== undefined && !before.briefed
+        ? { goal: before.goal, base: before.base, branch: this.ports.sessions.info(executor)?.task ?? '' }
+        : undefined
     let text: string
     let line
     if (e.rule === '3в') {
       const runs = [...rec.entries.slice(0, i)].reverse().find((x): x is EntryOf<'check'> => x.kind === 'check')?.runs ?? []
-      text = checkMessage(runs)
+      text = checkMessage(runs, brief)
       line = chatLines.checkRed(withStep, e, runs, text)
     } else {
-      text = executorMessage(before, e.items ?? [], before.pendingNotes)
+      text = executorMessage(before, e.items ?? [], before.pendingNotes, brief)
       line = chatLines.executorStep(withStep, e, text)
     }
     try {
@@ -729,20 +761,30 @@ export class Engine {
     const override = t.key ? this.journals.override(executor, t.key) : undefined
     const prevMark = [...this.journals.runs(executor)].reverse().flatMap((r) => r.entries.filter((x): x is EntryOf<'mark'> => x.kind === 'mark'))[0]?.mark
     let trees: RepoTree[] | undefined
-    const base: { repo: string; commit: string }[] = []
+    const base: StartFields['base'] = []
     for (const repo of repos) {
+      // DPM's base override wins (requirements-delivery.md §5.4); no BaseFrom names it, so `from` is left out.
+      const overridden = override?.find((c) => c.repo === repo)?.commit
+      if (overridden) {
+        base.push({ repo, commit: overridden })
+        continue
+      }
+      const checkpoint = cp.find((c) => c.repo === repo)?.commit
+      if (checkpoint) {
+        base.push({ repo, commit: checkpoint, from: 'checkpoint' })
+        continue
+      }
       // TODO(rpm): the mark's HEAD, not its tree — a known, deferred gap by owner decision (t3v2 §6.1, «Решение владельца»).
-      const commit =
-        override?.find((c) => c.repo === repo)?.commit ?? cp.find((c) => c.repo === repo)?.commit ?? prevMark?.repos.find((r) => r.repo === repo)?.head
-      if (commit) {
-        base.push({ repo, commit })
+      const marked = prevMark?.repos.find((r) => r.repo === repo)?.head
+      if (marked) {
+        base.push({ repo, commit: marked, from: 'mark' })
         continue
       }
       trees ??= await this.ports.git.trees(f.ws, f.task, repos)
       // TODO(rpm): an unborn repo has no HEAD; its diff will fail and the review with it.
-      base.push({ repo, commit: trees.find((x) => x.repo === repo)?.head ?? '' })
+      base.push({ repo, commit: trees.find((x) => x.repo === repo)?.head ?? '', from: 'head' })
     }
-    await this.journals.startRun(executor, { turnId: t.turnId, base, config: this.journals.config(executor) })
+    await this.journals.startRun(executor, { turnId: t.turnId, origin: 'turn', base, config: this.journals.config(executor) })
     this.ports.sessions.hold(executor)
     await this.decide(executor)
   }
@@ -752,8 +794,83 @@ export class Engine {
     const prev = this.journals.runs(executor).filter((r) => r.n < n).at(-1)
     if (!prev) return undefined
     let id: string | undefined
-    for (const e of prev.entries) if (e.kind === 'turn' || e.kind === 'start') id = e.turnId
+    // A review entry's start has no turn: with no turn after it either, the previous run gives none, and
+    // the task is read from the start (its first message never became a user turn, §4.1).
+    for (const e of prev.entries) if ((e.kind === 'turn' || e.kind === 'start') && e.turnId !== undefined) id = e.turnId
     return id
+  }
+
+  /** The goal of the latest review entry among the runs before run n (requirements-rpm-review-entry §7.1). */
+  private latestGoal(executor: string, n: number): string | undefined {
+    let goal: string | undefined
+    for (const r of this.journals.runs(executor)) {
+      const s = r.entries[0]
+      if (r.n < n && s?.kind === 'start' && s.goal !== undefined) goal = s.goal
+    }
+    return goal
+  }
+
+  /**
+   * The review entry (requirements-rpm-review-entry §6.1), inside `serial`: an executor that started
+   * without running its first message opens a run on the merge-base with its default branch, the first
+   * message as the goal, and goes straight to `decide`. Idempotent by the entry's id. A run that cannot
+   * open says why in the chat, with the goal, and marks the entry consumed.
+   */
+  private async openReview(executor: string): Promise<void> {
+    const entry = this.journals.entry(executor)
+    if (entry?.start !== 'review' || entry.consumed) return
+    const f = this.ports.sessions.info(executor)
+    if (f?.role !== 'executor' || f.state !== 'started') return
+    const goal = f.startPrompt ?? ''
+    const consume = (): Promise<void> => this.journals.writeEntry(executor, { ...entry, consumed: new Date(this.clock.now()).toISOString() })
+    const refuse = async (why: string): Promise<void> => {
+      this.ports.sessions.chatLine(executor, chatLines.noRun(executor, why, goal))
+      await consume()
+    }
+    // Opened already: a restart between the start entry and `consumed` (§10, row 2).
+    if (this.journals.runs(executor).some((r) => r.entries[0]?.kind === 'start' && r.entries[0].entry === entry.id)) return consume()
+    if (this.journals.live(executor)) return refuse('A review run is already live for this session: the goal opened none.')
+    const config = this.journals.config(executor)
+    if (!config.enabled) return refuse('Review is off, so the goal was not acted on. Type it to the executor as a task, or turn review on and start a new draft.')
+    const repos = f.writeRepos
+    if (!repos.length) return refuse('No repository is mounted for write: there is nothing to review.')
+
+    const notes: string[] = []
+    let base: StartFields['base']
+    try {
+      const got = await this.reviewBase(f, repos, notes)
+      if ('refused' in got) return refuse(got.refused)
+      base = got.base
+    } catch (err) {
+      // A git failure here would leave the session idle with no word: say it, with the goal.
+      return refuse(`The review could not open: ${errText(err)}`)
+    }
+
+    const rec = await this.journals.startRun(executor, { origin: 'manual', goal, entry: entry.id, base, config })
+    await consume()
+    this.ports.sessions.hold(executor)
+    const start = rec.entries[0]
+    if (start?.kind === 'start') this.ports.sessions.chatLine(executor, chatLines.start(fold(rec.entries), start, notes))
+    await this.decide(executor)
+  }
+
+  /** The review entry's bases (§6.3), or why there is none to review against; `notes` gets what was only degraded. */
+  private async reviewBase(f: SessionFacts, repos: string[], notes: string[]): Promise<{ base: StartFields['base'] } | { refused: string }> {
+    const base: StartFields['base'] = []
+    for (const repo of repos) {
+      const branch = await this.ports.git.defaultBranch(f.ws, f.task, repo)
+      const where = repos.length > 1 ? ` in ${repo}` : ''
+      // An old clone's origin/<branch> may be behind (§6.3): fetch it first; on failure go on with what is there.
+      const r = this.ports.forge ? await this.ports.forge.refreshBase(f.ws, f.task, repo, branch) : { ok: true }
+      if (!r.ok) notes.push(`origin/${branch}${where} not refreshed: ${r.detail ?? 'unknown error'}`)
+      const mb = await this.ports.git.mergeBase(f.ws, f.task, repo, branch)
+      if ('error' in mb) return { refused: `No base to review against${where}: ${mb.error}` }
+      base.push(mb.empty ? { repo, commit: mb.commit, from: 'empty' } : { repo, commit: mb.commit, from: 'default-branch', ref: `origin/${branch}` })
+    }
+    // Nothing to review (§11): a run would end in an empty mark, which states something false.
+    for (const b of base) if ((await this.ports.git.diff(f.ws, f.task, b.repo, b.commit, 0)).files.length) return { base }
+    const against = [...new Set(base.map((b) => (b.from === 'empty' ? 'an empty repository' : `\`${b.ref ?? b.commit}\``)))].join(', ')
+    return { refused: `Nothing to review: \`${f.task}\` has no changes against ${against}.` }
   }
 
   /** Stop the executor's container with confirmation; a throw counts as unconfirmed. */

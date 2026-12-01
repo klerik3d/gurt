@@ -48,7 +48,7 @@ import type { TerminalInfo, TerminalSnapshot } from './terminal'
 import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigationResult } from './files'
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
-import type { RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
+import type { EntryChoice, RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
 import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
@@ -577,6 +577,10 @@ export interface GurtApi {
    *  rows' review slot. Re-read on the `rpm` event. */
   rpmOverview(): Promise<RpmBrief[]>
   rpmSetConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
+  /** A draft executor's entry choice — fix or review (requirements-rpm-review-entry §6.4); undefined = fix. */
+  rpmEntry(executor: string): Promise<EntryChoice | undefined>
+  /** Choose how the draft's review starts; refused for anything but a draft executor. */
+  rpmSetEntry(executor: string, patch: { start: 'fix' | 'review' }): Promise<void>
   /** Your verdict on a finding of the live run. */
   rpmVerdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
   rpmSeverity(executor: string, id: string, to: Severity, comment?: string): Promise<void>
@@ -829,6 +833,8 @@ const METHODS = {
   // Spans every workspace; an operator is scoped to one and reads rpmState.
   rpmOverview: 'none',
   rpmSetConfig: 'none',
+  rpmEntry: 'none',
+  rpmSetEntry: 'none',
   rpmVerdict: 'none',
   rpmSeverity: 'none',
   rpmNote: 'none',

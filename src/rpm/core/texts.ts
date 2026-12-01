@@ -10,7 +10,7 @@
 //   the last comments of the reviewer and yours, your notes. Never the
 //   threshold. On a red check — only the check's output.
 import { allowedReplies, ownerOf } from './machine'
-import type { CheckRun, Finding, FindingState, HistoryItem, ReplyAct, ReviewerInput, RunState } from './model'
+import type { CheckRun, Finding, FindingState, HistoryItem, ReplyAct, ReviewerInput, RunBase, RunState } from './model'
 
 // --- shared pieces ------------------------------------------------------------------
 
@@ -156,11 +156,39 @@ const ACT_HELP: Record<ReplyAct, string> = {
   documented: 'documented — you wrote it down where asked'
 }
 
-export function executorMessage(run: RunState, items: string[], notes: string[]): string {
+/**
+ * The task of a review-entry run, for the executor's first RPM message
+ * (requirements-rpm-review-entry §7.2): it did not do the work and has seen
+ * nothing yet. `branch` is the branch the executor continues on (the scope).
+ */
+export interface Brief {
+  goal: string
+  base: RunBase[]
+  branch: string
+}
+
+/** What a base is, in words: `origin/main`, else its short commit; the empty tree for an unborn repo. */
+const baseWords = (b: RunBase): string => (b.from === 'empty' ? 'nothing (a repository with no commit yet)' : `\`${b.ref ?? b.commit.slice(0, 7)}\``)
+
+function briefLines(b: Brief): string[] {
+  const one = new Set(b.base.map(baseWords)).size === 1
+  const against = one && b.base[0] ? baseWords(b.base[0]) : b.base.map((x) => `${baseWords(x)} in ${x.repo}`).join(', ')
+  return [
+    'The task (from the user):',
+    '',
+    b.goal.trim() || '(no text: judge the branch by itself)',
+    '',
+    `The branch's changes against ${against} are under review; you continue on \`${b.branch}\`.`,
+    ''
+  ]
+}
+
+export function executorMessage(run: RunState, items: string[], notes: string[], brief?: Brief): string {
   const mine = items
     .map((id) => run.findings.find((f) => f.id === id))
     .filter((f): f is Finding => !!f && ownerOf(f.state) === 'executor')
   const out: string[] = []
+  if (brief) out.push(...briefLines(brief))
   out.push('gurt review: work on these findings.', '')
   for (const f of mine) {
     out.push(`${f.id} · ${f.severity}${where(f)}`, quote(f.claim), `  Scenario: ${f.scenario}`)
@@ -200,8 +228,9 @@ function checkOutput(runs: CheckRun[]): string {
 
 // Notes are not in it: they wait in pendingNotes (fold keeps them over 3в
 // steps) until the next executorMessage.
-export function checkMessage(runs: CheckRun[]): string {
+export function checkMessage(runs: CheckRun[], brief?: Brief): string {
   return [
+    ...(brief ? briefLines(brief) : []),
     'gurt review: the check failed. Make it pass — nothing else for now.',
     '',
     checkOutput(runs),

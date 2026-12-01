@@ -5410,6 +5410,13 @@ button.chip-x {
 .rpm-error {
   margin-bottom: 10px;
 }
+/* The draft's Start switch (fix / review) above the prompt. */
+.rpm-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
 .rpm-hint {
   margin-top: 14px;
   font-size: var(--fs-12);

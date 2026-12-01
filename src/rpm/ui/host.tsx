@@ -18,7 +18,8 @@ export interface ReviewFocus {
 /** The `window.gurt.rpm*` methods (t3v2 §3.2) and the `rpm` event. */
 export type RpmApi = Pick<
   GurtApi,
-  'rpmRuns' | 'rpmState' | 'rpmConfig' | 'rpmSetConfig' | 'rpmVerdict' | 'rpmSeverity' | 'rpmNote' | 'rpmCommand'
+  | 'rpmRuns' | 'rpmState' | 'rpmConfig' | 'rpmSetConfig' | 'rpmVerdict' | 'rpmSeverity' | 'rpmNote' | 'rpmCommand'
+  | 'rpmEntry' | 'rpmSetEntry'
 > & {
   onRpm(cb: (event: GurtEvents['rpm']) => void): () => void
 }

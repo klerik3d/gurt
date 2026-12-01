@@ -200,6 +200,7 @@ export function facts(mgr: RpmCtx, sessionId: string): SessionFacts | undefined 
     writeRepos: writeRepos(s.info),
     state: s.info.state,
     ...(until ? { planHoldUntil: until } : {}),
-    ...(s.info.reviewerOf ? { reviewerOf: { ...s.info.reviewerOf } } : {})
+    ...(s.info.reviewerOf ? { reviewerOf: { ...s.info.reviewerOf } } : {}),
+    startPrompt: s.info.startPrompt
   }
 }

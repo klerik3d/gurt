@@ -160,6 +160,26 @@ export interface RanOn {
   effort?: string
 }
 
+/** Where a run's base commit came from (requirements-rpm-review-entry §4.1, §6.3). */
+export type BaseFrom =
+  | 'checkpoint'      // the snapshot before the opening turn (turn entry)
+  | 'mark'            // the previous run's mark (turn entry)
+  | 'head'            // HEAD now (turn entry, nothing better)
+  | 'default-branch'  // merge-base(origin/<default>, HEAD) (review entry)
+  | 'pr-base'         // merge-base(origin/<PR base>, HEAD) (review entry, phase 2)
+  | 'empty'           // an unborn repo: the empty tree
+
+/** One write repo's base in `start`: the commit the run diffs against, and where it came from. */
+export interface RunBase {
+  repo: string
+  /** A commit, or the empty tree's id for an unborn repo (`from: 'empty'`). */
+  commit: string
+  /** Absent in journals written before the review entry. */
+  from?: BaseFrom
+  /** The ref the merge-base was taken with, e.g. `origin/main`. */
+  ref?: string
+}
+
 /** The body of each journal entry, by kind. */
 export type EntryBody =
   | {
@@ -168,8 +188,15 @@ export type EntryBody =
        *  fold/view need nothing but the entries (rpm-contract-changes.md, task 2). */
       executor: string
       run: number
-      turnId: string
-      base: { repo: string; commit: string }[]
+      /** The turn that opened the run. Absent for a review entry. */
+      turnId?: string
+      /** Absent in journals written before the review entry = 'turn'. */
+      origin?: 'turn' | 'manual'
+      /** Review entry only: the user's first message, as the prompts show it. */
+      goal?: string
+      /** Review entry only: the draft's entry id (`entry.json`), so a restart never opens it twice. */
+      entry?: string
+      base: RunBase[]
       config: RpmConfig
     } // by rpm
   | {
@@ -280,7 +307,7 @@ export interface RunningStep {
 export interface RunState {
   executor: string
   run: number
-  base: { repo: string; commit: string }[]
+  base: RunBase[]
   /** The current config: the start snapshot with every `config` patch applied. */
   config: RpmConfig
   findings: Finding[]
@@ -340,6 +367,14 @@ export interface RunState {
    *  (t3v2 §10.1). `chat` is not filled by the fold. The texts for the models
    *  take only `RunState`, and they show this history. */
   history: Record<string, HistoryItem[]>
+  // --- added by the review entry (requirements-rpm-review-entry §4.2) --------------
+  /** The review entry's goal (`start.goal`). */
+  goal?: string
+  /** The run was opened by a review entry, not by a turn. */
+  manual?: true
+  /** An RPM executor step has been journaled in this run, so the goal has gone
+   *  to the executor (§7.2). Your own turns do not set it. */
+  briefed?: true
 }
 
 // --- what the models see ----------------------------------------------------------------
@@ -463,5 +498,19 @@ export interface RpmChatLine {
   more?: string
   /** The full text the agent received (▾). */
   text?: string
-  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued'
+  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued' | 'start'
+}
+
+// --- the review entry (requirements-rpm-review-entry §6.4) ---------------------------------
+
+/** A draft executor's entry choice, `<store>/<executor>/entry.json`: how its
+ *  first message is used. Not part of `RpmConfig`: it concerns one start, once. */
+export interface EntryChoice {
+  /** Random; written into `start.entry`. */
+  id: string
+  /** 'fix' = today: the first message is the executor's task. 'review' = it is
+   *  the review's goal, and the run opens when the session starts. */
+  start: 'fix' | 'review'
+  /** ISO: the run has opened, or no run will. */
+  consumed?: string
 }

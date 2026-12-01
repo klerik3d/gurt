@@ -165,6 +165,8 @@ export class SessionManager {
   private watcherHooks: WatcherHooks | undefined
   /** RPM's model tools, once it registers (`setRpmTools`). */
   private rpmTools: RpmTools | undefined
+  /** RPM's answer to "is this executor a review entry?" (requirements-rpm-review-entry §6.2). */
+  private rpmEntryOf: ((sessionId: string) => string | undefined) | undefined
   /** RPM's holds on executors' write clones (`holdClones`), by executor id. */
   private cloneHolds = new Map<string, CloneHold>()
   /** DPM's clone holds (docs/requirements-delivery.md §9), by clone key; memory only. */
@@ -265,6 +267,12 @@ export class SessionManager {
    *  `gurt` server is (re)built after this get them. */
   setRpmTools(t: RpmTools | undefined): void {
     this.rpmTools = t
+  }
+
+  /** RPM's `entryOf` (requirements-rpm-review-entry §6.2): the start asks it whether an executor's first
+   *  message is a review's goal instead of a task. The choice stays in RPM's files; `undefined` = never. */
+  setRpmEntryOf(fn: ((sessionId: string) => string | undefined) | undefined): void {
+    this.rpmEntryOf = fn
   }
 
   /** What the executor's RPM run does around it right now (`SessionInfo.flow`);
@@ -1093,9 +1101,11 @@ export class SessionManager {
       maskEnabled: () => m.maskEnabled(),
       materializeSkills: (s) => m.materializeSkills(s),
       noteUnattachedMcp: (s, attached) => m.noteUnattachedMcp(s, attached),
+      persistNow: (s) => m.persistNow(s),
       push: (s, entry) => m.push(s, entry),
       pushConfigOption: (s, conn, configId, value) => m.pushConfigOption(s, conn, configId, value),
       repoConflict: (s) => m.repoConflict(s),
+      rpmEntryOf: (sessionId) => m.rpmEntryOf?.(sessionId),
       runPrompt: (s, text, context, images, origin) => m.runPrompt(s, text, context, images, origin),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),

@@ -2,7 +2,7 @@
 // Each takes the fold the line describes and the journal entry it comes from;
 // `text` is the full text the agent received, when there is one.
 import { ownerOf, tracked } from './machine'
-import type { CallReason, CheckRun, EntryOf, Finding, ReplyAct, RpmChatLine, RunState } from './model'
+import type { CallReason, CheckRun, EntryOf, Finding, ReplyAct, RpmChatLine, RunBase, RunState } from './model'
 
 type Line = RpmChatLine
 const head = (run: RunState, seq: number): Pick<Line, 'executor' | 'run' | 'seq'> => ({ executor: run.executor, run: run.run, seq })
@@ -144,12 +144,38 @@ function mark(run: RunState, e: EntryOf<'mark'>): Line {
   return { ...head(run, e.seq), from: 'rpm', to: 'you', items: [], more: `marked ${files} file${files === 1 ? '' : 's'}`, kind: 'passed' }
 }
 
-export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark }
+/** `origin/main @ abc1234`, or the empty tree of an unborn repo. */
+function baseLabel(b: RunBase): string {
+  if (b.from === 'empty') return 'nothing (no commit yet)'
+  return `${b.ref ?? 'base'} @ ${b.commit.slice(0, 7)}`
+}
+
+/**
+ * `start` of a review entry (requirements-rpm-review-entry §6.1 step 8), in the
+ * executor's chat: "review started — against origin/main @ abc1234"; `text` =
+ * the goal, then what the start could not do (`notes`, e.g. a ref not refreshed).
+ * `run` = the fold of the start entry.
+ */
+function start(run: RunState, e: EntryOf<'start'>, notes: readonly string[] = []): Line {
+  const labels = [...new Set(e.base.map(baseLabel))]
+  const against = labels.length === 1 ? labels[0] : e.base.map((b) => `${b.repo}: ${baseLabel(b)}`).join(', ')
+  const text = [e.goal?.trim() ?? '', ...notes].filter(Boolean).join('\n\n')
+  return { ...head(run, e.seq), from: 'rpm', to: 'you', items: [], more: `review started — against ${against}`, ...(text && { text }), kind: 'start' }
+}
+
+/** A review entry that opened no run (RPM off, nothing to review, no base): why, and the goal, so it can be
+ *  typed to the executor as a task. Run 0, seq 0: no journal entry stands behind it. */
+function noRun(executor: string, why: string, goal: string): Line {
+  return { executor, run: 0, seq: 0, from: 'rpm', to: 'you', items: [], more: why, ...(goal.trim() && { text: goal.trim() }), kind: 'start' }
+}
+
+export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, noRun }
 
 /** One plain line for the chat log (`ChatSystem.text` when `line.text` is absent). */
 export function chatLineSummary(l: RpmChatLine): string {
   if (l.kind === 'note-queued') return `${l.text ?? ''} queued`.trim()
   if (l.kind === 'passed') return `review passed${l.more ? ` ${l.more}` : ''}`
+  if (l.kind === 'start') return l.more ?? 'review started'
   const from = l.from === 'reviewer' && l.review !== undefined ? `reviewer R${l.review}` : l.from
   const to = l.to === 'reviewer' && l.review !== undefined && l.from !== 'reviewer' ? `reviewer R${l.review}` : l.to
   const parts = [`${from} → ${to}`, ...l.items.map((i) => i.label)]

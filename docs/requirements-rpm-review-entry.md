@@ -1,14 +1,15 @@
 # Requirements: RPM review entry — reviewing a ready branch or PR
 
-Status: **planned** · Target: gurt Electron app (this repo)
+Status: **phase 1 built**, phases 4, 2, 3 planned (§16) · Target: gurt Electron app (this repo)
 
 This document is a work order for an implementing agent. Read
 `architecture.md` first, then the RPM sources under `src/rpm/` (the review
 process manager). RPM superseded `requirements-review-loop.md`, which is kept
 for history only: its controller, `review-loop.json` and `LoopState` are gone.
-The decisions in §3 are the owner's; do not reopen them without asking (open
-points: §14). Anything else marked *proposal* is this document's own reading,
-for the owner to confirm. Line numbers are as of d2b5394 and approximate.
+The decisions in §3 are the owner's; do not reopen them without asking. The
+owner's answers to the former open questions are in §14 and folded into the
+sections they touch. Anything else marked *proposal* is this document's own
+reading, for the owner to confirm. Line numbers are as of d2b5394 and approximate.
 Claims marked **(to verify)** could not be checked from this repository.
 
 Key code, and what changes there:
@@ -325,7 +326,8 @@ export interface RpmConfig {
     @<author>: <url>' }`. Today `historyLine` returns nothing for `rpm` moves
     (`texts.ts` ~52), so it gains a case, worded "imported from the PR review
     (by @x)".
-  - Severity starts as `major` (*proposal*), and you can change it as usual.
+  - Severity starts as `major` (decided, §14), and you can change it by hand
+    as usual.
     `scenario` is required on `NewFinding` (`model.ts` ~45–51). It takes the
     comment's text, and `claim` takes its first line or sentence.
   - It is written by `rpm`, so it is not your entry and does not reset
@@ -347,14 +349,27 @@ findings. `next()` then gives:
 | --- | --- | --- |
 | a check is configured | 2 (`next.ts` ~50) | check |
 | the check is green, or there is no check | 6 (~82–85): `codeChanged` because there is no `lastReview` | full review |
-| the check is red | 3в (~61) | the executor fixes the check; its message carries the goal (§7.2) |
+| the check is red, `afterReview: 'continue'` | 3в (~61) | the executor fixes the check; its message carries the goal (§7.2) |
+| the check is red, `afterReview: 'hold'` (phase 4) | 6, then 4½ | a full review first; the hold carries the red check together with the findings (§5.3) |
 | phase 3: imported `must` findings | 2, then 6 come first, because the review is still owed | the reviewer sees them under "Findings so far" as "the user requires a fix" (`texts.ts` ~24, ~90–101) and does not raise them again; rule 9 then gives them to the executor with the review's own findings |
 
-The red-check row is a *proposal*, against the alternative of reviewing anyway.
-A branch handed over with a red check gets the executor's fix before the first
-review. That is what RPM does for a turn entry, and it keeps one loop. If
-`afterReview` is `hold`, the user who only wanted a review should turn the
-check off for the run, or see §14.
+The red-check rows are decided (§14):
+
+- With `afterReview: 'continue'`, a branch handed over with a red check gets
+  the executor's fix before the first review. That is what RPM does for a turn
+  entry, and it keeps one loop.
+- With `afterReview: 'hold'`, the first review comes first. The user who holds
+  wants to see the state of the branch before anything is changed, and a red
+  check is part of that state. The review runs on the red tree (the reviewer
+  sees the check's output under "## Check", as today), and the hold that
+  follows shows the red check together with the findings. Continue then goes
+  on as today: rule 3в gives the executor the check to fix.
+  - In `next()` (phase 4), rule 3 does not fire while `afterReview` is `hold`
+    and the run has no review yet on the current tree (`!run.lastReview`, or
+    a `lastReview.tree` other than `facts.tree` on a manual run's first
+    review). Rule 6 then gives the full review, and rule 4½ the hold.
+  - This applies only to the first review of a review-entry run. Later red
+    checks inside the run follow rule 3 as usual.
 
 ### 5.2 Rule 1 and `failed` are unchanged
 
@@ -508,7 +523,7 @@ review entry:
 
 ### 6.4 The draft's entry choice
 
-*Proposal:* the choice lives in RPM's per-executor directory as
+Decided (§14): the choice lives in RPM's per-executor directory as
 `<store>/<executor>/entry.json`, beside `config.json` (`disk.ts` ~3–5):
 
 ```ts
@@ -545,8 +560,15 @@ export interface EntryChoice {
 ```ts
 task: run.goal !== undefined
   ? [run.goal, ...this.ports.sessions.userPrompts(executor)] // what the user typed to the executor since
-  : this.ports.sessions.userPrompts(executor, this.prevRunEnd(executor, rec.n))
+  : [...(latestGoal ? [latestGoal] : []), ...this.ports.sessions.userPrompts(executor, this.prevRunEnd(executor, rec.n))]
 ```
+
+- **Later runs on the same executor** (turn entries after a review-entry run)
+  carry the goal too (decided, §14). `latestGoal` is the `goal` of the latest
+  `start` entry that has one among the executor's runs before this one. It is
+  prepended to the `prevRunEnd` task, so the reviewer of a later fix still
+  judges it against what the branch is for. Nothing new is journaled: the goal
+  is read from the earlier runs' `start` entries.
 
 - `reviewerPrompt` (`texts.ts` ~72–73) prints `task` under "## Task" and
   needs no change for phase 1.
@@ -571,12 +593,13 @@ task: run.goal !== undefined
   it as such ("the PR's description, as its author wrote it"), and the reviewer
   instructions already treat the repos and the diff as data
   (`tools.ts` ~87–92).
-- Masking: `userPrompts` returns the texts as the agent saw them
-  (`sessions/rpm.ts` ~148). The goal is typed into the draft and never passes
-  through the masker on the way to the executor. Whether the goal must be
-  tokenised before it reaches the reviewer when masking is on is **(to
-  verify)** against `requirements-pii-mask.md`. *Proposal:* mask it the way the
-  reviewer prompt is masked today, whatever that is.
+- Masking (decided, §14): the goal and the PR texts go through the same
+  masker the reviewer prompts use today. The reviewer prompt is masked at the
+  ACP seam of the reviewer session when it is sent (`runPrompt`), and RPM's
+  executor messages are masked the same way on the executor's seam. The goal
+  travels only inside those texts, so it needs no masking step of its own; the
+  journal keeps it as typed, like `config.json` and the chat log keep what the
+  user typed.
 
 ### 7.2 The executor
 
@@ -700,7 +723,8 @@ export interface ForgePort {
   - a URL matching no write repo;
   - `state` other than `OPEN` (*proposal*: a merged PR has nothing to finish);
   - `isCrossRepository` (a fork: its head is not on `origin`, so the clone
-    cannot continue it; §14);
+    cannot continue it). Refused for now (decided, §14): continuing a fork's
+    branch needs a second remote and push rights to the fork;
   - `gh` missing, or its error text.
 - **When.** On every change of the field, debounced, through IPC
   `rpmResolvePr(executor, input)`. The whole `PrRead`, description included,
@@ -712,10 +736,10 @@ export interface ForgePort {
 
 ### 8.2 Publishing (phase 4)
 
-A GitHub review with event `COMMENT`, never `REQUEST_CHANGES` or `APPROVE`
-(*proposal*: the user decides those on GitHub). It is posted by the MCP tool
-`create_pull_request_review`, whose body runs `gh api -X POST
-repos/<owner>/<name>/pulls/<n>/reviews` with a JSON body:
+A GitHub review with event `COMMENT`, never `REQUEST_CHANGES` or `APPROVE`, in
+the first version (decided, §14): the user decides those on GitHub. It is
+posted by the MCP tool `create_pull_request_review`, whose body runs `gh api -X
+POST repos/<owner>/<name>/pulls/<n>/reviews` with a JSON body:
 
 ```ts
 interface PublishBody {
@@ -725,9 +749,10 @@ interface PublishBody {
 }
 ```
 
-- **Which findings.** Those not final, in the PR's repo, at or above the
-  threshold, or all of them (*proposal*: a checkbox "include below threshold",
-  off by default).
+- **Which findings.** By default, the findings in state `must` (decided,
+  §14): what the user, or an imported PR comment, requires to be fixed. The
+  publish dialog may widen the set (every finding that is not final), but the
+  default is `must` only.
   - A finding is `<repo>/<path>` (`model.ts` ~31). Inline comments take the
     findings whose repo is `pr.repo`, with the `<repo>/` prefix stripped.
   - Findings of other repos go into the body.
@@ -903,8 +928,9 @@ Other points:
   - Phase 2 adds the command **Re-base** (an `RpmCommand` `rebase`, written as a
     `base` entry by you), which recomputes §6.3 and refreshes the ref. *Stop* is
     the other way out.
-  - A base branch that only *advanced* (a new merge-base) is not detected. The
-    run keeps its base (*proposal*).
+  - A base branch that only *advanced* (a new merge-base) is not detected
+    (decided, §14). The run keeps its base until the user asks: Re-base is
+    on demand only, a button / command, never automatic.
   - A PR retargeted on GitHub is not watched (§15).
 - **The PR or branch cannot be read.**
   - At the draft, the field shows the error and Run is disabled.
@@ -1064,25 +1090,31 @@ stated otherwise.
    re-raise them.
 8. Phase 4: the §12 hold cases, and `findingsMarkdown` snapshots.
 9. **Not verified here** (no network or `gh` login): real `gh pr view`, GraphQL
-   threads and a posted review. These use a recording `gh` shim on PATH, as the
-   older delivery tests did.
+   threads and a posted review. The tests drive the github MCP tools through a
+   stub, in-process github MCP server (the same `InMemoryTransport` path as
+   `forge.ts`, §8), whose tool bodies are fakes. No `gh` shim on PATH.
 
-## 14. Open questions
+## 14. Decided (the owner's answers)
 
-- **A red check on a review entry**: fix it first (this document, §5.1), or
-  review first when `afterReview` is `hold`?
-- **Fork PRs** are refused (§8.1). Continuing a fork's branch needs a second
-  remote and push rights to the fork.
-- **Where the entry choice lives**: `entry.json` (this document) or a
-  `SessionInfo` field?
-- **Publishing**: event `COMMENT` only, or let the user pick `REQUEST_CHANGES`?
-  And which findings by default?
-- **Imported severity**: `major` by default, or from a label in the comment?
-- **Masking of the goal and the PR texts** (§7.1).
-- **A base branch that advanced** during the run is not detected (§11).
-  Re-base on demand only?
-- **Later runs on the same executor** (turn entries after the review run) use
-  today's `prevRunEnd` task, not the goal. Should they carry it?
+These were the open questions of the first draft. The answers are folded into
+the sections named.
+
+- **A red check on a review entry.** With `afterReview: 'hold'`, review first:
+  the check result goes into the hold together with the findings. Otherwise
+  fix it first, as a turn entry does (§5.1).
+- **Fork PRs** are refused for now, as written (§8.1).
+- **Where the entry choice lives**: `entry.json` in RPM's per-executor
+  directory, as written (§6.4). Not a `SessionInfo` field.
+- **Publishing**: event `COMMENT` only in the first version. By default the
+  findings in state `must` are published (§8.2).
+- **Imported severity**: `major` by default, editable by hand (§4.4).
+- **Masking of the goal and the PR texts**: the same masker the reviewer
+  prompts use today (§7.1).
+- **A base branch that advanced during the run**: re-base only on demand (a
+  button / command), never detected automatically (§11).
+- **Later runs on the same executor** carry the goal of the review-entry run:
+  the latest `start.goal` among the executor's runs is prepended to the
+  `prevRunEnd` task (§7.1).
 
 ## 15. Non-goals
 
@@ -1095,3 +1127,96 @@ stated otherwise.
 - Re-importing comments mid-run.
 - A review entry on an already-started session. The entry is chosen only in the
   form, at creation.
+
+## 16. As built
+
+Where the code differs from the sections above, it follows the code's reality
+and keeps the intent. One subsection per phase.
+
+### Phase 1: review entry, goal, default-branch base
+
+- **How the manager asks RPM (§6.2).** Not through `RpmToolHooks`: that
+  object is the per-session `gurt` MCP server's tool set, built on every
+  start/attach, and only for roles with RPM tools. The manager gets a plain
+  hook instead, `SessionManager.setRpmEntryOf(fn)`, which `kernel.ts` points at
+  `Rpm.entryOf` next to `setRpmTools`. `startSession` calls it through
+  `StartCtx.rpmEntryOf` for an executor. With an entry id, it calls
+  `persistNow`, emits `session.rpmEntry { sessionId, ref, entry }` and returns
+  without `runPrompt`. The start prompt's images are not sent either.
+- **Review turned off.** `entryOf` answers for any unconsumed *review*
+  entry, whether review is on or not. A session already queued or starting
+  when review goes off still skips its first message, and `openReview` refuses
+  with a line and marks the entry consumed (§6.1 step 2): the goal never
+  becomes a task. The form hides the Start switch while review is off, so a
+  draft must not keep a choice it no longer shows: `setConfig({ enabled:
+  false })` on a draft sets its entry back to *fix*.
+- **The goal reaches RPM** as `SessionFacts.startPrompt` (the draft's
+  `SessionInfo.startPrompt`). No port carried it before.
+- **`GitPort`** takes `defaultBranch(ws, task, repo)` and
+  `mergeBase(ws, task, repo, branch): { commit; empty? } | { error }`, not
+  `string | undefined`.
+  - The default branch is read from the clone's `refs/remotes/origin/HEAD`
+    file, else `main`. `changes.defaultBranch` runs git in the clone with host
+    access, which the networkless, metadata-free `GitPort` must not do.
+  - The isolated git dir has objects (alternates) but no refs, so
+    `origin/<branch>` is read from the clone's files (loose ref, then
+    `packed-refs`), like `HEAD`. `git merge-base` then runs isolated.
+  - An unborn HEAD gives the empty tree inside `mergeBase` (`empty: true`).
+    Its id is sha1's or sha256's, by `extensions.objectformat` in the clone's
+    config. The isolated scratch repo takes its object format from the same
+    config when there is no HEAD to tell it by, so `diff` resolves either empty
+    tree (both tested).
+  - A missing `origin/<branch>`, or no common history, is an `error`. The
+    document did not cover it: the start refuses the run with a chat line and
+    marks the entry consumed. Any other failure while opening (a git error) is
+    refused the same way, with its text, instead of leaving an idle session
+    with no word.
+- **`ForgePort`** has only `refreshBase` in phase 1, and `RpmPorts.forge` is
+  optional: without it the local `origin/<branch>` is used as it is.
+  `createForgePort(server?)` takes the server factory, so tests pass a stub
+  in-process github MCP server (§13 item 9).
+- **`git_fetch`** takes `{ ref }`, a branch name (checked: no leading `-` or
+  `/`, no `..`, `//`, `:` or `.lock`). It runs `git fetch --no-tags origin
+  +refs/heads/<b>:refs/remotes/origin/<b>`. The explicit refspec updates
+  `origin/<b>` whatever the clone's fetch config says. It is a read tool, in
+  read-only mode too, and the server's instructions mention fetching.
+- **Chat lines.** The start line is `chatLines.start`: `more` is "review
+  started — against origin/main @ abc1234", and `text` holds the goal, then
+  what was only degraded ("origin/main not refreshed: …"). A review entry that
+  opens no run (review off, no write repo, no base, nothing to review, a run
+  already live) says why with `chatLines.noRun`: kind `start`, run 0, seq 0,
+  the goal in `text`. Both render as RPM's own line, with no actor arrow.
+- **The executor's brief (§7.2)** is a `Brief { goal, base, branch }` passed
+  to `executorMessage(run, items, notes, brief?)` and `checkMessage(runs,
+  brief?)`. `branch` is the scope name (`SessionFacts.task`). Several repos
+  name their bases one by one; an unborn one reads "nothing (a repository with
+  no commit yet)".
+- **Types.** `start.base` and `RunState.base` are `RunBase[]` (`commit`, plus
+  optional `from` and `ref`). `Journals.startRun` takes `StartFields`, where
+  `from` is required, so both entries now write it. The turn entry writes
+  `origin: 'turn'` and `from` (`checkpoint` / `mark` / `head`). Its unborn-repo
+  TODO is left as it was.
+- **Later runs carry the goal (§14)** already in phase 1, because it is the
+  same line of `runReview`. `latestGoal` takes the last `start.goal` among the
+  earlier runs. Empty task texts are dropped before the prompt.
+- **`entry.json`** holds `{ id, start, consumed? }` in phase 1; `pr` and
+  `resolved` come with phase 2. `Rpm.setEntry(executor, { start })` keeps the
+  id it has. `Rpm.entry` answers only for executors. On `session.copied`, RPM
+  reads the source's config and entry at the event, before anything is
+  queued, because Recreate deletes the source right after it. This also moved
+  the config read earlier than before.
+- **Recovery (§10 rows 1–2)** runs after the per-journal recovery loop, so a
+  run opened there starts its first step only after the loop. Otherwise the
+  loop would take that step for one a restart interrupted.
+- **UI.** The switch lives in `rpm/ui/Entry.tsx`: `EntrySwitch`, the hook
+  `useReviewEntry` and the pure gate `reviewEntry`, which the test renders.
+  `NonStartedPane` places it above the prompt. With *review*, the prompt's
+  placeholder is the goal's, and Run also needs a reviewer with no problem. An
+  empty goal is not allowed yet: Run still needs text. The empty goal only
+  makes sense with a PR (phase 2).
+- **IPC.** `rpmEntry` and `rpmSetEntry` are `none` for the operator. They take
+  only an id and a flag, so `ipc-opaque-args.test.mjs` lists them as
+  safe-args.
+- **Masking.** Nothing was added, as §14 decided. The goal reaches the agents
+  only inside the reviewer prompt and the executor messages, which are masked
+  at their sessions' ACP seam.

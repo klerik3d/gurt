@@ -25,7 +25,10 @@ await bundle({
       `export { createNotifications } from ${S('src/main/notifications.ts')}`,
       `export { createBus } from ${S('src/main/bus.ts')}`,
       `export { validateName } from ${S('src/main/store.ts')}`,
-      `export { NOTIFICATION_DEFAULTS } from ${S('src/shared/notifications.ts')}`
+      `export { NOTIFICATION_DEFAULTS } from ${S('src/shared/notifications.ts')}`,
+      `export { makeMcpServer } from ${S('src/main/mcp/githubServer.ts')}`,
+      `export { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'`,
+      `export { z } from 'zod'`
     ].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
@@ -330,4 +333,115 @@ test('CheckPort: a stop docker cannot confirm rejects `done` with unconfirmed: t
   assert.equal((await check.stopContainer('ex')).ok, false)
   running = false
   assert.deepEqual(await check.stopContainer('ex'), { ok: true })
+})
+
+// --- the review entry (requirements-rpm-review-entry §6.3, §8; phase 1) ----------------------------
+
+/** git in `dir` with an identity, no global config needed. */
+const gitIn = (dir, ...args) =>
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { encoding: 'utf8' }).trim()
+
+test('GitPort: the default branch from origin/HEAD, the merge-base with origin/<branch> (loose and packed refs), refusals', async () => {
+  const mbTask = 'mb'
+  const origin = path.join(GURT_ROOT, 'origin-beta.git')
+  const seed = path.join(GURT_ROOT, 'seed-beta')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'trunk', origin])
+  execFileSync('git', ['init', '-q', '-b', 'trunk', seed])
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'one\n')
+  gitIn(seed, 'add', '-A')
+  gitIn(seed, 'commit', '-q', '-m', 'one')
+  gitIn(seed, 'push', '-q', origin, 'trunk')
+  const clone = path.join(GURT_ROOT, ws, mbTask, 'beta')
+  fs.mkdirSync(path.dirname(clone), { recursive: true })
+  execFileSync('git', ['clone', '-q', origin, clone])
+  const forkPoint = gitIn(clone, 'rev-parse', 'HEAD')
+  gitIn(clone, 'checkout', '-q', '-b', mbTask)
+  fs.writeFileSync(path.join(clone, 'b.txt'), 'branch work\n')
+  gitIn(clone, 'add', '-A')
+  gitIn(clone, 'commit', '-q', '-m', 'branch work')
+  // origin's trunk moves on after the branch forked; the clone fetches it.
+  fs.writeFileSync(path.join(seed, 'c.txt'), 'upstream\n')
+  gitIn(seed, 'add', '-A')
+  gitIn(seed, 'commit', '-q', '-m', 'upstream')
+  gitIn(seed, 'push', '-q', origin, 'trunk')
+  gitIn(clone, 'fetch', '-q', 'origin')
+
+  const git = m.createGitPort()
+  assert.equal(await git.defaultBranch(ws, mbTask, 'beta'), 'trunk', 'origin/HEAD, not a guess')
+  assert.deepEqual(await git.mergeBase(ws, mbTask, 'beta', 'trunk'), { commit: forkPoint })
+  // The whole branch is the diff, not the upstream commit.
+  const d = await git.diff(ws, mbTask, 'beta', forkPoint, 10_000)
+  assert.deepEqual(d.files, [{ path: 'b.txt', status: 'A' }])
+  // Packed refs read the same.
+  gitIn(clone, 'pack-refs', '--all')
+  assert.ok(!fs.existsSync(path.join(clone, '.git', 'refs', 'remotes', 'origin', 'trunk')), 'the ref is packed now')
+  assert.deepEqual(await git.mergeBase(ws, mbTask, 'beta', 'trunk'), { commit: forkPoint })
+  // Refusals: a ref that is not there, a name that is not a branch.
+  assert.deepEqual(await git.mergeBase(ws, mbTask, 'beta', 'nope'), { error: 'origin/nope is not in the clone' })
+  assert.deepEqual(await git.mergeBase(ws, mbTask, 'beta', '../HEAD'), { error: 'not a branch name: "../HEAD"' })
+  // No origin/HEAD at all: main.
+  fs.rmSync(path.join(clone, '.git', 'refs', 'remotes', 'origin', 'HEAD'))
+  assert.equal(await git.defaultBranch(ws, mbTask, 'beta'), 'main')
+})
+
+test('GitPort: an unborn repo\'s base is the empty tree, and its diff is everything in it', async () => {
+  const dir = path.join(GURT_ROOT, ws, 'unborn', 'gamma')
+  fs.mkdirSync(dir, { recursive: true })
+  execFileSync('git', ['init', '-q', dir])
+  fs.writeFileSync(path.join(dir, 'first.txt'), 'hello\n')
+  const git = m.createGitPort()
+  const mb = await git.mergeBase(ws, 'unborn', 'gamma', 'main')
+  assert.deepEqual(mb, { commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', empty: true })
+  const d = await git.diff(ws, 'unborn', 'gamma', mb.commit, 10_000)
+  assert.deepEqual(d.files, [{ path: 'first.txt', status: 'A' }])
+  assert.match(d.text, /\+hello/)
+})
+
+/** A stub github MCP server (§13 item 9): the real tool name and input, a fake body. */
+function stubGithub(answer) {
+  const seen = []
+  const server = (ref, repo, dir) => {
+    const s = new m.McpServer({ name: 'stub-github', version: '0' })
+    s.registerTool('git_fetch', { description: 'stub', inputSchema: { ref: m.z.string() } }, async ({ ref: branch }) => {
+      seen.push({ ref, repo, dir, branch })
+      return answer(branch)
+    })
+    return s
+  }
+  return { server, seen }
+}
+
+test('ForgePort: refreshBase calls git_fetch on the repo\'s github MCP server, in process; an error is a detail, never a throw', async () => {
+  const ok = stubGithub(() => ({ content: [{ type: 'text', text: 'fetched' }] }))
+  const forge = m.createForgePort(ok.server)
+  assert.deepEqual(await forge.refreshBase(ws, task, 'alpha', 'main'), { ok: true })
+  assert.deepEqual(ok.seen, [{ ref: { workspace: ws, task, env: '' }, repo: 'alpha', dir: path.join(GURT_ROOT, ws, task, 'alpha'), branch: 'main' }])
+
+  const bad = stubGithub(() => ({ content: [{ type: 'text', text: 'git access is blocked: no credential resolves' }], isError: true }))
+  assert.deepEqual(await m.createForgePort(bad.server).refreshBase(ws, task, 'alpha', 'main'), { ok: false, detail: 'git access is blocked: no credential resolves' })
+
+  const broken = m.createForgePort(() => {
+    throw new Error('no server')
+  })
+  assert.deepEqual(await broken.refreshBase(ws, task, 'alpha', 'main'), { ok: false, detail: 'no server' })
+})
+
+test('github MCP: git_fetch is a read tool (read-only mode has it) and refuses what is not a branch name', async () => {
+  const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'read-only'))
+  for (const bad of ['-upload-pack=x', 'a..b', 'main:evil', '/abs', 'x.lock'])
+    assert.deepEqual(await forge.refreshBase(ws, task, 'alpha', bad), { ok: false, detail: `not a branch name: "${bad}"` }, bad)
+})
+
+test('GitPort: an unborn sha256 repo — the sha256 empty tree, and diff resolves it', async () => {
+  const dir = path.join(GURT_ROOT, ws, 'unborn256', 'delta')
+  fs.mkdirSync(dir, { recursive: true })
+  execFileSync('git', ['init', '-q', '--object-format=sha256', dir])
+  fs.writeFileSync(path.join(dir, 'first.txt'), 'hello\n')
+  const git = m.createGitPort()
+  const mb = await git.mergeBase(ws, 'unborn256', 'delta', 'main')
+  assert.deepEqual(mb, { commit: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321', empty: true })
+  const d = await git.diff(ws, 'unborn256', 'delta', mb.commit, 10_000)
+  assert.deepEqual(d.files, [{ path: 'first.txt', status: 'A' }])
+  const [t] = await git.trees(ws, 'unborn256', ['delta'])
+  assert.equal(t.tree.length, 64, 'the scratch repo speaks sha256')
 })

@@ -9,5 +9,6 @@ export { RpmChatLine } from './ChatLine'
 export { FindingPopup, FindingRef, FindingText, useFindingHover } from './FindingPopup'
 export { statusLine, markFiles, type StatusLine, type Filter } from './labels'
 export { INFO as SETTINGS_INFO } from './Settings'
+export { EntrySwitch, useReviewEntry, reviewEntry, GOAL_PLACEHOLDER, ENTRY_INFO, type ReviewEntry } from './Entry'
 // Which run a reviewer session belongs to (its `reviewerOf.key`).
 export { runOfStepKey } from '../core'

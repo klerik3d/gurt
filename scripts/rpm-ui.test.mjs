@@ -262,3 +262,38 @@ test('History: a review and a turn name the client, model and effort they ran on
   const config = { seq: 7, at: 'x', by: 'you', kind: 'config', patch: { reviewer: { agent: 'codex', options: { model: 'gpt-x', effort: 'low' } }, reviews: 5 } }
   assert.equal(m.entryLine(config, 1, name), 'settings · reviewer Codex · gpt-x · low, reviews 5')
 })
+
+test('the Start switch (fix / review): shown for an executor with a write repo and review on; review gates Run on the reviewer', () => {
+  const problem = fakeHost().host.reviewerProblem
+  const review = { id: 'n1', start: 'review' }
+  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: review, reviewerProblem: problem }), { shown: true, review: true, problem: undefined })
+  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: undefined, reviewerProblem: problem }), { shown: true, review: false, problem: undefined }, 'no file = fix')
+  assert.deepEqual(
+    m.reviewEntry({ writes: true, config: { ...CFG, reviewer: { agent: 'pi', options: {} } }, entry: review, reviewerProblem: problem }),
+    { shown: true, review: true, problem: "Pi does not receive gurt's tools" },
+    'the run opens at once: a reviewer that cannot review blocks Run'
+  )
+  assert.equal(m.reviewEntry({ writes: true, config: { ...CFG, reviewer: { agent: 'pi', options: {} } }, entry: undefined, reviewerProblem: problem }).problem, undefined, 'fix: no new gate')
+  // Off, or no write repo: no switch, and the stored choice does not apply.
+  assert.deepEqual(m.reviewEntry({ writes: true, config: { ...CFG, enabled: false }, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined })
+  assert.deepEqual(m.reviewEntry({ writes: false, config: CFG, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined })
+
+  const html = render(h(m.EntrySwitch, { entry: { shown: true, review: true, problem: undefined }, onPick: () => {} }))
+  assert.match(html, /class="seclabel">Start</)
+  assert.match(html, /chip-btn ">fix<\/button><button type="button" class="chip-btn on">review</)
+  assert.match(html, /data-info="Fix: the first message is the executor&#x27;s task/)
+  const fix = render(h(m.EntrySwitch, { entry: { shown: true, review: false, problem: undefined }, onPick: () => {} }))
+  assert.match(fix, /chip-btn on">fix</)
+  const blocked = render(h(m.EntrySwitch, { entry: { shown: true, review: true, problem: 'Pick a reviewer client first.' }, onPick: () => {} }))
+  assert.match(text(blocked), /Pick a reviewer client first\./)
+  assert.equal(render(h(m.EntrySwitch, { entry: { shown: false, review: false, problem: undefined }, onPick: () => {} })), '')
+  assert.equal(m.GOAL_PLACEHOLDER, 'Goal for the review — what the change must do')
+})
+
+test('the chat line of a review entry: what it is against, the goal behind ▾', () => {
+  const line = { executor: 'e1', run: 1, seq: 1, from: 'rpm', to: 'you', items: [], kind: 'start', more: 'review started — against origin/main @ abc1234', text: 'Export to CSV.' }
+  const html = render(h(m.RpmChatLine, { line }))
+  assert.match(html, /rpm-line-who">review started — against origin\/main @ abc1234</)
+  assert.match(html, /rpm-line-more/)
+  assert.doesNotMatch(html, /→/, 'no actor arrow: it is RPM\'s own line')
+})

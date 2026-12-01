@@ -614,6 +614,8 @@ export function registerIpc(): void {
     rpmConfig: async (executor) => { await kernel.ready; return kernel.rpm.config(executor) },
     rpmOverview: async () => { await kernel.ready; return kernel.rpm.overview() },
     rpmSetConfig: async (executor, patch) => { await kernel.ready; return kernel.rpm.setConfig(executor, patch) },
+    rpmEntry: async (executor) => { await kernel.ready; return kernel.rpm.entry(executor) },
+    rpmSetEntry: async (executor, patch) => { await kernel.ready; return kernel.rpm.setEntry(executor, patch) },
     rpmVerdict: async (executor, id, to, comment) => { await kernel.ready; return kernel.rpm.verdict(executor, id, to, comment) },
     rpmSeverity: async (executor, id, to, comment) => { await kernel.ready; return kernel.rpm.severity(executor, id, to, comment) },
     rpmNote: async (executor, text) => { await kernel.ready; return kernel.rpm.note(executor, text) },
