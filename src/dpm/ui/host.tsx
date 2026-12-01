@@ -1,6 +1,7 @@
 // What dpm/ui needs from the app (docs/requirements-delivery.md §12 UI, T13):
 // the IPC methods, the scope's sessions as the app knows them, the links into
-// the Diff view, and the app's own components DPM may not import (dpm/ui does
+// the Diff view and the scope's pane, the confirm dialog, and the app's own
+// components DPM may not import (dpm/ui does
 // not import src/renderer, nor rpm/ui — scripts/lib/pm-boundaries.mjs). The
 // renderer builds one `DpmHost` and provides it with `DpmHostProvider`.
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react'
@@ -12,7 +13,9 @@ import type { DiffTarget } from '../../shared/types'
  *  RPM off) and the undelivered diff's files. */
 export type DpmApi = Pick<
   GurtApi,
-  'dpmConfig' | 'dpmSetConfig' | 'dpmUnits' | 'dpmState' | 'dpmApprove' | 'rpmConfig' | 'getDiffFiles'
+  | 'dpmConfig' | 'dpmSetConfig' | 'dpmUnits' | 'dpmState' | 'dpmApprove' | 'rpmConfig' | 'getDiffFiles'
+  // T14: the Delivery views.
+  | 'dpmCommand' | 'dpmQueue' | 'dpmQueueMove' | 'dpmQueuePause'
 > & {
   onDpm(cb: (event: GurtEvents['dpm']) => void): () => void
   onRpm(cb: (event: GurtEvents['rpm']) => void): () => void
@@ -41,6 +44,13 @@ export interface DpmHost {
   openDiff: (ws: string, task: string, repo: string, path: string, target: DiffTarget) => void
   /** A PR's web page, in the browser. */
   openUrl: (url: string) => void
+  /** T14: the repos of a workspace (`workspace.json`), so the Delivery mode lists each one's queue before any
+   *  delivery opens there (review F5). */
+  workspaceRepos: (ws: string) => string[]
+  /** T14: the scope's own pane (its Delivery section), from the Delivery mode. */
+  openScope: (ws: string, task: string) => void
+  /** T14: the app's confirm dialog, for Stop and Adopt. */
+  confirm: (text: string, opts: { title: string; confirmText: string; danger?: boolean }) => Promise<boolean>
   InfoDot: ComponentType<{ text: string }>
 }
 

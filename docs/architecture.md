@@ -314,42 +314,68 @@ timeout.
 
 ### Review loop
 
-An executor draft can opt in to a review loop
-([requirements-review-loop.md](requirements-review-loop.md)). The **Review
-block** (Config tab, executor drafts only; prefilled from the first write repo's
-`RepoConfig.review`, frozen at start, carried by duplicate/recreate and never
-part of `AgentSessionRequest`) names the reviewer agent and its model/effort,
-the rounds (1–5) and what a clean result does (notify / commit / push / draft PR,
-or merge for local repos). The rules live in `src/shared/reviewBlock.ts` and are
-enforced by the UI (Run disabled) and by main at the start: the reviewer must
-exist, be allowed in the workspace and receive gurt's MCP server
-(`AgentManifest.acpMcp`; pi does not), and differ from the executor in agent
-instance or model. The default reviewer is another kind with a usable credential,
-else the same kind.
-
-After the executor's first `complete` with changes a host controller
-(`src/main/reviewLoop.ts`, a bus subscriber like the proactive manager) runs the
-repo's `check` in the executor's container, then creates a fresh `reviewer`
-session per round (repos read-only, `submit_review` as its turn contract), and
-sends the findings back to the executor as an ordinary queued message, answered
-through `complete`'s `replies`. Nothing waits inside a tool call. Its pure brain
-is `loopStep`; its state is `<scope>/review-loop.json`. The session pane shows
-the loop's phase, round and findings and a "Stop loop" button; the operator
-cannot write `check` or `review` (Settings only). A clean result is delivered on
-the host (`src/main/delivery.ts`); nothing is ever merged on a forge.
+**Removed.** The review loop of
+[requirements-review-loop.md](requirements-review-loop.md)
+(`src/main/reviewLoop.ts`, `delivery.ts`, `approvals.ts`, the Config tab's
+Review block) was cut out in RPM's task 1; the last commit that has it is
+`debb2ce`. Its reviews are superseded by RPM, the review process manager
+(`src/rpm`), and its delivery by DPM (below). Its rule that nothing is ever
+merged on a forge no longer holds: DPM merges, for sessions that opt in to
+`autoMerge`.
 
 ### Delivery (DPM)
 
 The delivery process manager ([requirements-delivery.md](requirements-delivery.md))
-is a work order, **not implemented yet**. It is planned as RPM's sibling
-(`src/dpm`: a pure core over an append-only journal, a host engine behind
-ports, a React layer). It delivers the changes of executor sessions configured
-to deliver, once they carry the required marks (RPM's review mark, your
-tree-bound approval): commit → push → PR → watch → fixes for red CI and
-conflicts sent back to a session → a per-repo merge queue. Everything runs on
-the host, and the container still gets no credential. The unit is (scope,
-repo), one PR at a time. Once built, it replaces the rule above that nothing is
-merged on a forge, but only for sessions that opt in to `autoMerge`.
+is RPM's sibling, built the same way: `src/dpm/core` is pure (the journal's
+fold, `coverage`, `next`, the views, texts and chat lines), `src/dpm/main` is
+the engine behind ports (`api.ts` `Dpm`, `dpm.ts` `createDpm`, `engine.ts`,
+`journals.ts`, `disk.ts`, `facts.ts`), and `src/dpm/ui` is the React layer.
+`scripts/lib/pm-boundaries.mjs` keeps them apart: DPM takes RPM's core types
+only, and RPM imports nothing of DPM. The ports' adapters are
+`src/main/dpmPorts/` (host git on the clone, `gh`, sessions, RPM, notify,
+store).
+
+The unit is (workspace, scope, repo): one delivery (one PR) at a time, with
+the strictest config of the sessions in its chain. An executor's `DpmConfig`
+(Config tab → Delivery: deliver, requires review / approval, draft, autoMerge,
+fix attempts) is `<scope>/dpm/sessions/<id>.json`. A delivery is an
+append-only journal, `<scope>/dpm/units/<repo>/<n>.jsonl`: sources (RPM's
+marks, or settled `changes` turns when RPM is off), your approval of a tree,
+steps journaled before their effect (commit, push, open-pr, rerun, fix,
+update, merge, reset) and their results, the forge's polls, calls, your
+commands and the end. Every decision of a unit runs in its own serial chain:
+the engine folds the journal, asks `next`, and runs at most one step.
+
+- **Host git** (`dpmPorts/git.ts` over `src/main/git/isolated.ts`): a
+  throwaway `GIT_DIR` with the clone's objects attached read-only, so nothing
+  of the clone's config, hooks or filters runs. Objects, the index, refs and
+  the files of a fast-forward go into the clone through `publish`, a child
+  that writes by relative names only. Commits are built with `commit-tree`
+  from the marked trees; the agent's own commit objects are never shipped.
+  Writes take a short clone hold (no session starts or takes a prompt on the
+  clone) and only while the clone is quiet.
+- **Forge** (`dpmPorts/forge.ts`): `gh` on the host, always naming the repo
+  from `RepoConfig.url`, never the clone's. Merges are the REST squash merge by
+  sha; the container gets no credential.
+- **Watch and fixes**: a poller per open PR (60 s / 10 min, backoff). Red CI
+  is rerun once, then a fix message goes to the last source's session (a
+  `dpm` turn with a checkpoint; RPM reviews it, with a base override after a
+  conflict), or to a draft copied from another executor when that session is
+  gone. A gurt-local repo has no PR: it merges by fast-forwarding the local
+  origin.
+- **Merge queue**: `<ws>/dpm-queue.json`, one per (workspace, repo); only
+  deliveries with `autoMerge` enter, and only the head is updated and merged.
+- **Wiring** (`kernel.ts`): `load` after RPM's, `recover` and `start` after
+  RPM's start, before the session queue resumes; journaled steps without a
+  result are probed. IPC `dpm*`, the `dpm` broadcast, notifications (DPM's
+  kinds mapped onto `awaiting` / `proposal`). Deleting or archiving a scope
+  ends its deliveries; archive is refused while a step runs, and rename while
+  a delivery is open.
+- **UI**: the Config tab's Delivery block, Approve (the scope's Diff view and
+  under a passed review, of the exact tree shown), DPM chat lines, the task
+  pane's Delivery section (status, PR, checks, commands, journal), the
+  `delivery` work mode (merge queues, open deliveries) and the scope row's
+  badge. `components/DeliveryHost.tsx` provides dpm/ui with IPC and the tree.
 
 ## How a session starts
 

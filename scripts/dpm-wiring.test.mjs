@@ -143,7 +143,8 @@ test('rename: refused while a delivery is open; with none, dpm/ moves and is rea
   assert.deepEqual(kinds(file).at(-1), ['end', 'stopped'])
   await kernel.renameTask('work', 'ren', 'ren2')
   assert.deepEqual(kernel.dpm.units('work', 'ren'), [])
-  assert.deepEqual(kernel.dpm.units('work', 'ren2').map((u) => [u.repo, u.n, u.open]), [['app', 1, false]])
+  // The views name the scope of now (T14): the journal's `start` keeps the old name.
+  assert.deepEqual(kernel.dpm.units('work', 'ren2').map((u) => [u.task, u.repo, u.n, u.open, u.ended]), [['ren2', 'app', 1, false, 'stopped']])
 })
 
 // --- the review of T12 ---------------------------------------------------------------------------

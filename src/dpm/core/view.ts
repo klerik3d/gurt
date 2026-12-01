@@ -244,7 +244,9 @@ export function unitView(v: DeliveryView): UnitView {
     open: !s.ended,
     status: v.status,
     ...(v.pr && { pr: { ...v.pr } }),
-    ...(v.checks && { checks: v.checks })
+    ...(v.checks && { checks: v.checks }),
+    ...(s.ended && { ended: s.ended }),
+    ...(s.called && { called: { why: s.called.why } })
   }
 }
 

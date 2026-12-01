@@ -7,6 +7,7 @@ import { containerDot } from '../status'
 import { Icon, Dot } from './icons'
 import { AgentTag, EnvTag, RepoTag } from './tags'
 import { run } from '../async'
+import { DeliverySection } from '../../../dpm/ui'
 
 export function TaskPane({
   tree,
@@ -86,6 +87,9 @@ export function TaskPane({
             <div className="tp-sep" />
           </>
         )}
+        {/* docs/requirements-delivery.md §12 UI: per repo, the delivery's status, PR, checks, commands, journal. */}
+        <DeliverySection ws={ws} task={task} />
+        <div className="tp-sep" />
         <div className="tp-section">
           <span className="seclabel">CONTAINERS</span>
           {withContainer.length === 0 && (

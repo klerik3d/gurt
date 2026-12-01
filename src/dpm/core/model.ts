@@ -348,6 +348,9 @@ export interface UnitView {
   pr?: { number: number; url: string }
   /** As `DeliveryView.checks` (T4). */
   checks?: string
+  /** T14: why it ended, and why it waits for you — the status mark's tone (a failed step is red). */
+  ended?: EndReason
+  called?: { why: CallReason }
 }
 
 /** `<ws>/dpm-queue.json`, with every open delivery of the workspace. */

@@ -142,6 +142,15 @@ async function fresh(name, bodies = [['dpm', source('turn:e1:1', 'e1', 'T0', 'T1
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 20))
+/** Wait until `cond()` holds (an async effect of a subscription has landed), up to a generous deadline: a fixed
+ *  delay is a race when `node --test` runs every file at once on a busy machine. */
+async function until(cond, deadlineMs = 30_000) {
+  const end = Date.now() + deadlineMs
+  while (!cond()) {
+    if (Date.now() >= end) return
+    await settle()
+  }
+}
 const lines = (file) => fs.readFileSync(file, 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l))
 
 // --- disk ---------------------------------------------------------------------------------
@@ -283,6 +292,7 @@ test('config lifetime: copied with its session; kept while an open delivery has 
   p.facts.c1 = { ...p.facts.e1, id: 'c1', state: 'draft' }
   p.subs.copied[0]('e1', 'c1')
   p.subs.copied[0]('d1', 'c2') // d1 has no config: nothing to copy
+  await until(() => fs.existsSync(path.join(dir, 'c1.json')))
   await settle()
   assert.deepEqual(dpm.config('c1'), dpm.config('e1'))
   assert.ok(!fs.existsSync(path.join(dir, 'c2.json')))
@@ -292,6 +302,7 @@ test('config lifetime: copied with its session; kept while an open delivery has 
   delete p.facts.e1
   for (const fn of p.subs.deleted) fn('e2')
   for (const fn of p.subs.deleted) fn('e1')
+  await until(() => !fs.existsSync(path.join(dir, 'e2.json')))
   await settle()
   assert.ok(!fs.existsSync(path.join(dir, 'e2.json')))
   assert.ok(fs.existsSync(path.join(dir, 'e1.json')))
@@ -407,7 +418,13 @@ test('commands: pause, resume, retry, stop and their refusals', async () => {
   await dpm.command('w', 't', 'app', 'pause')
   await assert.rejects(dpm.command('w', 't', 'app', 'pause'), /already paused/)
   await dpm.command('w', 't', 'app', 'resume')
-  await dpm.command('w', 't', 'app', 'stop', 'not this one')
+  // The delivery the command was chosen for (T14, review F1): another number is refused and writes nothing.
+  const before = lines(file).length
+  await assert.rejects(dpm.command('w', 't', 'app', 'stop', undefined, 2), /Delivery 2 of app is over; delivery 1 is open now/)
+  await assert.rejects(dpm.command('w', 't', 'app', 'stop', undefined, 0), /n must be the number of a delivery/)
+  assert.equal(lines(file).length, before)
+  assert.equal(dpm.state('w', 't', 'app').state.ended, undefined)
+  await dpm.command('w', 't', 'app', 'stop', 'not this one', 1)
   const tail = lines(file).slice(-2)
   assert.deepEqual(tail.map((e) => [e.by, e.kind, e.cmd ?? e.why]), [['you', 'command', 'stop'], ['dpm', 'end', 'stopped']])
   assert.equal(tail[0].comment, 'not this one')
@@ -536,6 +553,17 @@ test('units, state of an earlier delivery, queue, queueMove, queuePause', async 
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).app.order, ['other#1', 't#3', 'orphan#2#1'])
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).lib, undefined)
   assert.deepEqual([...new Set(changes)].sort(), ['orphan#2/app', 'other/app', 't/app'])
+  // Relative moves (T14, review F6): `by` places from where the item is in the queue being written; `to` is ignored.
+  // So an arrow's one-place move never skips a place, whatever left the queue since it was drawn.
+  const order = () => JSON.parse(fs.readFileSync(qfile, 'utf8')).app.order
+  await d2.queueMove('w', 'app', 't#3', 0, 1)
+  assert.deepEqual(order(), ['other#1', 'orphan#2#1', 't#3'])
+  await d2.queueMove('w', 'app', 't#3', 0, 1) // past the end: stays
+  assert.deepEqual(order(), ['other#1', 'orphan#2#1', 't#3'])
+  await d2.queueMove('w', 'app', 't#3', 2, -1)
+  assert.deepEqual(order(), ['other#1', 't#3', 'orphan#2#1'])
+  await assert.rejects(d2.queueMove('w', 'app', 't#3', 0, 0), /by must be a whole number of places, not 0/)
+  await assert.rejects(d2.queueMove('w', 'app', 'gone#1', 0, 1), /not in the queue of app/)
   await d2.queuePause('w', 'app', true) // no change, no write
   await d2.queuePause('w', 'lib', true)
   assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')), {

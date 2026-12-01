@@ -94,7 +94,8 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
       const d = rec.deliveries[rec.deliveries.length - 1]
       if (!d) return []
       try {
-        return [unitView(viewOf(rec, d))]
+        // The scope's name of now: an ended delivery of a renamed scope keeps the old one in its `start` (T12).
+        return [{ ...unitView(viewOf(rec, d)), ws, task }]
       } catch (e) {
         warn(`dpm: ${ws}/${task}/${rec.repo}: ${String(e)}`)
         return []
@@ -205,12 +206,16 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
       await engine.boundary(u)
     },
 
-    async command(ws, task, repo, cmd, comment) {
+    async command(ws, task, repo, cmd, comment, n) {
       if (!COMMANDS.includes(cmd)) throw new Error(`Unknown command: ${String(cmd)}.`)
+      if (n !== undefined && (!Number.isInteger(n) || n < 1)) throw new Error('n must be the number of a delivery.')
       const u = unit(ws, task, repo)
       let ended = false
       await journals.serial(unitKey(u), async () => {
         const { rec, state } = openOf(u)
+        // The delivery you chose it for (T14): another one open now is not what you confirmed.
+        if (n !== undefined && state.n !== n)
+          throw new Error(`Delivery ${n} of ${repo} is over; delivery ${state.n} is open now: look at it again.`)
         const c = withComment(comment)
         let entry: NewEntry = { by: 'you', kind: 'command', cmd, ...c }
         switch (cmd) {
@@ -257,16 +262,20 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
       const tasks = scopesOf(ws)
       return queueView(ws, journals.queue(ws), tasks.flatMap((task) => unitsOf(ws, task)))
     },
-    async queueMove(ws, repo, item, to) {
+    async queueMove(ws, repo, item, to, by) {
       checkSegment('workspace', ws)
       checkSegment('repo', repo)
-      if (!Number.isInteger(to)) throw new Error('The position must be a whole number.')
+      if (by !== undefined && (!Number.isInteger(by) || by === 0)) throw new Error('by must be a whole number of places, not 0.')
+      if (by === undefined && !Number.isInteger(to)) throw new Error('The position must be a whole number.')
       let order: string[] = []
       await journals.serial(queueKey(ws), async () => {
         const q = journals.queue(ws)
         const r = repoQueue(q, repo)
         const i = r ? r.order.indexOf(item) : -1
         if (!r || i < 0) throw new Error(`${String(item)} is not in the queue of ${repo}.`)
+        // Relative: from where the item is now, in this very write — an item that left meanwhile never makes a
+        // one-place move skip a place (review F6). It stops at an end.
+        if (by !== undefined) to = Math.max(0, Math.min(r.order.length - 1, i + by))
         if (to < 0 || to >= r.order.length) throw new Error(`Position ${to} is outside the queue of ${repo} (0..${r.order.length - 1}).`)
         if (to === i) return
         order = r.order.filter((x) => x !== item)

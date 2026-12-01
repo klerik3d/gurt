@@ -2,9 +2,9 @@
 // (and the review switch on the `rpm` event of its session). The pattern of
 // rpm/ui's useRpm: a read for another key is never shown while the new one loads.
 import { useCallback, useEffect, useState } from 'react'
-import type { DeliveryView, DpmConfig } from '../core'
+import type { DeliveryView, DpmConfig, QueueView } from '../core'
 import type { ChangedFile, DiffTarget } from '../../shared/types'
-import { useDpmHost } from './host'
+import { useDpmHost, useDpmHostOptional } from './host'
 
 const message = (e: unknown): string =>
   e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)
@@ -12,15 +12,20 @@ const message = (e: unknown): string =>
 /** `errorText` for the components: an IPC error without Electron's prefix. */
 export const errorText = message
 
-interface Keyed<T> {
+export interface Keyed<T> {
   key: string
   loaded: boolean
   value: T
   error: string | undefined
 }
 
+/** The state after a failed read of `key`: the last value only when it is this key's. */
+export function failedRead<T>(d: Keyed<T>, key: string, empty: T, error: string): Keyed<T> {
+  return { key, loaded: true, value: d.key === key ? d.value : empty, error }
+}
+
 /** One read keyed by `key`, run again on `reload` ticks and when `listen` fires. */
-function useRead<T>(
+export function useRead<T>(
   key: string,
   empty: T,
   read: () => Promise<T>,
@@ -39,7 +44,9 @@ function useRead<T>(
           if (live && mine === seq) setData({ key, loaded: true, value, error: undefined })
         },
         (e: unknown) => {
-          if (live && mine === seq) setData((d) => ({ ...d, key, loaded: true, error: message(e) }))
+          // A failed re-read keeps what this key showed; a failed first read of a new key shows nothing, never the
+          // value of the key before it (review F9: workspace A's queue under B's name).
+          if (live && mine === seq) setData((d) => failedRead(d, key, empty, message(e)))
         }
       )
     }
@@ -134,4 +141,37 @@ export function useUndeliveredFiles(
     () => () => {}
   )
   return { loaded, files: value, error }
+}
+
+/** Every `useDpmQueue` of this window, by workspace: told after a queue write of this window. A pause of a repo
+ *  with no delivery yet moves no unit, so main emits no `dpm` event for it (review F8). */
+const queueReaders = new Set<(ws: string) => void>()
+
+/** After this window wrote a workspace's queue (move, pause): every queue view of the window reads it again. */
+export function queueWritten(ws: string): void {
+  for (const again of [...queueReaders]) again(ws)
+}
+
+/** A workspace's merge queues and its open deliveries (§12 `queue`), re-read on the workspace's `dpm` events and
+ *  after this window's own queue writes. Without a host (no provider above) it reads nothing. */
+export function useDpmQueue(ws: string | null): { loaded: boolean; queue: QueueView | undefined; error: string | undefined; reload: () => void } {
+  const host = useDpmHostOptional()
+  const { loaded, value, error, reload } = useRead<QueueView | undefined>(
+    `queue:${host && ws ? ws : ''}`,
+    undefined,
+    async () => (host && ws ? host.api.dpmQueue(ws) : undefined),
+    (again) => {
+      if (!host || !ws) return () => {}
+      const off = host.api.onDpm((e) => e.ws === ws && again())
+      const mine = (w: string): void => {
+        if (w === ws) again()
+      }
+      queueReaders.add(mine)
+      return () => {
+        off()
+        queueReaders.delete(mine)
+      }
+    }
+  )
+  return { loaded, queue: value, error, reload }
 }

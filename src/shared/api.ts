@@ -587,11 +587,12 @@ export interface GurtApi {
   dpmState(ws: string, task: string, repo: string, n?: number): Promise<DeliveryView | undefined>
   /** Approve the repo's working tree for delivery, or withdraw the approval (§4.1). */
   dpmApprove(ws: string, task: string, repo: string, on: boolean, comment?: string, tree?: string): Promise<void>
-  dpmCommand(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string): Promise<void>
+  dpmCommand(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string, n?: number): Promise<void>
   /** The workspace's merge queues and its open deliveries. */
   dpmQueue(ws: string): Promise<QueueView>
   /** `item` = `<task>#<n>`. */
-  dpmQueueMove(ws: string, repo: string, item: string, to: number): Promise<void>
+  /** `by`: move by that many places from where the item is when main writes the queue (`to` is then ignored). */
+  dpmQueueMove(ws: string, repo: string, item: string, to: number, by?: number): Promise<void>
   dpmQueuePause(ws: string, repo: string, paused: boolean): Promise<void>
 }
 

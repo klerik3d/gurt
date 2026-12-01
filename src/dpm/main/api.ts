@@ -30,10 +30,14 @@ export interface Dpm {
   /** Only while the unit is quiet and has something undelivered (§4.1). `tree` (T13): the working tree you were
    *  shown (`DeliveryView.tree`, the diff tip → tree); approving refuses when the clone is at another tree now. */
   approve(ws: string, task: string, repo: string, on: boolean, comment?: string, tree?: string): Promise<void>
-  command(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string): Promise<void>
+  /** T14: `n`, the delivery the command was chosen for (the one on screen); refused when another one is open now,
+   *  so a Stop confirmed after #1 merged never stops #2. */
+  command(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string, n?: number): Promise<void>
   queue(ws: string): QueueView
   /** `item` = `<task>#<n>`. */
-  queueMove(ws: string, repo: string, item: string, to: number): Promise<void>
+  /** `by` (T14, review F6): move by that many places from where the item is *in the queue being written*, resolved
+   *  in the same serialized write — `to` is then ignored. A move past an end stops at it; a gone item is refused. */
+  queueMove(ws: string, repo: string, item: string, to: number, by?: number): Promise<void>
   queuePause(ws: string, repo: string, paused: boolean): Promise<void>
   /** Archiving refuses. */
   stepRunning(ws: string, task: string): boolean

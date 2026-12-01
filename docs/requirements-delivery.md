@@ -1,8 +1,40 @@
 # Requirements: DPM — delivery process manager
 
-Status: **work order, not implemented**. Tasks are in §14, to be done in order,
-one session each. The owner's decisions are final unless §15 lists them as open.
-Line numbers are omitted on purpose: find code by its names.
+Status: **implemented** (tasks T1–T14 of §14, each with its deviations). The
+owner's decisions are final unless §15 lists them as open. Line numbers are
+omitted on purpose: find code by its names.
+
+**Not done** (each with the task that recorded it):
+- **Scope-level notifications** (T12, review F5): a call with no session left
+  in its scope is dropped by the notify port (`TODO(dpm)` in
+  `src/main/dpmPorts/notify.ts`). Only the Delivery views and the scope row's
+  badge show it.
+- **Merge into main is not a boundary** (T11, T12): a local delivery you merge
+  yourself is seen by its 60 s timer.
+- **The remote API** (T12, T13): `delivery.approve` takes no `tree`, and gurt
+  has no dispatcher for the remote API yet, so the paired app's delivery
+  methods are not served.
+- **Host git limits** (T5): the read side (`add -A` by path in a snapshot) has
+  the symlink-swap race that RPM's snapshots share; `publish` throws on
+  Windows, so DPM's host writes do not work there; reftable clones fail on ref
+  writes.
+- **A turn source's tree** is read just after the settle (T9): a writer that
+  edits the clone in between can land in the source.
+- **§15.4 after a drafted conflict fix** (T10): the draft's turn has no base
+  override, so RPM reviews tip → tree (the merge commit's first-parent diff),
+  not the full PR diff.
+- **In-memory "once" notifications** (T9, T11): `needs-approval`, `ready` and
+  a blocked method's `called` may be notified once more after a restart.
+- **No hotkey** for the Delivery mode (T14).
+- **Not run in the app** (T14):
+  - **a delivery from a real executor turn.** The environment of T14's run
+    had no docker, so no session could start. The run seeded the journal's
+    `start` and `source` instead, and showed only approval → commit → merge →
+    reset → end. The engine scenarios and `dpm-session-turns` cover a settled
+    turn becoming a source and opening a delivery, but not in the running
+    app;
+  - **the `pr` method against a real forge.** Its paths are covered by the
+    engine scenarios and the fake-`gh` forge tests only.
 
 DPM takes the changes of executor sessions configured to deliver, and does the
 rest without a human. It checks that the changes carry the required marks
@@ -2098,6 +2130,140 @@ To finish:
 - mark `requirements-review-loop.md`'s delivery parts as superseded by this
   document;
 - run the app (the `run` skill) to see one delivery against a local repo.
+
+Deviations (T14):
+
+**The task pane's Delivery section** (`DeliverySection`, in `TaskPane` above
+Containers) has one card per repo with any delivery. The card shows the repo's
+last delivery, ended ones included:
+- the status mark, the repo, `#n`, `local` for a gurt-local repo, and the
+  status line with its reason;
+- the PR link (it opens through the host), the checks summary, the number of
+  commits, and `auto-merge` when the journaled config has it;
+- the Approve row of T13, while there is something undelivered;
+- the journal behind a toggle: time, actor, and the entry in words
+  (`entryText`). Calls and failed steps are yellow or red, the merge green.
+
+**The commands** (`commandsFor`) mirror `Dpm.command`'s refusals, so a button
+is offered only where it can work:
+- Pause, or Resume while paused. Resume is also offered on a call, which it
+  lifts (T8), beside Retry. Retry's title says what it does for the call
+  (`external`: push over with a lease; `fix-limit`: new attempts).
+- Adopt is always offered on an open delivery, and disabled while a step
+  runs. The UI cannot see HEAD ≠ tip, so a refusal comes back as the error
+  line.
+- Stop and Adopt ask first, through a new host `confirm` (the app's dialog).
+
+**The `delivery` work mode** (`WORK_MODES`, the activity bar's pull-request
+icon; no hotkey):
+- `DeliverySidebar` lists per repo of the workspace its queue (position and
+  mark) and then its other open deliveries.
+- `DeliveryPane` has one section per repo: Pause queue / Resume queue, the
+  queue in order with ↑/↓ (`queueMove` by one place), an item whose delivery
+  is gone ("dropped at its next decision", T11), and the open deliveries that
+  are not queued. The delivery picked in either place shows below as the same
+  card, with its scope as a link to the scope's pane (new host `openScope`).
+- Everything comes from one `dpmQueue(ws)` read, re-read on the workspace's
+  `dpm` events. The selection is a preference (`deliverySelection`).
+
+**The scope row's badge** (`DeliveryBadge`, `useScopeBadges`) is the dot of
+the most urgent open delivery of the scope, a word or two («approve», «needs
+you», «PR #12 ready», «queued», «+1» for more repos), and every repo's status
+line as its title. It uses the app's dot grammar (`status.ts`):
+- yellow: waiting for you (a call, approval, ready without auto-merge,
+  blocked);
+- red: a call for a failed git or forge step;
+- blinking green: a step runs, or a session works on the repo;
+- blue: checks, the queue, a review;
+- a faint ring: paused or nothing to do.
+
+The badge sits beside the git badge in the Agents and Files panels, from one
+`dpmQueue` read per panel. `UnitView` gains `ended` and `called` (§10, view
+types) for it.
+
+**Commands name their delivery** (review F1). `Dpm.command` (and IPC
+`dpmCommand`) takes an optional last argument `n`, the delivery the command
+was chosen for. It is refused inside the unit's write queue when another
+delivery is open now («Delivery 1 of app is over; delivery 2 is open now»).
+So a Stop confirmed after #1 merged and #2 opened stops nothing. The card
+always passes its `n`. The remote `delivery.command` has no `n` yet.
+
+**The Delivery mode lists every repo of the workspace** (review F5), from
+`workspace.json` through the host's new `workspaceRepos`. A repo with no
+queue entry and no delivery yet gets its section, so its queue can be paused
+before the first delivery. **↑/↓ move one place from where the item is now**
+(review F6). `Dpm.queueMove` (and IPC `dpmQueueMove`) takes an optional last
+argument `by`, a relative move that main resolves against the queue it
+writes, inside the queue's serialized write. `to` is then ignored, and a move
+past an end stops there. An item that merged meanwhile therefore never makes
+an arrow skip a place. The remote `delivery.queueMove` stays absolute.
+**Queue views re-read after this window's own queue writes** (review F8). A
+pause of a repo with no delivery yet moves no unit, so main emits no `dpm`
+event. Each `useDpmQueue` of the window (the sidebar, the badges, the pane)
+also listens to `queueWritten(ws)`, which the pane calls after a move or a
+pause. **A failed read of a new key shows nothing** (review F9,
+`failedRead`): never the value of the key before it, such as another
+workspace's queue. **A stale queue item
+cannot be selected** (review F7). The selection names scope and repo, so
+selecting it would open the open delivery's card instead.
+
+**Cards are keyed by their delivery** (`[ws, task, repo, n]`, review F10).
+Another selection, or the next delivery of the same repo, gets a new card. It
+never shows the old one's error, and a pending command does not disable it.
+**The selected card says why it is missing** (review F11): a failed read
+shows its error, and a delivery that is gone says so. **Adopt's confirmation
+follows the method** (review F12): a push with a lease for a PR. A gurt-local
+repo gets no push, and you merge with Merge into main.
+
+**The Delivery mode's selection names its workspace** (review F2):
+`{ws, task, repo}`. The sidebar and the pane take it only in that workspace.
+A stored selection from before this change reads as none.
+
+**Smaller changes:**
+- **`units` names the scope of now** (T12's open point): `dpm.ts` overrides
+  `task` with the scope asked for, so the ended deliveries of a renamed scope
+  are listed under its new name. The journal's `start` keeps the old one.
+- **A DPM notification** (`open.tab: 'delivery'`) opens its scope's pane,
+  where the Delivery section is, and marks itself read (T12: "until T14").
+- **The scope's git state follows DPM.** The app re-reads a scope's changes
+  0.5 s after a burst of its `dpm` events. Before this, the git badge kept
+  «uncommitted or unpushed changes» after DPM had committed and merged.
+- **File names.** The components are `dpm/ui/DeliveryViews.tsx`, and their
+  logic is `dpm/ui/deliveryLabels.ts`. `Delivery.tsx` beside `delivery.ts`
+  breaks on a case-insensitive file system.
+
+**Tests.** `scripts/dpm-views.test.mjs` (new) covers:
+- the status marks and the scope badge;
+- the commands per state;
+- every journal entry in words, the entry tones and times;
+- the queue rows (order, stale items, other deliveries, `#` in a scope name);
+- the card (PR link, checks, commands, busy, error, Approve, local);
+- the queue section (↑/↓ at the ends, pause/resume, the selected one).
+
+`dpm-wiring.test.mjs`'s rename test checks the new scope name in `units`.
+
+**The run** (the `run` skill; Electron under Xvfb, driven with Playwright's
+`_electron`; screenshots `t14-*.png` in the scope's artifacts):
+- **Setup through `window.gurt`**: a workspace, a gurt-local repo `app`, a
+  scope `add-greeting`, and an executor draft writing `app` with Deliver on,
+  approval only and auto-merge.
+- **The agent's turn was stood in for.** The environment has no docker, so
+  no session can start. The clone was made as `provisionClone` makes it
+  (clone of the local origin, branch `add-greeting`). A change was written
+  into it, and the delivery's journal was seeded with that turn as its source
+  (`start` + `source`, as `dpm-wiring.test.mjs` does).
+- **Delivery 1.** At launch the engine recovered the delivery: «waiting for
+  your approval of the undelivered diff», with the badge «approve». Approve in
+  the task pane led within about 1.5 s to: step commit → `committed` → merge
+  (the local origin fast-forwarded) → reset → `end merged`. `main` of the
+  local origin then had «Add a greeting module» with its body, by `gurt
+  <gurt@localhost>`. The clone was clean at that commit, and a «merged»
+  notification came up.
+- **Delivery 2** (a second seeded change) went through the Delivery mode.
+  First the queue was paused and the change approved. The delivery entered
+  the queue and waited («1. queued», «merge queue paused»). After Resume
+  queue it was merged, and the queue emptied. The scope row's git badge was
+  cleared then, which needed the re-read above.
 
 ### Dependencies
 
