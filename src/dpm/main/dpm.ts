@@ -13,6 +13,7 @@ import {
   type DeliveryView,
   type DpmCommand,
   type DpmConfig,
+  type DpmConfigPatch,
   type NewEntry,
   type UnitView
 } from '../core'
@@ -157,11 +158,16 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
         await journals.writeConfig(session, next)
       })
       // The status of every unit the session writes, or has a source in, may change: a boundary for each.
+      const emitted = new Set<string>()
       for (const rec of journals.units(f.ws, f.task)) {
         if (!f.writeRepos.includes(rec.repo) && !journals.open(rec)?.state.sources.some((s) => s.session === session)) continue
         journals.emit(rec)
+        emitted.add(rec.repo)
         if (journals.open(rec)) await engine.boundary(rec)
       }
+      // A repo it writes with no delivery yet changes no status, but the other writers' Delivery blocks fold this
+      // config into their hint (T13, review F7): they hear of it too. An event only, no boundary.
+      for (const repo of f.writeRepos) if (!emitted.has(repo)) journals.emit({ ws: f.ws, task: f.task, repo })
     },
 
     units(ws, task) {
@@ -174,8 +180,11 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
       return rec && d ? viewOf(rec, d) : undefined
     },
 
-    async approve(ws, task, repo, on, comment) {
+    async approve(ws, task, repo, on, comment, tree) {
       if (typeof on !== 'boolean') throw new Error('approve takes on = true or false.')
+      // Only compared with what the clone reads, never used as a path or an argument.
+      if (tree !== undefined && (typeof tree !== 'string' || !tree || tree.length > 128))
+        throw new Error('tree must be the git tree id you were shown.')
       const u = unit(ws, task, repo)
       await yours(u, async ({ state }) => {
         if (!on) {
@@ -187,6 +196,9 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
         const now = await readClone(u)
         if (!quiet(u)) throw notQuiet(u)
         if (now.tree === state.tip.tree) throw new Error(`Nothing undelivered in ${repo} to approve.`)
+        // T13: the approval is of the diff you were shown, never of a change made since (Files view, terminal).
+        if (tree !== undefined && now.tree !== tree)
+          throw new Error(`The working tree of ${repo} changed since the diff you were shown: look at it again.`)
         if (state.approval?.tree === now.tree) throw new Error(`The working tree of ${repo} is already approved.`)
         return { by: 'you', kind: 'approve', head: now.head, tree: now.tree, ...withComment(comment) }
       })
@@ -308,7 +320,7 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
 }
 
 /** A config patch from IPC: known keys with valid values only. */
-function checkPatch(patch: Partial<DpmConfig>): void {
+function checkPatch(patch: DpmConfigPatch): void {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('The config patch is not an object.')
   for (const [k, v] of Object.entries(patch)) {
     switch (k) {

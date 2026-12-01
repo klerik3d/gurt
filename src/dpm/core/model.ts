@@ -21,6 +21,10 @@ export interface DpmConfig {
   fixAttempts: number
 }
 
+/** A change to a session's config (`setConfig`): known fields only; `requires` may name one mark, merged with
+ *  the stored other one — so two quick toggles never restore each other's old value (T13). */
+export type DpmConfigPatch = Partial<Omit<DpmConfig, 'requires'>> & { requires?: Partial<DpmConfig['requires']> }
+
 /** The defaults of every new session — nothing is inherited (§3). */
 export const DEFAULT_DPM_CONFIG: DpmConfig = {
   deliver: false,
@@ -315,6 +319,9 @@ export interface DeliveryView {
   pr?: { number: number; url: string }
   /** The diff target for Approve: tip → working tree. */
   tip: string
+  /** T13: the working tree's git tree as DPM last read it (else tip's): the other end of Approve's diff, passed
+   *  back to `approve` so that what is approved is what was shown. */
+  tree: string
 
   // Added by task 4 -----------------------------------------------------------------
   /** The working tree differs from tip's tree. */

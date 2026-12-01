@@ -5605,3 +5605,73 @@ button.chip-x {
   padding: 4px 12px 6px;
   font-size: var(--fs-11);
 }
+
+/* DPM (docs/requirements-delivery.md §12 UI): the Delivery block of the
+   Config tab, Approve (Diff view, under a passed review) and chat lines. */
+.cfg-delivery-head {
+  margin-bottom: 4px;
+}
+.dpm-error {
+  margin: 6px 0;
+}
+.dpm-problem {
+  margin-top: 10px;
+  font-size: var(--fs-12);
+  color: var(--yellow);
+}
+.dpm-effective {
+  margin-top: 10px;
+}
+.dpm-approvals {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 40%;
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.dpm-approvals-review {
+  max-height: none;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.dpm-approve {
+  min-width: 0;
+}
+.dpm-approve-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--fs-13);
+}
+.dpm-approve-repo {
+  font-weight: 600;
+}
+.dpm-approved {
+  color: var(--green);
+}
+.dpm-approve-files {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-size: var(--fs-11);
+}
+.dpm-file.active {
+  color: var(--accent);
+}
+.dpm-line-label {
+  color: var(--text);
+}
+.dpm-line-called .rpm-line-who {
+  color: var(--yellow);
+}
+.dpm-line-merged .rpm-line-who {
+  color: var(--green);
+}

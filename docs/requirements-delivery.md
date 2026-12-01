@@ -1958,6 +1958,136 @@ delivery's 60 s timer stays.
 
 Tests: `dpm-ui.test.mjs` (render/logic, like `rpm-ui.test.mjs`).
 
+Deviations (T13):
+
+**What you approve is what you were shown** (T8's open point). `Dpm.approve`
+(and IPC `dpmApprove`) takes an optional last argument `tree`, and
+`DeliveryView` gains `tree`. That is the working tree's git tree as DPM last
+read it, else tip's. The Approve control shows the diff tip → that tree and
+passes the same tree back. `approve` reads the clone as before. If the clone's
+tree is no longer the one shown, it refuses («… changed since the diff you were
+shown: look at it again») and approves nothing. The read is kept (`see`), so
+the view and its diff move on to the new tree. Withdrawing names no tree. The
+remote `delivery.approve` (T12) has no `tree` yet. **Open**: it needs one when
+a dispatcher for the remote API is added.
+
+**The undelivered diff is a new `DiffTarget`**: `{kind: 'tree', from, tree}`
+(`src/shared/types.ts`). `getDiffFiles` and `getDiffPair` (`src/main/changes.ts`)
+read it with the shared isolated git (`git/isolated.ts`, §8; review F1): a
+throwaway git dir with the clone's objects attached read-only, no work tree.
+Nothing of the clone's `.git` is read: no config, diff driver, textconv,
+filter, hook or fsmonitor. The other diff targets keep the old Changes panel
+code.
+- The list is `diff --name-status -z --no-renames`, so a path git would quote
+  (`café.txt`) comes back as it is (review F3).
+- The contents are `cat-file blob <rev>:<path>`.
+- It shows the tree object DPM read and published (T5), not the files on disk,
+  so a change made after the read is not in the diff it approves.
+- `from: ''` (no tip yet) is the empty tree of the object format.
+- Both ends must be full SHA-1 or SHA-256 ids.
+- `diffFileSchema` (persisted selection) knows the kind.
+
+**Where Approve is.**
+- **Diff view**: the scope's Diff pane opens with one Approve row per repo
+  that has an open delivery with undelivered content (`ScopeApprovals`).
+- **Each row** has:
+  - the repo and the coverage reason (`coverageText`, else the status line);
+  - Approve or Withdraw;
+  - the tip's short sha → working tree, and the files of the diff.
+- **A file of the row** opens in the pane with the `tree` target, and the
+  pane's title and side labels name it.
+- **The sidebar is unchanged.** It has no «Undelivered» group: the row is that
+  list.
+- **A pane on an earlier tree** (review F2). The pane may show a file of this
+  repo's undelivered diff of another tree than the row's, for example after a
+  fix turn changed the working tree. The row then moves the pane onto the
+  current tree, on the same path. Until the pane matches, Approve is disabled.
+- **Approve is disabled**:
+  - while the files are being read, or when there are none;
+  - while the unit is not quiet (the title says why);
+  - while the pane shows an earlier tree.
+- **No confirm dialog**: the diff is on screen. The remote API keeps its
+  `confirm`.
+
+**The Review tab's slot** is `RpmHost.Passed`, a component on the host rather
+than a prop of `ReviewTab`, so `SessionPane` and `Chat` stay unchanged.
+`ReviewTab` renders it under the status line only on the last run while that
+run has passed, because the approval is about the clone now.
+`ReviewHost` fills it with dpm/ui's `ExecutorApprove`: the rows of the repos the
+executor writes. rpm/ui imports nothing of DPM.
+
+**The host** (`components/DeliveryHost.tsx`, `DpmHost` in `dpm/ui/host.tsx`):
+- **One host per window, in `App`, not per pane.** What it answers comes from
+  the tree only: a session's scope, role and write repos, and the sessions of
+  a scope.
+- **`openDiff`** puts the scope's Diff view on one file of a target.
+- **`openUrl`** opens a PR through the window-open handler.
+- **IPC used**: `dpm*`, `rpmConfig`/`onRpm` (for the review switch) and
+  `getDiffFiles`.
+
+**The Delivery block.**
+- **Placement.** RPM's settings live in the Review tab, not in Config, so §3's
+  «beside Review» cannot be meant literally. The block is a section of the
+  Config tab, for executors only: in a draft before «advanced», in a started or
+  queued session at the end. It is editable in every state.
+- **Fields**:
+  - Deliver on/off;
+  - Requires review and approval, as two toggles;
+  - Pull request ready/draft;
+  - Auto-merge on/off;
+  - Fix attempts 1–5.
+
+  As in RPM's block, everything under the switch is disabled while Deliver is
+  off.
+- **§3's refusal is said at the chips.** Auto-merge «on» is disabled without a
+  mark. The last required mark cannot be turned off under auto-merge. The title
+  says why in both cases.
+- **The problems**:
+  - Deliver on with no repo mounted for write;
+  - review required while the session's review is off (§3, `needs-review`);
+  - Deliver off while an open delivery of a repo it writes waits on it
+    (`blocked-by-session` naming it).
+- **The effective-config hint** is per repo, because a delivery is one repo's
+  (review F5). For each repo this session writes, it names the other executors
+  of the scope that write that repo. It lists where the strictest settings of
+  those sessions differ from this session's, and who causes each difference.
+  Repos with the same other writers share one line. It folds over current
+  configs. A delivery's real effective config is per chain (§3), so the hint
+  says what can apply, not what was journaled.
+- **A requirement toggle sends only its own mark** (review F4). `setConfig`
+  takes a `DpmConfigPatch`, whose `requires` may be partial. The merge with
+  the stored other mark happens in `setConfig`'s write queue, so two quick
+  toggles never restore each other's old value. The IPC and the API types say
+  so now; the checks were already partial.
+- **Re-reads.** The block reads the config again after its own writes, on
+  the scope's `dpm` events and on the session's `rpm` events.
+- **`setConfig` also emits** `onChange` for each repo the session writes that
+  has no delivery yet (review F7). This is an event only, with no boundary, so
+  the other writers' hints fold the new config in before any delivery exists.
+
+**Chat lines** (`DpmChatLine`, in `Chat.tsx` beside RPM's):
+- they read «delivery · repo · label», with the neutral dot of service lines,
+  and the copy button copies the full text;
+- with a host, a label that names a PR number opens the PR. Its URL is read
+  from `dpmState` of the line's delivery;
+- ▾ shows the line's own `text` (a call's reason). Otherwise it shows the
+  entry's text when that is more than the summary: a fix message as the agent
+  got it, with its tokens revealed by the chat's PII view like any entry (T7).
+- `called` colours «delivery» yellow and `merged` green, with tokens only.
+- the archived chat has no host, so its labels are plain text.
+
+**Tests.**
+- `dpm-ui.test.mjs` covers the block, the refusals, the problems, the hint,
+  what Approve offers, and the row (files, active file, disabled states,
+  Withdraw, a pane on an earlier tree). It also covers the arguments
+  `approve` gets, the patch a toggle sends, the per-repo hint, the `Passed`
+  slot, and the chat lines.
+- The `tree` target is tested on a real git clone: quoted paths, a hostile
+  clone whose diff driver, textconv and fsmonitor never run, and an unborn
+  branch.
+- `dpm-main.test.mjs` covers `approve` with the tree shown, and `setConfig`'s
+  event for a repo with no delivery.
+
 **T14 — UI: Delivery views, and finishing.**
 - the task-pane Delivery section;
 - the `delivery` work mode with queues;

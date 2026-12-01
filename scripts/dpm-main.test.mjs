@@ -309,6 +309,19 @@ test('config lifetime: copied with its session; kept while an open delivery has 
   assert.equal(p.subs.deleted.length, 0)
 })
 
+test('setConfig tells the scope even with no delivery yet: the other writers fold it into their hint (T13, F7)', async () => {
+  const { dpm } = await fresh('config-event')
+  const changes = []
+  dpm.onChange((e) => changes.push(`${e.ws}/${e.task}/${e.repo}`))
+  // o1 writes app in scope `other`, which has no delivery at all.
+  assert.deepEqual(dpm.units('w', 'other'), [])
+  await dpm.setConfig('o1', { draft: true })
+  assert.deepEqual(changes, ['w/other/app'])
+  // A refused patch tells nobody.
+  await assert.rejects(dpm.setConfig('o1', { autoMerge: true, requires: { review: false, approve: false } }), /Auto-merge needs a mark/)
+  assert.deepEqual(changes, ['w/other/app'])
+})
+
 // --- approve ------------------------------------------------------------------------------
 
 test('approve: quiet, something undelivered, the tree from git; unapprove', async () => {
@@ -357,6 +370,26 @@ test('approve: quiet, something undelivered, the tree from git; unapprove', asyn
   await assert.rejects(dpm.approve('w', 't', 'lib', true), /no delivery of lib yet/)
   await dpm.command('w', 't', 'app', 'stop')
   await assert.rejects(dpm.approve('w', 't', 'app', true), /last delivery of app is over/)
+})
+
+test('approve names the tree you were shown (T13): a change since is refused, and the view shows the new one', async () => {
+  const { p, dpm } = await fresh('approve-tree')
+  await dpm.setConfig('e1', { deliver: true, requires: { review: false, approve: true } })
+  p.quiet = true
+  p.clone = { head: 'h1', tree: 'T1', branchRef: 'refs/heads/t' }
+  // The diff on screen was of T0 (the tree DPM had read): the working tree moved since, so nothing is approved.
+  await assert.rejects(dpm.approve('w', 't', 'app', true, undefined, 'T0'), /changed since the diff you were shown/)
+  let v = dpm.state('w', 't', 'app')
+  assert.equal(v.state.approval, undefined)
+  // The read is kept: the view (and the Approve diff, tip → `tree`) now shows T1.
+  assert.equal(v.tree, 'T1')
+  assert.equal(v.undelivered, true)
+  await assert.rejects(dpm.approve('w', 't', 'app', true, undefined, ''), /tree must be/)
+  await dpm.approve('w', 't', 'app', true, undefined, 'T1')
+  v = dpm.state('w', 't', 'app')
+  assert.deepEqual(v.state.approval, { head: 'h1', tree: 'T1' })
+  // Withdrawing names no tree.
+  await dpm.approve('w', 't', 'app', false)
 })
 
 // --- commands -----------------------------------------------------------------------------

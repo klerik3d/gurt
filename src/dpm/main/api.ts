@@ -1,5 +1,5 @@
 // DPM's public interface for the app (docs/requirements-delivery.md §12).
-import type { DeliveryView, DpmCommand, DpmConfig, QueueView, UnitView } from '../core'
+import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, QueueView, UnitView } from '../core'
 import { createDpmImpl } from './dpm'
 import type { DpmPorts } from './ports'
 
@@ -22,13 +22,14 @@ export interface Dpm {
   /** Works for a draft too. */
   config(session: string): DpmConfig
   /** Refuses `autoMerge` without a mark (§3). */
-  setConfig(session: string, patch: Partial<DpmConfig>): Promise<void>
+  setConfig(session: string, patch: DpmConfigPatch): Promise<void>
   /** One per repo with any delivery. */
   units(ws: string, task: string): UnitView[]
   /** n omitted = the last delivery. */
   state(ws: string, task: string, repo: string, n?: number): DeliveryView | undefined
-  /** Only while the unit is quiet and has something undelivered (§4.1). */
-  approve(ws: string, task: string, repo: string, on: boolean, comment?: string): Promise<void>
+  /** Only while the unit is quiet and has something undelivered (§4.1). `tree` (T13): the working tree you were
+   *  shown (`DeliveryView.tree`, the diff tip → tree); approving refuses when the clone is at another tree now. */
+  approve(ws: string, task: string, repo: string, on: boolean, comment?: string, tree?: string): Promise<void>
   command(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string): Promise<void>
   queue(ws: string): QueueView
   /** `item` = `<task>#<n>`. */

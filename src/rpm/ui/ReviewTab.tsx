@@ -203,7 +203,7 @@ function RunView({
   focus?: ReviewFocus | undefined
   onFocused?: (() => void) | undefined
 }) {
-  const { api } = useRpmHost()
+  const { api, Passed } = useRpmHost()
   // The badge counts what waits for you, so that is where the tab opens when
   // anything does (t2v3 B: the filter stands by itself).
   // A focus for another run waits for that run (the effect below).
@@ -258,6 +258,8 @@ function RunView({
   return (
     <>
       <StatusBar executor={executor} state={state} runs={runs} onRun={onRun} act={act} />
+      {/* The app's slot under `passed` (DPM's Approve): only on the last run, which is about the clone now. */}
+      {Passed && state.status.phase === 'passed' && state.run === runs[runs.length - 1]?.run && <Passed executor={executor} />}
 
       <div className="chip-row rpm-filters">
         {FILTERS.map((f) => (

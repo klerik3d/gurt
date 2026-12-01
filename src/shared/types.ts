@@ -1291,14 +1291,19 @@ export const isDelivered = (r: RepoChanges): boolean =>
 /**
  * What a diff view reads. `uncommitted` is the working tree against HEAD (the
  * Changes panel's Uncommitted block); `commit` is one thread commit against its
- * parent. Nothing else is diffable — these are exactly the two things the
- * panel already renders.
+ * parent. `tree` is a delivery's undelivered diff (docs/requirements-delivery.md
+ * §4.1, T13): the commit `from` (the delivery's tip; '' = none yet, the empty
+ * tree) against the git tree `tree` DPM read of the working tree — the exact
+ * tree Approve approves, not the files on disk now.
  */
-export type DiffTarget = { kind: 'uncommitted' } | { kind: 'commit'; sha: string }
+export type DiffTarget =
+  | { kind: 'uncommitted' }
+  | { kind: 'commit'; sha: string }
+  | { kind: 'tree'; from: string; tree: string }
 
 /** A target as one string, for keying per-diff state (the working tree vs. one commit). */
 export const targetKey = (t: DiffTarget): string =>
-  t.kind === 'commit' ? `commit:${t.sha}` : 'uncommitted'
+  t.kind === 'commit' ? `commit:${t.sha}` : t.kind === 'tree' ? `tree:${t.from}..${t.tree}` : 'uncommitted'
 
 /**
  * The two sides of one file, as whole content. Line alignment, folding and

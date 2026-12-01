@@ -224,6 +224,7 @@ export function deliveryView(journal: readonly Entry[], facts: Facts, names?: Se
     journal: [...journal],
     ...(state.pr && { pr: { ...state.pr } }),
     tip: state.tip.commit,
+    tree: facts.tree,
     undelivered,
     canApprove: !state.ended && facts.quiet && undelivered && !approvalHolds,
     approvalHolds,

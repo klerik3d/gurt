@@ -5,6 +5,7 @@ import type { BootProgress } from '../../shared/api'
 import {
   applyLog,
   sessionStatus,
+  type DiffTarget,
   type RepoChanges,
   type InterruptedSession,
   type SessionActivity,
@@ -21,6 +22,7 @@ import { SessionPane } from './components/SessionPane'
 import { TerminalSidebar } from './components/TerminalSidebar'
 import { TaskPane } from './components/TaskPane'
 import { DiffPane } from './components/DiffPane'
+import { DeliveryHost } from './components/DeliveryHost'
 import { FilesPane } from './components/FilesPane'
 import { FilesSidebar } from './components/FilesSidebar'
 import { ProactiveSidebar } from './components/ProactiveSidebar'
@@ -976,6 +978,17 @@ export default function App() {
     // TODO(rpm): a repo name with '/' in it splits wrong here; a marked file committed since is not in the list.
     if (first && cut > 0) setDiffFile({ ws: dws, task, repo: first.slice(0, cut), path: first.slice(cut + 1) })
   }, [diffTask?.ws, diffTask?.task, selectTask, setView, setWorkMode, setLeftSidebarVisible, setDiffFile])
+  // DPM's Approve (docs/requirements-delivery.md §12): one file of a delivery's
+  // undelivered diff, in that scope's Diff view.
+  const openDeliveryDiff = useCallback((dws: string, task: string, repo: string, path: string, target: DiffTarget) => {
+    if (dws !== diffTask?.ws || task !== diffTask.task) selectTask(dws, task)
+    setView('work')
+    setWorkMode('diff')
+    setLeftSidebarVisible(true)
+    setForceWelcome(false)
+    setDiffOnly(null)
+    setDiffFile({ ws: dws, task, repo, path, target })
+  }, [diffTask?.ws, diffTask?.task, selectTask, setView, setWorkMode, setLeftSidebarVisible, setDiffFile])
   useEffect(() => {
     if (workMode !== 'diff') setDiffOnly(null)
   }, [workMode])
@@ -1036,6 +1049,7 @@ export default function App() {
   return (
     <FileOpener.Provider value={openScopeFile}>
     <DiffOpener.Provider value={openScopeDiff}>
+    <DeliveryHost tree={tree} openDiff={openDeliveryDiff}>
     <div className="app">
       <div className="titlebar">
         <div className="tb-center">
@@ -1344,6 +1358,7 @@ export default function App() {
               {workMode === 'diff' && (
                 <DiffPane
                   file={activeDiffFile}
+                  ws={diffTask?.ws}
                   task={diffTask?.task}
                   changes={diffTask ? changes[taskKey(diffTask.ws, diffTask.task)] : undefined}
                 />
@@ -1644,6 +1659,7 @@ export default function App() {
         onClose={() => setRecoveryOpen(false)} />}
       <DialogHost />
     </div>
+    </DeliveryHost>
     </DiffOpener.Provider>
     </FileOpener.Provider>
   )

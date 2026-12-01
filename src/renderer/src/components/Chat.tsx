@@ -40,6 +40,7 @@ import { SessionMenu } from './SessionActions'
 import { ToolStrip, type StripEntry } from './ToolStrip'
 import { TabBar, reviewOf, reviewerRun, useSessionTab } from './SessionTabs'
 import { ReviewTab, RpmChatLine } from '../../../rpm/ui'
+import { DpmChatLine } from '../../../dpm/ui'
 import { ContainerTerminalButton } from './ContainerTerminalButton'
 import { CopyButton } from './CopyButton'
 import { run } from '../async'
@@ -809,6 +810,17 @@ function Msg({
             <MsgTime at={entry.at} />
             <span className="msg-dot msg-dot-sm msg-dot-idle" />
             <RpmChatLine line={entry.rpm} />
+          </div>
+        )
+      // A DPM line (docs/requirements-delivery.md §12): the same neutral dot. On a fix message the entry's text is
+      // the message as the agent got it, behind ▾.
+      if (entry.dpm)
+        return (
+          <div className="msg msg-tool has-copy" data-eid={entry.id}>
+            <CopyButton text={entry.dpm.text ?? entry.text} title="copy message" />
+            <MsgTime at={entry.at} />
+            <span className="msg-dot msg-dot-sm msg-dot-idle" />
+            <DpmChatLine line={entry.dpm} entryText={entry.text} />
           </div>
         )
       return (
