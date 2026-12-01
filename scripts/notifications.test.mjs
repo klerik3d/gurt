@@ -20,7 +20,8 @@ await bundle({
     contents: [
       `export { createNotifications } from ${S('src/main/notifications.ts')}`,
       `export { createBus } from ${S('src/main/bus.ts')}`,
-      `export { NOTIFICATION_DEFAULTS, normalizeNotificationPrefs } from ${S('src/shared/notifications.ts')}`
+      `export { NOTIFICATION_DEFAULTS, normalizeNotificationPrefs } from ${S('src/shared/notifications.ts')}`,
+      `export { createDpmNotifyPort } from ${S('src/main/dpmPorts/notify.ts')}`
     ].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
@@ -29,7 +30,7 @@ await bundle({
   outfile
 })
 
-const { createNotifications, createBus, NOTIFICATION_DEFAULTS, normalizeNotificationPrefs } =
+const { createNotifications, createBus, NOTIFICATION_DEFAULTS, normalizeNotificationPrefs, createDpmNotifyPort } =
   await import(pathToFileURL(outfile).href)
 
 const ref = { workspace: 'ws', task: 'task', env: 'env' }
@@ -168,6 +169,71 @@ test('session.deleted prunes ring entries and bookkeeping', () => {
   // notification immediately (no lingering awaitingOpen guard).
   bus.emit('session.awaiting', { sessionId: 's1', ref, awaiting: true })
   assert.equal(notifications.list().filter((n) => n.sessionId === 's1').length, 1)
+})
+
+// --- DPM's kinds (docs/requirements-delivery.md §12, T12) ---------------
+test('DPM: what waits for you is awaiting, the news is proposal; each opens its delivery', () => {
+  const bus = createBus()
+  const info = (id) => (id === 'gone' ? undefined : { title: `title-${id}`, workspace: 'w', task: 'feat', env: 'e', role: 'executor' })
+  const notifications = createNotifications(bus, allOn(), info)
+  const created = []
+  bus.on('notification.created', (r) => created.push(r))
+  const notify = createDpmNotifyPort(notifications)
+  const kinds = ['needs-approval', 'called', 'ready', 'pr-opened', 'merged', 'closed']
+  for (const kind of kinds) notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'ex', kind, text: `app · ${kind}` })
+  assert.deepEqual(created.map((r) => [r.detail, r.type]), [
+    ['app · needs-approval', 'awaiting'],
+    ['app · called', 'awaiting'],
+    ['app · ready', 'awaiting'],
+    ['app · pr-opened', 'proposal'],
+    ['app · merged', 'proposal'],
+    ['app · closed', 'proposal']
+  ])
+  for (const r of created) {
+    assert.deepEqual(r.open, { sessionId: 'ex', tab: 'delivery', ws: 'w', task: 'feat', repo: 'app' })
+    assert.deepEqual(r.ref, { workspace: 'w', task: 'feat', env: 'e' })
+    assert.equal(r.title, 'feat · title-ex')
+  }
+  // No session to point at (all gone, no fallback), or an unknown kind: nothing.
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', kind: 'merged', text: 'nobody' })
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'gone', kind: 'merged', text: 'gone' })
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'ex', kind: 'bogus', text: 'bogus' })
+  assert.equal(created.length, kinds.length)
+})
+
+test('DPM: with no session named (session-gone), another session of the scope gets it; with none at all, nothing', () => {
+  const bus = createBus()
+  const info = (id) => ({ title: `title-${id}`, workspace: 'w', task: 'feat', env: 'e', role: 'executor' })
+  const notifications = createNotifications(bus, allOn(), info)
+  const asked = []
+  let left = 'other'
+  const notify = createDpmNotifyPort(notifications, { fallback: (ws, task, repo) => (asked.push(`${ws}/${task}/${repo}`), left) })
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', kind: 'called', text: 'app · delivery needs you · the session is gone' })
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'ex', kind: 'merged', text: 'app · merged #12' })
+  left = undefined
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', kind: 'called', text: 'nobody left' })
+  assert.deepEqual(asked, ['w/feat/app', 'w/feat/app'], 'asked only when DPM names nobody')
+  assert.deepEqual(notifications.list().map((r) => [r.sessionId, r.type, r.detail]), [
+    ['other', 'awaiting', 'app · delivery needs you · the session is gone'],
+    ['ex', 'proposal', 'app · merged #12']
+  ])
+})
+
+test('DPM: never quieted by a live review, and a closed permission request leaves its calls unread', () => {
+  const bus = createBus()
+  const info = (id) => ({ title: `title-${id}`, workspace: 'w', task: 'feat', env: 'e', role: 'executor' })
+  const notifications = createNotifications(bus, allOn(), info)
+  notifications.setQuiets(() => true)
+  const notify = createDpmNotifyPort(notifications)
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'ex', kind: 'pr-opened', text: 'app · PR #12 opened' })
+  notify.notify({ ws: 'w', task: 'feat', repo: 'app', sessionId: 'ex', kind: 'called', text: 'app · CI timed out' })
+  bus.emit('session.awaiting', { sessionId: 'ex', ref, awaiting: true })
+  bus.emit('session.awaiting', { sessionId: 'ex', ref, awaiting: false })
+  assert.deepEqual(notifications.list().map((r) => [r.detail, r.read]), [
+    ['app · PR #12 opened', false],
+    ['app · CI timed out', false],
+    ['waiting on a permission request', true]
+  ])
 })
 
 // --- dismiss removes the record (distinct from markRead) ---------------

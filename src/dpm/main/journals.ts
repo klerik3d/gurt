@@ -104,10 +104,13 @@ export class Journals {
     return [...this.scopesByKey.values()]
   }
 
-  /** Drop a scope from memory (it was deleted, archived or renamed on disk). */
-  forgetScope(ws: string, task: string): void {
-    this.scopesByKey.delete(scopeKey(ws, task))
-    for (const [id, s] of this.configScope) if (s.ws === ws && s.task === task) this.configScope.delete(id)
+  /** Drop a scope from memory (it was deleted, archived, renamed or restored on disk). `task` omitted: every
+   *  scope of the workspace, and its queue (the workspace was deleted). */
+  forgetScope(ws: string, task?: string): void {
+    const mine = (s: { ws: string; task: string }): boolean => s.ws === ws && (task === undefined || s.task === task)
+    for (const [k, s] of this.scopesByKey) if (mine(s)) this.scopesByKey.delete(k)
+    for (const [id, s] of this.configScope) if (mine(s)) this.configScope.delete(id)
+    if (task === undefined) this.queues.delete(ws)
   }
 
   private dir(ws: string, task: string): string {
@@ -232,6 +235,13 @@ export class Journals {
     const same = was !== undefined && was.head === seen.head && was.tree === seen.tree &&
       was.local?.behind === seen.local?.behind && was.local?.merged === seen.local?.merged
     if (!same) this.emit(u)
+  }
+
+  /** The scope's units with work queued under their `unitKey` now, read or not: a first delivery may be opening
+   *  (its port calls run inside the queue before anything is journaled). */
+  queuedUnits(ws: string, task: string): UnitKey[] {
+    const prefix = unitKey({ ws, task, repo: '' })
+    return [...this.chains.keys()].filter((k) => k.startsWith(prefix) && k.length > prefix.length).map((k) => ({ ws, task, repo: k.slice(prefix.length) }))
   }
 
   /** Run `fn` after every earlier write under the same key (`unitKey`, `queueKey`, `configKey`). Not re-entrant. */

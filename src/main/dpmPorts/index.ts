@@ -4,3 +4,4 @@ export { createDpmForgePort, DpmForgeError, forgeRepo, prFacts, plainLog, failur
 export { createDpmSessionsPort, type DpmSessionsPortDeps } from './sessions'
 export { createDpmRpmPort } from './rpm'
 export { createDpmStorePort } from './store'
+export { createDpmNotifyPort, type DpmNotifyPortDeps } from './notify'

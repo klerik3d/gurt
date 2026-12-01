@@ -1776,6 +1776,178 @@ place.
 
 Tests: the existing IPC/notification tests, extended.
 
+Deviations (T12):
+
+**No mask port** (T2). The kernel passes none. What DPM sends an agent (a fix,
+a draft's brief) goes out as a prompt, and `turns.ts` PII-masks every prompt
+per session. PR texts go to the forge, not to an agent.
+
+**Boot.** `dpm.load` runs right after `rpm.load`. `dpm.recover` and
+`dpm.start` run right after `rpm.start`, at «recovering deliveries», before
+the queue resumes. Recovery is awaited, so a probe of a forge step a restart
+cut can delay `ready` by the port's retries.
+
+**Notification kinds** map onto the app's types, as RPM's do. There is no new
+type: the push relay checks the type (`NOTIFICATION_TYPES` in
+`remote-protocol/frames.ts`), and the settings matrix lists the types.
+- `needs-approval`, `called` and `ready` wait for you: `awaiting`;
+- `pr-opened`, `merged` and `closed` are news: `proposal`.
+
+`Notifications.dpm` builds the record. Its `open` is `{tab: 'delivery', ws,
+task, repo}`; `NotificationOpen` became a union. Like RPM's records, a live
+review never quiets it, and a closed permission request does not mark it read.
+Until T14 the renderer opens the session.
+
+**Who a notification goes to.** DPM names the last source's session. When
+that session is gone (for example `session-gone`, when nobody is left to draft
+from), `createDpmNotifyPort` sends it to another session of the scope: a
+writer of the repo first, else any session but a reviewer. A scope with no
+session left gets no notification, only a `dpm.notify.dropped` log line. A
+record, the inbox item and the push relay's `s` all name a session, so a
+notification without one is a protocol change.
+
+**Open (review F5 of T12, deferred).** A delivery call with no session left
+in its scope never reaches you. For example: the sole executor is deleted
+after it opened a PR, then CI stays red after the rerun. DPM journals `call
+session-gone`, because there is nobody to draft from, and the adapter drops
+the notification. Only the Delivery views show the call.
+
+The fix needs scope-level notifications:
+- `NotificationRecord` with an optional `sessionId` and a `{ws, task, repo}`
+  target;
+- the panel and the renderer opening the scope's Delivery view;
+- `RemoteInboxItem` without a session;
+- the push frame's `s` made optional, or a scope form of it, in Gurt and in
+  the relay (`gurt-relay`), with a protocol version check.
+
+Until then, T14's sidebar badge is the only signal. The drop site is
+`TODO(dpm)` in `src/main/dpmPorts/notify.ts`.
+
+**IPC.** `dpmConfig`, `dpmSetConfig`, `dpmUnits`, `dpmState`, `dpmApprove`,
+`dpmCommand`, `dpmQueue`, `dpmQueueMove`, `dpmQueuePause`. Each waits on
+`ready`. The lifecycle and `stepRunning` are the kernel's. `dpmApprove` and
+`dpmCommand` are opaque, because of the comment. `Dpm.onChange` → bus `dpm` →
+broadcast `dpm` → preload `onDpm`.
+
+**Remote access.**
+- The operator's admin surface (like RPM): `dpmConfig`, `dpmUnits`, `dpmState`
+  and `dpmQueue` are `read`. They are bound to the operator's workspace, and
+  `dpmConfig` answers only for a session in it. Everything else is `none`.
+  `adminTools.generated.ts` is regenerated.
+- `packages/remote-protocol` (the paired app) gains the deliveries:
+  `delivery.config`, `.setConfig`, `.units`, `.get`, `.approve`, `.command`,
+  `.queue`, `.queueMove`, `.queuePause`, and the event `delivery-changed`
+  (`requirements-remote-protocol.md` §7.2, §7.4).
+  - The shapes are the app's own: `workspace` and `scope`, no journal, no
+    host path.
+  - Approving needs `confirm`, because it is the mark that lets changes be
+    merged.
+  - `src/shared/remoteApi.ts` checks the shared vocabularies against DPM's at
+    compile time: method, command, end reason and config.
+  - `src/shared/remoteDelivery.ts` maps DPM's views onto the shapes.
+  - Gurt has no dispatcher for the remote API yet (phase 1 included), so
+    nothing serves these methods until one exists.
+
+**The scope's lifecycle.** `Dpm` gained four methods:
+- `endScope(ws, task, why)`.
+  - It first holds the scope still (`quiesce`): no decision of the scope
+    starts anything from then on, and the work already queued in every unit's
+    chain is waited for. That includes a merge's preflight, and a first
+    delivery opening, which has no journal yet. Such units are found by their
+    chain keys (`Journals.queuedUnits`).
+  - `archived` then refuses while a step runs or a queue step's effect is in
+    flight (review F2), and ends nothing; the scope goes on.
+  - Otherwise every open delivery ends with `why`, one unit at a time, inside
+    the unit's chain:
+    - a running step is cut as by stop: `fail interrupted` («the scope was
+      deleted/archived»); its effect finishes and its result is dropped;
+    - a delivery that a journaled stop already ended gets `end stopped`;
+    - a delivery waiting to open is dropped, along with its `waiting.json`;
+    - the units leave their queues, and their timers stop.
+  - Until `forget`, nothing of the scope starts, and a delivery that would
+    open is dropped: nothing is written into a scope directory that is going
+    away. There is no config sweep: the configs go with the directory.
+- `forget(ws, task?)` drops what the engine and `Journals` keep of the scope
+  (the whole workspace, with its queue, when `task` is omitted). It then reads
+  the scope from disk again and re-arms the polls and waiting deliveries found
+  there. It must not run while a step of the scope runs.
+- `renameRefusal(ws, task)`: the quick check, before anything stops.
+- `freezeScope(ws, task)`: rename's real check, after the scope is held still
+  (review F7). A delivery that would open while the scope is frozen waits with
+  its sources, as if not quiet, so the check sees it and refuses the rename.
+  Once the scope is let go, the next boundary opens it.
+
+**Cuts are per delivery record** (review F3). Cancelled and launched steps, and
+the check that a result still belongs to the running step (`record`), use the
+`DeliveryRec` object, not `<unit>:<step key>`. A scope deleted and made again
+under the same name, or read again after `forget`, starts with new records:
+an old cut no longer strands the new `app:1:1`, and an old effect's late result
+no longer lands in the new delivery. The same goes for a poll in flight
+(review F8). Its answer, or its failure, counts only for the delivery record it
+was asked for, and the poll counters reset only for that record. The
+in-flight flag goes with the scope's timers, so a recreated delivery 1 polls
+without waiting for the old request.
+
+**Delete.** `endScope(scope-deleted)` runs first, inside the scope's block. A
+failure is logged, and the delete goes on. `forget` runs after the directory
+is removed. Deleting a workspace ends each of its scopes, then forgets the
+workspace.
+
+**Archive.**
+- It refuses while `dpm.stepRunning`, for both the scope and a single session
+  (§12).
+- A scope archive calls `endScope(archived)` just before the pack. That call
+  decides the refusal again with the scope held still, so a step that started
+  after the first check refuses the archive instead of being cut. Otherwise
+  the archive holds ended deliveries.
+- If the archive fails after that, the scope stays with its deliveries ended.
+- `forget` runs only once the deliveries have ended (review F6). A failure
+  before that leaves DPM's timers and memory of the live scope alone.
+- **`archiveFormat` did not pack `dpm/`**: its allowlist has only gurt's own
+  files. `dpm/` is added (§12). RPM's `rpm/` is not packed either. That is
+  RPM's to fix and is unchanged here.
+- A restore forgets the scope once its directory is in place.
+- **Single-session archive** (T8's open point, review F4). An executor's
+  effective config goes into the archive as `dpm/sessions/<id>.json`. The
+  live file is dropped once the session is gone. Restoring into the existing
+  scope sets the config again through `Dpm.setConfig`, with its checks.
+  Restoring into a scope that is gone brings the file back with the scope
+  directory.
+
+**Rename** (T8's and T11's open points) is refused while a delivery of the
+scope is open or waiting to open: `renameRefusal` first, then `freezeScope`
+after the containers stop. Such a delivery names the scope in its journal
+(`start`), in its queue item and in its PR's branch, and renaming all of those
+is not wiring. After the move, both names are forgotten, which also lets the
+old one go. Ended deliveries keep the old task in `start`, and the views show
+it. **Open for T14.**
+
+**Still open.** T11's «Merge into main could be a boundary»: the local
+delivery's 60 s timer stays.
+
+**Tests.**
+- `dpm-wiring.test.mjs` (new; the kernel; RPM's `rpm-wiring` is the sibling)
+  covers:
+  - the methods and their exposure; config on disk; `onChange` on the bus;
+  - the archive refusal, including the late one with DPM held still;
+  - an archive failing before the end, which leaves DPM alone;
+  - archive → restore with `end archived`;
+  - a single-session archive keeping the executor's config;
+  - delete → `end scope-deleted` and out of the queue;
+  - the rename refusal, then the rename;
+  - the remote shapes and methods.
+- `dpm-engine.test.mjs` (T12 scenarios) covers:
+  - archive refused while a step runs, and while a decision is starting one;
+  - a scope deleted during a step, or during a poll, and made again;
+  - a first delivery opening during a rename's freeze.
+- `dpm-main.test.mjs` covers `endScope`, `forget` and `renameRefusal`.
+- `notifications.test.mjs` covers the kinds, `open`, the quiets and the
+  fallback recipient.
+- `ipc-opaque-args` and `ipc-contract` know the new methods and `onDpm`.
+- The remote protocol's `rpc.test.mjs` pins the new methods and event.
+- `dpm-session-turns`' `onQuiet` test counts only its own listener, since the
+  kernel now starts DPM's.
+
 **T13 — UI: config, approve, chat.**
 - `src/dpm/ui`: the Delivery block in ConfigTab, the Approve control (Review
   tab and Diff view), chat lines in `Chat.tsx`;

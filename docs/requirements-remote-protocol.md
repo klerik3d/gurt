@@ -409,6 +409,24 @@ Phase 1:
 | `inbox.markRead` | `{ids}` or `{all: true}` | — |
 | `host.unpair` | — | — ; the device removes itself (remote-access §5.3) |
 
+Deliveries (DPM, `requirements-delivery.md` §12). They mirror Gurt's `Dpm`
+and are served beside phase 1. A unit is (workspace, scope, repo). The shapes
+are `RemoteDeliveryUnit`, `RemoteDelivery`, `RemoteDeliveryQueue` and
+`RemoteDeliveryConfig` in `remoteApi.ts`, built by Gurt's
+`src/shared/remoteDelivery.ts`. They carry no journal and no host path.
+
+| Method | Params | Result |
+|---|---|---|
+| `delivery.config` | `{sessionId}` | an executor's delivery settings |
+| `delivery.setConfig` | `{sessionId, patch}` | — ; refuses `autoMerge` without a required mark |
+| `delivery.units` | `{workspace, scope}` | `{units}`: one per repo that has any delivery |
+| `delivery.get` | `{workspace, scope, repo, n?}` | one delivery (the last when `n` is absent), or `null` |
+| `delivery.approve` | `{workspace, scope, repo, on, comment?, confirm?}` | — ; approving (`on: true`) requires `confirm` |
+| `delivery.command` | `{workspace, scope, repo, command, comment?}` | — ; `pause`, `resume`, `retry`, `stop`, `adopt` |
+| `delivery.queue` | `{workspace}` | the merge queues and the open deliveries |
+| `delivery.queueMove` | `{workspace, repo, item, to}` | — ; `item` is `<scope>#<n>` |
+| `delivery.queuePause` | `{workspace, repo, paused}` | — |
+
 Phase 2 adds: `draft.run`, `draft.enqueue`, `queue.cancel`,
 `proposal.get`, `proposal.commit` / `.push` / `.openPr` / `.merge`
 (each requires `confirm`), `diff.files` (the files of a proposal with
@@ -453,6 +471,7 @@ and the app's own:
 | `notification` | an inbox item |
 | `notification-read` | `{ids}` |
 | `host-state` | `{state}` — e.g. `"restarting"` before Gurt closes streams |
+| `delivery-changed` | `{workspace, scope, repo}` — refetch that delivery, the scope's units or the queue |
 
 Events and responses are sent in the order Gurt produced them.
 `session-changed` bursts may be coalesced to the latest. Gurt never drops

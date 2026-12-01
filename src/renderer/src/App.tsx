@@ -946,9 +946,10 @@ export default function App() {
   // the way back to the chat one click.
   const openFile = files.open
   // A notification, clicked: its session; an RPM one leads to the executor's
-  // Review tab with its filter (t3v2 §11, t2v3 D).
+  // Review tab with its filter (t3v2 §11, t2v3 D). A DPM one opens its session
+  // until the Delivery views exist (docs/requirements-delivery.md T14).
   const openNotificationTarget = useCallback((n: NotificationRecord) => {
-    if (n.open) requestReviewJump(n.open.sessionId, { ...(n.open.finding && { finding: n.open.finding }), ...(n.open.filter && { filter: n.open.filter }) })
+    if (n.open?.tab === 'review') requestReviewJump(n.open.sessionId, { ...(n.open.finding && { finding: n.open.finding }), ...(n.open.filter && { filter: n.open.filter }) })
     selectSession(n.open?.sessionId ?? n.sessionId)
   }, [selectSession])
   const openScopeFile = useCallback<OpenScopeFile>((fws, task, path, jump) => {

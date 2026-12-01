@@ -95,7 +95,10 @@ const OPAQUE_ARGS = new Set<keyof GurtApi>([
   // RPM: your notes and verdict comments are prose for the executor.
   'rpmNote',
   'rpmVerdict',
-  'rpmSeverity'
+  'rpmSeverity',
+  // DPM: approval and command comments are prose, journaled for you.
+  'dpmApprove',
+  'dpmCommand'
 ])
 
 /** Args for the DBG trace: a count for the opaque methods, the (redacted,
@@ -146,6 +149,7 @@ export function registerIpc(): void {
   kernel.bus.on('usage.changed', () => broadcast('usage-changed'))
   kernel.bus.on('boot.progress', (p) => broadcast('boot-progress', p))
   kernel.bus.on('rpm', (e) => broadcast('rpm', e))
+  kernel.bus.on('dpm', (e) => broadcast('dpm', e))
 
   // Plan limits move with usage from every surface of an account, not just gurt's own
   // turns — so keep them fresh in the background instead of waiting for the
@@ -613,7 +617,17 @@ export function registerIpc(): void {
     rpmVerdict: async (executor, id, to, comment) => { await kernel.ready; return kernel.rpm.verdict(executor, id, to, comment) },
     rpmSeverity: async (executor, id, to, comment) => { await kernel.ready; return kernel.rpm.severity(executor, id, to, comment) },
     rpmNote: async (executor, text) => { await kernel.ready; return kernel.rpm.note(executor, text) },
-    rpmCommand: async (executor, cmd) => { await kernel.ready; return kernel.rpm.command(executor, cmd) }
+    rpmCommand: async (executor, cmd) => { await kernel.ready; return kernel.rpm.command(executor, cmd) },
+    // DPM (docs/requirements-delivery.md §12): the same, once its journals are loaded and recovered.
+    dpmConfig: async (session) => { await kernel.ready; return kernel.dpm.config(session) },
+    dpmSetConfig: async (session, patch) => { await kernel.ready; return kernel.dpm.setConfig(session, patch) },
+    dpmUnits: async (ws, task) => { await kernel.ready; return kernel.dpm.units(ws, task) },
+    dpmState: async (ws, task, repo, n) => { await kernel.ready; return kernel.dpm.state(ws, task, repo, n) },
+    dpmApprove: async (ws, task, repo, on, comment) => { await kernel.ready; return kernel.dpm.approve(ws, task, repo, on, comment) },
+    dpmCommand: async (ws, task, repo, cmd, comment) => { await kernel.ready; return kernel.dpm.command(ws, task, repo, cmd, comment) },
+    dpmQueue: async (ws) => { await kernel.ready; return kernel.dpm.queue(ws) },
+    dpmQueueMove: async (ws, repo, item, to) => { await kernel.ready; return kernel.dpm.queueMove(ws, repo, item, to) },
+    dpmQueuePause: async (ws, repo, paused) => { await kernel.ready; return kernel.dpm.queuePause(ws, repo, paused) }
   }
 
   // Renderer records: validated, rate-limited and truncated inside `logRenderer`

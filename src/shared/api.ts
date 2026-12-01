@@ -49,6 +49,7 @@ import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigation
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
 import type { RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
+import type { DeliveryView, DpmCommand, DpmConfig, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
 
@@ -574,6 +575,24 @@ export interface GurtApi {
   /** A note for the executor's next message. */
   rpmNote(executor: string, text: string): Promise<void>
   rpmCommand(executor: string, cmd: RpmCommand): Promise<void>
+  // DPM — delivery process manager (docs/requirements-delivery.md §12). A unit is
+  // (workspace, scope, repo); configuration is per executor session.
+  /** An executor's delivery settings (a draft's too). */
+  dpmConfig(session: string): Promise<DpmConfig>
+  /** Refuses auto-merge without a required mark (§3). */
+  dpmSetConfig(session: string, patch: Partial<DpmConfig>): Promise<void>
+  /** The scope's deliveries: one per repo that has any. */
+  dpmUnits(ws: string, task: string): Promise<UnitView[]>
+  /** One delivery of a repo in the scope; `n` omitted = the last one. */
+  dpmState(ws: string, task: string, repo: string, n?: number): Promise<DeliveryView | undefined>
+  /** Approve the repo's working tree for delivery, or withdraw the approval (§4.1). */
+  dpmApprove(ws: string, task: string, repo: string, on: boolean, comment?: string): Promise<void>
+  dpmCommand(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string): Promise<void>
+  /** The workspace's merge queues and its open deliveries. */
+  dpmQueue(ws: string): Promise<QueueView>
+  /** `item` = `<task>#<n>`. */
+  dpmQueueMove(ws: string, repo: string, item: string, to: number): Promise<void>
+  dpmQueuePause(ws: string, repo: string, paused: boolean): Promise<void>
 }
 
 /**
@@ -786,7 +805,17 @@ const METHODS = {
   rpmVerdict: 'none',
   rpmSeverity: 'none',
   rpmNote: 'none',
-  rpmCommand: 'none'
+  rpmCommand: 'none',
+  // DPM (docs/requirements-delivery.md §12): the same split as RPM's.
+  dpmConfig: 'read',
+  dpmSetConfig: 'none',
+  dpmUnits: 'read',
+  dpmState: 'read',
+  dpmApprove: 'none',
+  dpmCommand: 'none',
+  dpmQueue: 'read',
+  dpmQueueMove: 'none',
+  dpmQueuePause: 'none'
 } as const satisfies Record<keyof GurtApi, Exposure>
 
 /** Runtime method list; `api:<method>` is the IPC channel per entry. */
@@ -854,4 +883,6 @@ export interface GurtEvents {
   'color-scheme': ColorScheme
   /** An executor's review run changed — `useRpm` re-reads `rpmState`. */
   rpm: DomainEvents['rpm']
+  /** A delivery unit changed — re-read `dpmState`, `dpmUnits` or `dpmQueue`. */
+  dpm: DomainEvents['dpm']
 }

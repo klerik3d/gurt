@@ -61,6 +61,7 @@ import {
   type DeliveryState,
   type DpmConfig,
   type DpmChatLine,
+  type EndReason,
   type Entry,
   type Facts,
   type FailReason,
@@ -130,8 +131,14 @@ function halfUpdate(rec: DeliveryRec, before = Infinity): boolean {
   return false
 }
 
-/** `cancelled` is shared by every unit: a step key with its unit. */
-const cutKey = (u: UnitKey, key: string): string => `${unitKey(u)}\0${key}`
+/** The keys kept per delivery record: a step key is unique only within its delivery, and a record is unique to its
+ *  reading of the journal (a scope deleted and made again, or read again, has new records). */
+const keyed = (m: WeakMap<DeliveryRec, Set<string>>, rec: DeliveryRec): Set<string> => {
+  let set = m.get(rec)
+  if (!set) m.set(rec, (set = new Set()))
+  return set
+}
+const scopeOf = (ws: string, task: string): string => `${ws}\0${task}`
 
 /** A `command stop` is in the delivery's journal: it is over, even when its `end` is not written yet (a crash). */
 const stopping = (rec: DeliveryRec): boolean => rec.entries.some((e) => e.kind === 'command' && e.cmd === 'stop')
@@ -164,13 +171,13 @@ const name = (u: UnitKey): string => `${u.ws}/${u.task}/${u.repo}`
 
 export class Engine {
   private subs: (() => void)[] = []
-  /** Steps that stop cut (`cutKey`: a step key is unique only within its unit): their effects start nothing more
+  /** Steps that stop cut, per delivery record (a step key is unique only within its delivery): their effects start nothing more
    *  and their results are dropped. */
-  private cancelled = new Set<string>()
+  private cancelled = new WeakMap<DeliveryRec, Set<string>>()
   /** unit → the cancel of its forge backoff timer: no decision until it fires (§11). */
   private backoff = new Map<string, () => void>()
-  /** Steps this engine journaled (`cutKey`): their effects run in this process, so recover never probes them. */
-  private launched = new Set<string>()
+  /** Steps this engine journaled, per delivery record: their effects run in this process, so recover never probes them. */
+  private launched = new WeakMap<DeliveryRec, Set<string>>()
   /** unit → forge failures in a row (the backoff's exponent); reset by a forge step that worked. */
   private backoffN = new Map<string, number>()
   /** unit → a delivery waiting to open: its sources so far (in order), the retry timer, how often it tried;
@@ -195,10 +202,17 @@ export class Engine {
   private pollFails = new Map<string, number>()
   /** Counts `stop`s: a poll in flight across one records nothing. */
   private generation = 0
-  /** Units with a poll in flight: no second one is armed until it is back (review F12). */
-  private inflight = new Set<string>()
+  /** Units with a poll in flight: no second one is armed until it is back (review F12). Kept with the delivery record
+   *  it is for: forgetting the scope drops it (a recreated scope's polls do not wait for an old request), and that
+   *  request clears only its own. */
+  private inflight = new Map<string, DeliveryRec>()
   /** session → its scope, as last seen (a deleted session has no facts any more). */
   private scopes = new Map<string, { ws: string; task: string }>()
+  /** Scopes held still (`quiesce`; until `thaw` or `forgetScope`): no decision of theirs starts a step, and no
+   *  delivery of theirs opens. `frozen` (being checked: a rename, an archive's refusal): a delivery that would open
+   *  waits with its sources, which the check sees. `closing` (deleted or archived, its deliveries ended): its
+   *  sources are dropped, and nothing is written into a scope directory that is going away. */
+  private ending = new Map<string, 'frozen' | 'closing'>()
 
   constructor(
     private ports: DpmPorts,
@@ -279,6 +293,15 @@ export class Engine {
     return this.guarded(u, 'boundary', () => this.decide(u))
   }
 
+  /** A step that stop (or the scope's end) cut: its effect starts nothing more, and its result is dropped. */
+  private cut(rec: DeliveryRec, key: string): void {
+    keyed(this.cancelled, rec).add(key)
+  }
+
+  private isCut(rec: DeliveryRec, key: string): boolean {
+    return this.cancelled.get(rec)?.has(key) === true
+  }
+
   /**
    * Stop (T8: with a step running the engine interrupts it). Call inside
    * `serial(unitKey(u))`, in the same write as the `command stop` entry, so no
@@ -289,7 +312,7 @@ export class Engine {
     const state = fold(rec.entries)
     if (state.ended) return
     if (state.step) {
-      this.cancelled.add(cutKey(u, state.step.key))
+      this.cut(rec, state.step.key)
       await this.journals.append(u, rec, { by: 'dpm', kind: 'fail', step: state.step.step, reason: 'interrupted', detail: 'stopped by you' })
     }
     await this.journals.append(u, rec, { by: 'dpm', kind: 'end', why: 'stopped' })
@@ -311,6 +334,152 @@ export class Engine {
         .serial(configKey(id), () => this.journals.dropConfigIfUnused(id))
         .catch((e: unknown) => this.warn(`dpm: drop config ${id}: ${errText(e)}`))
     }
+  }
+
+  // --- the scope's own lifecycle (kernel, T12) ------------------------------------------------
+
+  /**
+   * Hold the scope still: no decision of its units starts anything (no step, no delivery opens) from now, and every
+   * unit's queued work — a decision in flight, a merge's preflight, a first delivery opening — is waited for. The
+   * scope's units then, read or not. Until `thaw` (or `forgetScope`).
+   */
+  private async quiesce(ws: string, task: string): Promise<UnitKey[]> {
+    if (!this.ending.has(scopeOf(ws, task))) this.ending.set(scopeOf(ws, task), 'frozen')
+    const units = (): Map<string, UnitKey> => {
+      const out = new Map<string, UnitKey>()
+      const add = (u: UnitKey): void => void out.set(unitKey(u), { ws: u.ws, task: u.task, repo: u.repo })
+      for (const rec of this.journals.units(ws, task)) add(rec)
+      for (const repo of this.journals.scope(ws, task).waiting.keys()) add({ ws, task, repo })
+      for (const o of this.opening.values()) if (o.u.ws === ws && o.u.task === task) add(o.u)
+      for (const u of this.journals.queuedUnits(ws, task)) add(u)
+      return out
+    }
+    for (const u of units().values()) await this.journals.serial(unitKey(u), async () => undefined)
+    return [...units().values()]
+  }
+
+  /** The scope's decisions go on: each loaded unit decides again (what was held back meanwhile). */
+  private thaw(ws: string, task: string): void {
+    if (!this.ending.delete(scopeOf(ws, task))) return
+    if (!this.journals.loaded().some((s) => s.ws === ws && s.task === task)) return
+    for (const rec of this.journals.units(ws, task)) void this.boundary(rec)
+    for (const o of [...this.opening.values()]) if (o.u.ws === ws && o.u.task === task) void this.boundary(o.u)
+  }
+
+  /** What keeps an archive from ending the unit: a step running, or a queue step's effect still in flight (a merge
+   *  that stop cut may yet land on the forge). */
+  private working(u: UnitKey): boolean {
+    return this.journals.open(u)?.state.step !== undefined || this.repoWork.get(repoKey(u))?.has(unitKey(u)) === true
+  }
+
+  /**
+   * §4.3: the scope is deleted or archived. First the scope is held still (`quiesce`), so the check and the end
+   * see the same journal. `archived` refuses while a step runs (§12), and then ends nothing. `scope-deleted`
+   * cuts a running step as stop does: `fail interrupted`, its effect finishes and its result is dropped.
+   * Each open delivery ends with `why`, in its unit's queue; one that a stop already ended in the journal ends
+   * `stopped`. A delivery waiting to open is dropped, with its `waiting.json`. The units leave their repo's
+   * queue, and their timers stop. Until `forgetScope`, nothing of the scope starts again. Every unit is tried;
+   * the first failure is thrown after.
+   */
+  async endScope(ws: string, task: string, why: 'scope-deleted' | 'archived'): Promise<void> {
+    const units = await this.quiesce(ws, task)
+    if (why === 'archived') {
+      const busy = units.find((u) => this.working(u))
+      if (busy) {
+        this.thaw(ws, task)
+        throw new Error(`A delivery step of ${busy.repo} is running in this scope; wait for it or stop the delivery before archiving`)
+      }
+    }
+    this.ending.set(scopeOf(ws, task), 'closing')
+    let failed: Error | undefined
+    for (const u of units) {
+      await this.journals
+        .serial(unitKey(u), async () => {
+          this.dropTimers(u)
+          const live = this.journals.open(u)
+          if (live) {
+            const end: EndReason = stopping(live.rec) ? 'stopped' : why
+            if (live.state.step) {
+              this.cut(live.rec, live.state.step.key)
+              const detail = end === 'stopped' ? 'stopped by you' : why === 'archived' ? 'the scope was archived' : 'the scope was deleted'
+              await this.journals.append(u, live.rec, { by: 'dpm', kind: 'fail', step: live.state.step.step, reason: 'interrupted', detail })
+            }
+            await this.journals.append(u, live.rec, { by: 'dpm', kind: 'end', why: end })
+            await this.leaveQueue(u, live.rec.n)
+          }
+          await this.journals.setWaiting(u, [])
+          this.wakeBlocked(u)
+        })
+        .catch((e: unknown) => {
+          this.warn(`dpm: ${name(u)}: end ${why}: ${errText(e)}`)
+          failed ??= e instanceof Error ? e : new Error(errText(e))
+        })
+    }
+    if (failed) throw failed
+  }
+
+  /**
+   * Rename (T12): the scope is held still, then refused while a delivery of it is open or waits to open — the
+   * journal, the queue item and the PR's branch name it. The returned function lets it go on (after the rename,
+   * `forgetScope` of both names does that too).
+   */
+  async freezeScope(ws: string, task: string): Promise<() => void> {
+    await this.quiesce(ws, task)
+    const repo = this.scopeBusy(ws, task)
+    if (repo !== undefined) {
+      this.thaw(ws, task)
+      throw new Error(`A delivery of ${repo} is open in this scope: stop it before renaming the scope.`)
+    }
+    return () => this.thaw(ws, task)
+  }
+
+  /** The scope's files were removed, moved or brought back (delete, archive, rename, restore): its timers and
+   *  memory go, and it is read from disk again on its next use. `task` omitted: every scope of the workspace. */
+  forgetScope(ws: string, task?: string): void {
+    const mine = (u: { ws: string; task: string }): boolean => u.ws === ws && (task === undefined || u.task === task)
+    for (const o of [...this.opening.values()]) if (mine(o.u)) this.dropTimers(o.u)
+    for (const scope of this.journals.loaded()) {
+      if (!mine(scope)) continue
+      for (const rec of scope.units.values()) this.dropTimers(rec)
+    }
+    for (const [id, s] of this.scopes) if (mine(s)) this.scopes.delete(id)
+    for (const k of [...this.ending.keys()]) {
+      const [w, t] = k.split('\0')
+      if (w === ws && (task === undefined || t === task)) this.ending.delete(k)
+    }
+  }
+
+  /** After `forgetScope` and the journals' (dpm.ts): the scope as it is on disk now gets its timers back — the polls
+   *  of its open deliveries, and the deliveries waiting to open (the next boundary tries them). */
+  reloadScope(ws: string, task: string): void {
+    for (const rec of this.journals.units(ws, task)) this.armPoll(rec)
+    for (const repo of [...this.journals.scope(ws, task).waiting.keys()]) {
+      const u = { ws, task, repo }
+      void this.guarded(u, 'reload waiting', () => this.restoreWaiting(u))
+    }
+  }
+
+  /** A delivery of the scope is open, or waits to open (rename refuses: its journals and queue items name the task). */
+  scopeBusy(ws: string, task: string): string | undefined {
+    for (const rec of this.journals.units(ws, task)) if (this.journals.open(rec)) return rec.repo
+    for (const repo of this.journals.scope(ws, task).waiting.keys()) return repo
+    for (const o of this.opening.values()) if (o.u.ws === ws && o.u.task === task) return o.u.repo
+    return undefined
+  }
+
+  /** The unit's timers (poll, forge backoff, a delivery waiting to open) stop, and what they counted is reset. */
+  private dropTimers(u: UnitKey): void {
+    const k = unitKey(u)
+    this.polls.get(k)?.cancel()
+    this.polls.delete(k)
+    this.pollFails.delete(k)
+    this.inflight.delete(k)
+    this.backoff.get(k)?.()
+    this.backoff.delete(k)
+    this.backoffN.delete(k)
+    this.opening.get(k)?.cancel()
+    this.opening.delete(k)
+    this.blocked.delete(k)
   }
 
   // --- subscriptions -------------------------------------------------------------------------
@@ -560,6 +729,7 @@ export class Engine {
   private async open(u: UnitKey, sources: Source[]): Promise<DeliveryRec | undefined> {
     const key = unitKey(u)
     const s1 = sources[0] as Source
+    if (this.ending.has(scopeOf(u.ws, u.task))) return this.heldOpen(u, sources)
     const m = await this.ports.git.method(u.ws, u.repo)
     if ('blocked' in m) {
       // T2: no delivery opens; you are told once per reason, and the next source asks again.
@@ -576,9 +746,11 @@ export class Engine {
       delivered = await this.delivered(u, s1)
     } catch (err) {
       this.warn(`dpm: ${name(u)}: no delivery opens yet: ${errText(err)}`)
+      if (this.ending.has(scopeOf(u.ws, u.task))) return this.heldOpen(u, sources)
       await this.retryOpen(u, sources)
       return undefined
     }
+    if (this.ending.has(scopeOf(u.ws, u.task))) return this.heldOpen(u, sources)
     if (delivered === 'not-quiet') {
       // §9: the fetch writes into the clone, so it waits for the hold; the next boundary (onQuiet) opens it.
       const was = this.opening.get(key)
@@ -590,6 +762,18 @@ export class Engine {
     this.opening.get(key)?.cancel()
     this.opening.delete(key)
     return this.journals.startDelivery(u, { method: m.method, delivered })
+  }
+
+  /** A delivery that would open while its scope is held still (`quiesce`). Frozen: it waits with its sources (on disk
+   *  too), as for quiet, so a rename's check finds it and the boundary after `thaw` opens it. Closing: dropped. */
+  private async heldOpen(u: UnitKey, sources: Source[]): Promise<undefined> {
+    if (this.ending.get(scopeOf(u.ws, u.task)) !== 'frozen') return undefined
+    const key = unitKey(u)
+    const was = this.opening.get(key)
+    was?.cancel()
+    this.opening.set(key, { u: { ...u }, sources: [...sources], cancel: () => undefined, tries: was?.tries ?? 0, quiet: true })
+    await this.journals.setWaiting(u, sources)
+    return undefined
   }
 
   /**
@@ -677,6 +861,8 @@ export class Engine {
   }
 
   private async decideNow(u: UnitKey): Promise<void> {
+    // The scope is held still (it is being archived, deleted or renamed): nothing starts.
+    if (this.ending.has(scopeOf(u.ws, u.task))) return
     let live = this.journals.open(u)
     if (!live) {
       // A delivery waiting for the clone to be quiet (the fetch's hold) opens at a boundary.
@@ -811,7 +997,7 @@ export class Engine {
     extra: { chain?: string[]; head?: string; config?: DpmConfig; why?: FixWhy; onto?: CommitTree; branch?: string } = {}
   ): Promise<EntryOf<'step'>> {
     const step = live.state.lastStep + 1
-    this.launched.add(cutKey(u, dpmStepKey(u.repo, live.rec.n, step)))
+    keyed(this.launched, live.rec).add(dpmStepKey(u.repo, live.rec.n, step))
     return (await this.append(u, live, {
       by: 'dpm', kind: 'step', step, what, key: dpmStepKey(u.repo, live.rec.n, step),
       ...(extra.chain && { chain: [...extra.chain] }),
@@ -853,27 +1039,27 @@ export class Engine {
     const state = fold(rec.entries)
     const chain = this.chainOf(state, e.chain ?? [])
     const last = chain.at(-1)
-    if (!last) return this.fail(u, rec.n, e.key, 'git', 'the chain names sources the journal does not have')
+    if (!last) return this.fail(u, rec, e.key, 'git', 'the chain names sources the journal does not have')
     const messages = commitMessages(chain, onto !== undefined)
     const commits = onto
       ? [{ tree: last.tree, message: messages[0] ?? '', extraParent: onto.commit }]
       : chain.map((s, i) => ({ tree: s.tree, message: messages[i] ?? '' }))
-    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec.n, e.key, 'not-quiet', 'a session started on the clone')
+    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec, e.key, 'not-quiet', 'a session started on the clone')
     let result: string[] | 'tree-moved'
     try {
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       result = await this.ports.git.commitTrees(u.ws, u.task, u.repo, { parent: state.tip.commit, commits, expectTree: last.tree })
     } catch (err) {
-      return this.failCall(u, rec.n, e.key, 'git', errText(err), 'git-failed')
+      return this.failCall(u, rec, e.key, 'git', errText(err), 'git-failed')
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
-    if (result === 'tree-moved') return this.fail(u, rec.n, e.key, 'tree-moved', 'the working tree changed before the branch moved')
+    if (result === 'tree-moved') return this.fail(u, rec, e.key, 'tree-moved', 'the working tree changed before the branch moved')
     const shas = result
     const made = onto
       ? [{ sha: shas[0] ?? '', tree: last.tree, source: last.id }]
       : chain.map((s, i) => ({ sha: shas[i] ?? '', tree: s.tree, source: s.id }))
-    await this.record(u, rec.n, e.key, (live) => this.committed(u, live, e.step, made, config, chain))
+    await this.record(u, rec, e.key, (live) => this.committed(u, live, e.step, made, config, chain))
   }
 
   /** §5.2: by sha, no force — except after adopt or retry on external, with a lease. */
@@ -883,18 +1069,18 @@ export class Engine {
     let r: 'ok' | 'rejected'
     try {
       const lease = state.force ? leaseOf(rec, state) : undefined
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       r = await this.ports.git.push(u.ws, u.task, u.repo, sha, lease)
     } catch (err) {
-      return this.failCall(u, rec.n, e.key, 'git', errText(err), 'git-failed')
+      return this.failCall(u, rec, e.key, 'git', errText(err), 'git-failed')
     }
     if (r === 'rejected') {
       // What the remote holds now is what you are shown: a `retry` leases on exactly that, nothing newer (§5.2).
       const remote = await this.ports.git.remoteHead(u.ws, u.task, u.repo).catch(() => undefined)
       const detail = `the push was rejected: the remote branch is ${remote ? `at ${remote}` : 'unreadable'}`
-      return this.failCall(u, rec.n, e.key, 'git', detail, 'external', remote)
+      return this.failCall(u, rec, e.key, 'git', detail, 'external', remote)
     }
-    await this.record(u, rec.n, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'pushed', step: e.step, sha }))
+    await this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'pushed', step: e.step, sha }))
   }
 
   /** §5.3: `gh pr create` with s₁'s texts; an open PR of this head is reused (the forge port's answer). */
@@ -904,12 +1090,12 @@ export class Engine {
     let pr: { number: number; url: string }
     try {
       const base = await forge.defaultBranch(u.ws, u.repo)
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       pr = await forge.openPr(u.ws, u.repo, { head: u.task, base, ...prTexts(state), draft: state.config?.draft ?? false })
     } catch (err) {
-      return this.forgeFailed(u, rec.n, e.key, err)
+      return this.forgeFailed(u, rec, e.key, err)
     }
-    await this.record(u, rec.n, e.key, async (live) => {
+    await this.record(u, rec, e.key, async (live) => {
       this.backoffN.delete(unitKey(u))
       await this.prOpened(u, live, e.step, pr)
     })
@@ -926,14 +1112,14 @@ export class Engine {
     try {
       for (const run of runs) {
         if (done.has(run)) continue
-        if (this.cancelled.has(cutKey(u, e.key))) return
+        if (this.isCut(rec, e.key)) return
         await this.ports.forge.rerunFailed(u.ws, u.repo, run)
         done.add(run)
       }
     } catch (err) {
-      return this.forgeFailed(u, rec.n, e.key, err, done.size ? { rerun: { head, runs: [...done] } } : {})
+      return this.forgeFailed(u, rec, e.key, err, done.size ? { rerun: { head, runs: [...done] } } : {})
     }
-    await this.record(u, rec.n, e.key, async (live) => {
+    await this.record(u, rec, e.key, async (live) => {
       this.backoffN.delete(unitKey(u))
       // No run ids from the forge: nothing could be rerun, and this head counts as rerun (the next red is fix(ci)).
       await this.append(u, live, { by: 'dpm', kind: 'rerun', step: e.step, head, runs, ...(!runs.length && { comment: 'the forge named no run to rerun' }) })
@@ -1008,27 +1194,27 @@ export class Engine {
     const state = fold(rec.entries)
     const why = e.why ?? 'ci'
     const r = this.recipient(state)
-    if (!r) return this.fail(u, rec.n, e.key, 'interrupted', `no executor that writes ${u.repo} is left to take the fix`)
-    if ('wait' in r) return this.fail(u, rec.n, e.key, 'interrupted', 'the session that takes the fix is starting')
+    if (!r) return this.fail(u, rec, e.key, 'interrupted', `no executor that writes ${u.repo} is left to take the fix`)
+    if ('wait' in r) return this.fail(u, rec, e.key, 'interrupted', 'the session that takes the fix is starting')
     let message: string
     try {
       message = await this.fixMessage(u, state, e)
     } catch (err) {
-      return this.forgeFailed(u, rec.n, e.key, err)
+      return this.forgeFailed(u, rec, e.key, err)
     }
-    if (this.cancelled.has(cutKey(u, e.key))) return
+    if (this.isCut(rec, e.key)) return
     const fix = { step: e.step, why, key: e.key, attempt: state.attempts + 1, ...(e.onto && { onto: { ...e.onto } }) }
     if ('to' in r) {
       const line = dpmChatLines.fixSent(state, { seq: e.seq, at: e.at, by: 'dpm', kind: 'fix', to: r.to, ...fix }, message)
       try {
         // RPM's run on the fix's turn reviews the full PR diff (onto → tree): durable before the message goes.
         if (e.onto) await this.ports.rpm.setBaseOverride(r.to, e.key, [{ repo: u.repo, commit: e.onto.commit }])
-        if (this.cancelled.has(cutKey(u, e.key))) return
+        if (this.isCut(rec, e.key)) return
         await this.ports.sessions.send(r.to, { key: e.key, text: message, line })
       } catch (err) {
-        return this.sendFailed(u, rec.n, e.key, `the fix could not be sent: ${errText(err)}`)
+        return this.sendFailed(u, rec, e.key, `the fix could not be sent: ${errText(err)}`)
       }
-      return this.record(u, rec.n, e.key, (live) => this.fixed(u, live, { ...fix, to: r.to }))
+      return this.record(u, rec, e.key, (live) => this.fixed(u, live, { ...fix, to: r.to }))
     }
     // §5.4: a draft copied from another writer, with the brief; it never runs by itself, and you are called.
     const title = draftTitle(state, why)
@@ -1036,9 +1222,9 @@ export class Engine {
     try {
       id = await this.ports.sessions.draftExecutor(r.from, { key: e.key, title, prompt: draftBrief(state, this.prompts(state, r.from), message) })
     } catch (err) {
-      return this.sendFailed(u, rec.n, e.key, `the fix draft could not be made: ${errText(err)}`)
+      return this.sendFailed(u, rec, e.key, `the fix draft could not be made: ${errText(err)}`)
     }
-    return this.record(u, rec.n, e.key, async (live) => {
+    return this.record(u, rec, e.key, async (live) => {
       await this.fixed(u, live, { ...fix, to: id, drafted: true })
       const from = this.ports.sessions.info(r.from)?.title ?? r.from
       await this.call(u, { rec: live.rec, state: fold(live.rec.entries) }, 'session-gone', `drafted "${title}" from ${from}: start it to send the fix`, undefined, id)
@@ -1074,7 +1260,7 @@ export class Engine {
     const state = fold(rec.entries)
     const pushed = state.pushed?.sha
     const pr = state.pr
-    if (!pushed || !pr) return this.fail(u, rec.n, e.key, 'interrupted', 'nothing is pushed into a PR to update')
+    if (!pushed || !pr) return this.fail(u, rec, e.key, 'interrupted', 'nothing is pushed into a PR to update')
     const forge = this.ports.forge
     try {
       // An earlier try may have updated the PR already (a restart, the clone not following): never update twice.
@@ -1082,19 +1268,19 @@ export class Engine {
       // of someone else's.
       const view = await forge.view(u.ws, u.repo, pr.number)
       if (view.head !== pushed && !halfUpdate(rec, e.seq)) {
-        return this.finishUpdate(u, rec.n, e, { call: 'external', detail: `the PR's head is ${view.head}, not the pushed ${pushed}`, remote: view.head })
+        return this.finishUpdate(u, rec, e, { call: 'external', detail: `the PR's head is ${view.head}, not the pushed ${pushed}`, remote: view.head })
       }
       if (view.head === pushed) {
-        if (this.cancelled.has(cutKey(u, e.key))) return
+        if (this.isCut(rec, e.key)) return
         if ((await forge.updateBranch(u.ws, u.repo, pr.number, pushed)) === 'conflict') {
-          return this.finishUpdate(u, rec.n, e, { fail: 'conflict', detail: `the forge cannot merge the default branch into PR #${pr.number}` })
+          return this.finishUpdate(u, rec, e, { fail: 'conflict', detail: `the forge cannot merge the default branch into PR #${pr.number}` })
         }
       }
     } catch (err) {
-      return this.forgeFailed(u, rec.n, e.key, err)
+      return this.forgeFailed(u, rec, e.key, err)
     }
     const git = this.ports.git
-    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.finishUpdate(u, rec.n, e, { fail: 'not-quiet', detail: 'a session started on the clone' })
+    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.finishUpdate(u, rec, e, { fail: 'not-quiet', detail: 'a session started on the clone' })
     let r: Follow
     try {
       const got = await git.fetchBranch(u.ws, u.task, u.repo)
@@ -1103,7 +1289,7 @@ export class Engine {
       else {
         const foreign = await this.notAnUpdate(u, pushed, got)
         if (foreign) r = { call: 'external', detail: `the remote branch is at ${got.commit}, which is not an update of ${pushed}: ${foreign}`, remote: got.commit }
-        else if (this.cancelled.has(cutKey(u, e.key))) return
+        else if (this.isCut(rec, e.key)) return
         else r = await this.follow(u, got)
       }
     } catch (err) {
@@ -1111,7 +1297,7 @@ export class Engine {
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
-    return this.finishUpdate(u, rec.n, e, r)
+    return this.finishUpdate(u, rec, e, r)
   }
 
   /** §7 local update: merge-tree of tip and the local origin's default; clean → a merge commit `[tip, default]`
@@ -1120,7 +1306,7 @@ export class Engine {
   private async runLocalUpdate(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>): Promise<void> {
     const state = fold(rec.entries)
     const git = this.ports.git
-    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.finishUpdate(u, rec.n, e, { fail: 'not-quiet', detail: 'a session started on the clone' })
+    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.finishUpdate(u, rec, e, { fail: 'not-quiet', detail: 'a session started on the clone' })
     let r: Follow
     try {
       const onto = await git.fetchDefault(u.ws, u.task, u.repo)
@@ -1133,7 +1319,7 @@ export class Engine {
           parents: [state.tip.commit, onto.commit],
           message: `Merge branch '${onto.branch}' into ${u.task}\n`
         })
-        if (this.cancelled.has(cutKey(u, e.key))) return
+        if (this.isCut(rec, e.key)) return
         r = await this.follow(u, { commit: sha, tree: m.tree })
       }
     } catch (err) {
@@ -1141,7 +1327,7 @@ export class Engine {
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
-    return this.finishUpdate(u, rec.n, e, r)
+    return this.finishUpdate(u, rec, e, r)
   }
 
   /**
@@ -1172,10 +1358,10 @@ export class Engine {
     return r === 'ok' ? { updated: to } : { fail: 'tree-moved', detail: 'the working tree changed before the clone could follow the update' }
   }
 
-  private finishUpdate(u: UnitKey, n: number, e: EntryOf<'step'>, r: Follow): Promise<void> {
-    if ('updated' in r) return this.record(u, n, e.key, (live) => this.updated(u, live, e.step, r.updated))
-    if ('fail' in r) return this.fail(u, n, e.key, r.fail, r.detail)
-    return this.failCall(u, n, e.key, r.call === 'forge-failed' ? 'forge' : 'git', r.detail, r.call, r.remote)
+  private finishUpdate(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>, r: Follow): Promise<void> {
+    if ('updated' in r) return this.record(u, rec, e.key, (live) => this.updated(u, live, e.step, r.updated))
+    if ('fail' in r) return this.fail(u, rec, e.key, r.fail, r.detail)
+    return this.failCall(u, rec, e.key, r.call === 'forge-failed' ? 'forge' : 'git', r.detail, r.call, r.remote)
   }
 
   /** §6 reset (merged outside DPM, or by T11): fetch the default branch; the branch ref and index to the merge
@@ -1194,23 +1380,23 @@ export class Engine {
   private async runReset(u: UnitKey, rec: DeliveryRec, e: EntryOf<'step'>): Promise<void> {
     const state = fold(rec.entries)
     const commit = this.mergedAs(state)
-    if (!commit) return this.failCall(u, rec.n, e.key, 'git', `the forge names no merge commit of PR #${state.pr?.number ?? '?'}`, 'git-failed')
-    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec.n, e.key, 'not-quiet', 'a session started on the clone')
+    if (!commit) return this.failCall(u, rec, e.key, 'git', `the forge names no merge commit of PR #${state.pr?.number ?? '?'}`, 'git-failed')
+    if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec, e.key, 'not-quiet', 'a session started on the clone')
     let r: 'ok' | 'tree-differs'
     try {
       await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       // §7 local: the clone's HEAD already is the merged tip; only origin/<default> moves (the fetch).
       r = state.method === 'pr' ? await this.ports.git.resetSoft(u.ws, u.task, u.repo, commit) : 'ok'
     } catch (err) {
-      return this.failCall(u, rec.n, e.key, 'git', errText(err), 'git-failed')
+      return this.failCall(u, rec, e.key, 'git', errText(err), 'git-failed')
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
     if (r === 'tree-differs') {
-      return this.failCall(u, rec.n, e.key, 'git', `the merge commit ${commit} has another tree than the branch: the PR was merged with other content`, 'external')
+      return this.failCall(u, rec, e.key, 'git', `the merge commit ${commit} has another tree than the branch: the PR was merged with other content`, 'external')
     }
-    await this.record(u, rec.n, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit }))
+    await this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit }))
   }
 
   // --- the merge queue (§6, §7; T11) ---------------------------------------------------------------------------
@@ -1464,19 +1650,19 @@ export class Engine {
     const state = fold(rec.entries)
     const sha = state.pushed?.sha
     const pr = state.pr
-    if (!sha || !pr) return this.fail(u, rec.n, e.key, 'interrupted', 'nothing is pushed into a PR to merge')
+    if (!sha || !pr) return this.fail(u, rec, e.key, 'interrupted', 'nothing is pushed into a PR to merge')
     let r: { sha: string } | 'no-rights' | 'refused'
     try {
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       r = await this.ports.forge.merge(u.ws, u.repo, pr.number, sha)
     } catch (err) {
-      return this.forgeFailed(u, rec.n, e.key, err)
+      return this.forgeFailed(u, rec, e.key, err)
     }
-    if (r === 'no-rights') return this.failCall(u, rec.n, e.key, 'forge', `the forge refused to merge PR #${pr.number}: no rights to merge`, 'no-merge-rights')
+    if (r === 'no-rights') return this.failCall(u, rec, e.key, 'forge', `the forge refused to merge PR #${pr.number}: no rights to merge`, 'no-merge-rights')
     if (r === 'refused') {
       // §6: any other refusal (head moved, not mergeable) — a new poll and a new decision. Refusals in a row (a forge
       // that keeps refusing what its facts call mergeable) back off like forge failures; a merge that works resets it.
-      await this.record(u, rec.n, e.key, async (live) => {
+      await this.record(u, rec, e.key, async (live) => {
         const k = unitKey(u)
         const again = (this.backoffN.get(k) ?? 0) > 0
         const wait = again ? ` in ${Math.round(this.backOff(u) / 1000)} s` : ''
@@ -1486,7 +1672,7 @@ export class Engine {
       return this.poll(u, rec.n)
     }
     const merged = r.sha
-    await this.record(u, rec.n, e.key, (live) => this.mergedEntry(u, live, e.step, merged))
+    await this.record(u, rec, e.key, (live) => this.mergedEntry(u, live, e.step, merged))
   }
 
   /** §7: fast-forward the local origin's default to tip; refused as behind → `fail refused`, then the update. */
@@ -1494,19 +1680,19 @@ export class Engine {
     const tip = fold(rec.entries).tip.commit
     let r: 'ok' | 'behind'
     try {
-      if (this.cancelled.has(cutKey(u, e.key))) return
+      if (this.isCut(rec, e.key)) return
       r = await this.ports.git.localMerge(u.ws, u.task, u.repo, tip)
     } catch (err) {
-      return this.failCall(u, rec.n, e.key, 'git', errText(err), 'git-failed')
+      return this.failCall(u, rec, e.key, 'git', errText(err), 'git-failed')
     }
     if (r === 'behind') {
-      return this.record(u, rec.n, e.key, async (live) => {
+      return this.record(u, rec, e.key, async (live) => {
         // T10: `behind` is T11's to fill — the next decision updates (merge-tree, a merge commit), then merges.
         this.seeLocal(u, { behind: true })
         await this.append(u, live, { by: 'dpm', kind: 'fail', step: e.step, reason: 'refused', detail: `the default branch has commits ${tip} lacks: updated first` })
       })
     }
-    await this.record(u, rec.n, e.key, (live) => this.mergedEntry(u, live, e.step, tip))
+    await this.record(u, rec, e.key, (live) => this.mergedEntry(u, live, e.step, tip))
   }
 
   // --- the watch (§5.3) ------------------------------------------------------------------------------------------
@@ -1561,36 +1747,41 @@ export class Engine {
    */
   private async poll(u: UnitKey, n: number): Promise<void> {
     const key = unitKey(u)
-    if (this.inflight.has(key)) return
-    this.inflight.add(key)
+    const live = this.journals.open(u)
+    if (this.inflight.has(key) || !live || live.rec.n !== n) return
+    const rec = live.rec
+    this.inflight.set(key, rec)
     try {
-      await this.pollNow(u, n)
+      await this.pollNow(u, rec)
     } finally {
-      this.inflight.delete(key)
+      if (this.inflight.get(key) === rec) this.inflight.delete(key)
       this.armPoll(u)
     }
   }
 
-  private async pollNow(u: UnitKey, n: number): Promise<void> {
+  private async pollNow(u: UnitKey, rec: DeliveryRec): Promise<void> {
     const key = unitKey(u)
     const live = this.journals.open(u)
-    if (!live || live.rec.n !== n || !live.state.pr || !this.subs.length) return
+    if (!live || live.rec !== rec || !live.state.pr || !this.subs.length) return
     if (live.state.step) return this.armPoll(u) // its result decides, and polls again
     if (live.state.paused || live.state.ended) return this.armPoll(u)
     const since = live.rec.entries.at(-1)?.seq ?? 0
     const generation = this.generation
-    /** The poll still counts: the engine was not stopped meanwhile, and its delivery is open and not paused. */
+    /** The poll still counts: the engine was not stopped meanwhile, and its delivery — the same record, not only the
+     *  same number: a scope deleted and made again starts at delivery 1 too (review F8) — is open and not paused. */
     const current = (l: Live | undefined): l is Live =>
-      this.generation === generation && this.subs.length > 0 && l !== undefined && l.rec.n === n && !l.state.paused && !l.state.ended && !stopping(l.rec)
+      this.generation === generation && this.subs.length > 0 && l !== undefined && l.rec === rec && !l.state.paused && !l.state.ended && !stopping(l.rec)
+    /** Its delivery is still the unit's open one: only then do its failures count against the unit's polls. */
+    const ours = (): boolean => this.generation === generation && this.journals.open(u)?.rec === rec
     let facts: PrFacts
     try {
       facts = await this.ports.forge.view(u.ws, u.repo, live.state.pr.number)
     } catch (err) {
-      if (this.generation !== generation) return
+      if (!ours()) return
       this.pollFails.set(key, (this.pollFails.get(key) ?? 0) + 1)
       const detail = isForgeError(err) && err.tail ? `${err.message} — ${err.tail}` : errText(err)
       if (isForgeError(err) && err.retry) {
-        this.warn(`dpm: ${name(u)}#${n}: poll: ${detail} (${err.retry}: backing off)`)
+        this.warn(`dpm: ${name(u)}#${rec.n}: poll: ${detail} (${err.retry}: backing off)`)
         return this.armPoll(u)
       }
       return this.guarded(u, 'poll', async () => {
@@ -1599,7 +1790,7 @@ export class Engine {
         this.armPoll(u)
       })
     }
-    if (this.generation !== generation) return
+    if (!ours()) return
     this.pollFails.delete(key)
     await this.guarded(u, 'poll', async () => {
       const l = this.journals.open(u)
@@ -1689,16 +1880,16 @@ export class Engine {
   }
 
   /** `fail`, then the next decision (tree-moved, not-quiet, interrupted, conflict, refused: `next` decides again). */
-  private fail(u: UnitKey, n: number, key: string, reason: FailReason, detail: string): Promise<void> {
-    return this.record(u, n, key, async (live) => {
+  private fail(u: UnitKey, rec: DeliveryRec, key: string, reason: FailReason, detail: string): Promise<void> {
+    return this.record(u, rec, key, async (live) => {
       const step = live.state.step?.step ?? 0
       await this.append(u, live, { by: 'dpm', kind: 'fail', step, reason, detail })
     })
   }
 
   /** `fail`, then you are called. `more`: what the fail entry carries besides (a rerun's progress). */
-  private failCall(u: UnitKey, n: number, key: string, reason: 'git' | 'forge', detail: string, why: CallReason, remote?: string, more: FailMore = {}): Promise<void> {
-    return this.record(u, n, key, async (live) => {
+  private failCall(u: UnitKey, rec: DeliveryRec, key: string, reason: 'git' | 'forge', detail: string, why: CallReason, remote?: string, more: FailMore = {}): Promise<void> {
+    return this.record(u, rec, key, async (live) => {
       const step = live.state.step?.step ?? 0
       await this.append(u, live, { by: 'dpm', kind: 'fail', step, reason, detail, ...more })
       await this.call(u, { rec: live.rec, state: fold(live.rec.entries) }, why, undefined, remote)
@@ -1706,12 +1897,12 @@ export class Engine {
   }
 
   /** §11: an auth or rate-limit failure is retried with backoff and calls nobody; any other calls `forge-failed`. */
-  private forgeFailed(u: UnitKey, n: number, key: string, err: unknown, more: FailMore = {}): Promise<void> {
+  private forgeFailed(u: UnitKey, rec: DeliveryRec, key: string, err: unknown, more: FailMore = {}): Promise<void> {
     const detail = isForgeError(err) && err.tail ? `${err.message} — ${err.tail}` : errText(err)
-    if (!isForgeError(err) || !err.retry) return this.failCall(u, n, key, 'forge', detail, 'forge-failed', undefined, more)
+    if (!isForgeError(err) || !err.retry) return this.failCall(u, rec, key, 'forge', detail, 'forge-failed', undefined, more)
     const retry = err.retry
     // Only for the step that is still running: a stale result (a stopped delivery's) changes nothing of the unit.
-    return this.record(u, n, key, async (live) => {
+    return this.record(u, rec, key, async (live) => {
       const ms = this.backOff(u)
       const step = live.state.step?.step ?? 0
       await this.append(u, live, { by: 'dpm', kind: 'fail', step, reason: 'forge', detail: `${detail} (${retry}: retried in ${Math.round(ms / 1000)} s)`, ...more })
@@ -1720,8 +1911,8 @@ export class Engine {
 
   /** A fix that could not be handed over (masking not ready, the session going away): `fail interrupted`, and the
    *  decision waits for the backoff timer — it may then go to a draft. */
-  private sendFailed(u: UnitKey, n: number, key: string, detail: string): Promise<void> {
-    return this.record(u, n, key, async (live) => {
+  private sendFailed(u: UnitKey, rec: DeliveryRec, key: string, detail: string): Promise<void> {
+    return this.record(u, rec, key, async (live) => {
       const ms = this.backOff(u)
       await this.append(u, live, { by: 'dpm', kind: 'fail', step: live.state.step?.step ?? 0, reason: 'interrupted', detail: `${detail} (retried in ${Math.round(ms / 1000)} s)` })
     })
@@ -1750,7 +1941,7 @@ export class Engine {
     if (stopping(live.rec)) return this.endStopped(u, live.rec)
     const step = live.state.step
     // A step of this process (a live event got here first): its effect is running, there is nothing to probe.
-    if (step && this.launched.has(cutKey(u, step.key))) return
+    if (step && this.launched.get(live.rec)?.has(step.key) === true) return
     if (!step && live.state.openFix) await this.recoverFix(u, live.state.openFix)
     if (step) {
       try {
@@ -1886,7 +2077,7 @@ export class Engine {
       await this.fixed(u, live, { step: step.step, why: e.why ?? 'ci', to: r.to, key: step.key, attempt: live.state.attempts + 1, ...(e.onto && { onto: e.onto }) }, 'found queued after a restart')
       return false
     }
-    this.launched.add(cutKey(u, step.key))
+    keyed(this.launched, live.rec).add(step.key)
     this.effect(this.runFix(u, live.rec, e))
     return true
   }
@@ -1961,10 +2152,11 @@ export class Engine {
   // --- helpers ------------------------------------------------------------------------------------------------------
 
   /** Record a step's result if that step is still the running one of delivery `n`, then decide. */
-  private record(u: UnitKey, n: number, key: string, write: (live: Live) => Promise<unknown>): Promise<void> {
+  private record(u: UnitKey, rec: DeliveryRec, key: string, write: (live: Live) => Promise<unknown>): Promise<void> {
     return this.guarded(u, 'record', async () => {
       const live = this.journals.open(u)
-      if (!live || live.rec.n !== n || live.state.step?.key !== key || this.cancelled.has(cutKey(u, key))) return
+      // The same record, not only the same number: a scope deleted and made again starts at delivery 1 too.
+      if (!live || live.rec !== rec || live.state.step?.key !== key || this.isCut(rec, key)) return
       await write(live)
       await this.decide(u)
     })

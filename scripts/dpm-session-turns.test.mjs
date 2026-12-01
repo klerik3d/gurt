@@ -239,6 +239,8 @@ test('quiet and onQuiet: a turn, a queued prompt and a start are not quiet; onQu
   h.started('q1', 't4')
   const s = S_('q1')
   const heard = []
+  // The kernel's own DPM listens too (T12): only this test's listener is counted.
+  const before = sm['quietListeners'].size
   const off = sm.onQuiet((w, t, r) => heard.push(`${w}/${t}/${r}`))
   assert.equal(sm.quiet(ws, 't4', 'alpha'), true)
   assert.equal(sm.quiet(ws, 't4', 'beta'), true, 'no writer at all is quiet')
@@ -266,7 +268,7 @@ test('quiet and onQuiet: a turn, a queued prompt and a start are not quiet; onQu
   kernel.bus.emit('session.changed', { sessionId: 'q1' })
   await until(() => heard.filter((x) => x === `${ws}/t4/alpha`).length === 2, 'fires again after the start')
   off()
-  assert.equal(sm['quietListeners'].size, 0)
+  assert.equal(sm['quietListeners'].size, before)
 })
 
 test('the clone hold: only when quiet; no queued prompt is taken and nothing starts until release', async () => {

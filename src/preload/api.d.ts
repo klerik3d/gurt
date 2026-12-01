@@ -43,6 +43,8 @@ declare global {
       onColorScheme(cb: (scheme: GurtEvents['color-scheme']) => void): () => void
       /** An executor's review run changed (t3v2 §3.2): re-read `rpmState`. */
       onRpm(cb: (event: GurtEvents['rpm']) => void): () => void
+      /** A delivery unit changed (docs/requirements-delivery.md §12): re-read `dpmState`. */
+      onDpm(cb: (event: GurtEvents['dpm']) => void): () => void
     }
   }
 }

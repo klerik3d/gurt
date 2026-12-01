@@ -13,7 +13,8 @@
 //     tree from the git port, no second approval of one tree;
 //   - commands: pause/resume/retry/stop/adopt and their refusals;
 //   - units/state/queue from the fold; queueMove/queuePause durable;
-//     stepRunning; onChange.
+//     stepRunning; onChange;
+//   - the scope's lifecycle (T12): endScope, forget, renameRefusal.
 //
 //   node --test scripts/dpm-main.test.mjs
 import { test, after } from 'node:test'
@@ -393,6 +394,50 @@ test('stop with a step running: the engine interrupts it and ends the delivery; 
   assert.deepEqual(lines(file).slice(-3).map((e) => [e.by, e.kind, e.cmd ?? e.reason ?? e.why]), [['you', 'command', 'stop'], ['dpm', 'fail', 'interrupted'], ['dpm', 'end', 'stopped']])
   assert.equal(dpm.state('w', 't', 'app').state.ended, 'stopped')
   assert.equal(dpm.stepRunning('w', 't'), false)
+})
+
+test('the scope goes (T12): endScope ends its open deliveries, cuts a running step, leaves the queue; forget; rename refusal', async () => {
+  const { root, file, dpm } = await fresh('end-scope', [
+    ['dpm', source('turn:e1:1', 'e1', 'T0', 'T1')],
+    ['dpm', { kind: 'step', step: 1, what: 'commit', key: 'app:1:1', chain: ['turn:e1:1'] }]
+  ])
+  // An ended delivery stays as it was; a stopped one not carried out ends `stopped`.
+  seed(root, [['dpm', source('turn:e1:7', 'e1', 'T0', 'T1')], ['dpm', { kind: 'end', why: 'merged' }]], { repo: 'lib' })
+  seed(root, [['dpm', source('turn:e1:8', 'e1', 'T0', 'T1')], ['you', { kind: 'command', cmd: 'stop' }]], { repo: 'web' })
+  seed(root, [['dpm', source('turn:o1:1', 'o1', 'T0', 'T1')]], { task: 'other' })
+  const qfile = path.join(root, 'w', 'dpm-queue.json')
+  fs.writeFileSync(qfile, JSON.stringify({ app: { order: ['other#1', 't#1'], paused: true } }))
+  const d = m.createDpm(ports(root), { clock, warn: () => {} })
+  await d.load()
+  assert.match(d.renameRefusal('w', 't'), /A delivery of app is open in this scope/)
+  assert.match(d.renameRefusal('w', 'other'), /A delivery of app/)
+  assert.equal(d.renameRefusal('w', 'quiet'), undefined)
+  await assert.rejects(d.endScope('w', 't', 'gone'), /Unknown end/)
+  await assert.rejects(d.endScope('w', '..', 'archived'), /not a valid scope name/)
+
+  await d.endScope('w', 't', 'scope-deleted')
+  assert.deepEqual(lines(file).slice(-2).map((e) => [e.kind, e.reason ?? e.why, e.detail]), [['fail', 'interrupted', 'the scope was deleted'], ['end', 'scope-deleted', undefined]])
+  assert.equal(d.state('w', 't', 'app').state.ended, 'scope-deleted')
+  assert.equal(d.state('w', 't', 'lib').state.ended, 'merged')
+  assert.equal(d.state('w', 't', 'web').state.ended, 'stopped')
+  assert.equal(d.stepRunning('w', 't'), false)
+  assert.equal(d.renameRefusal('w', 't'), undefined)
+  assert.deepEqual(JSON.parse(fs.readFileSync(qfile, 'utf8')).app.order, ['other#1'])
+
+  // The files moved away (an archive, a rename): forgotten, the scope reads as what is on disk now.
+  fs.rmSync(path.join(root, 'w', 't'), { recursive: true, force: true })
+  assert.equal(d.units('w', 't').length, 3, 'still in memory until forgotten')
+  d.forget('w', 't')
+  assert.deepEqual(d.units('w', 't'), [])
+  // The whole workspace: its queue is read again too.
+  fs.writeFileSync(qfile, JSON.stringify({ lib: { order: [], paused: true } }))
+  d.forget('w')
+  assert.deepEqual(d.queue('w').repos, [{ repo: 'lib', paused: true, order: [] }])
+  // Archived: the end says so.
+  const a = await fresh('end-scope-archived')
+  await a.dpm.endScope('w', 't', 'archived')
+  assert.deepEqual(lines(a.file).slice(-1).map((e) => [e.kind, e.why]), [['end', 'archived']])
+  void dpm
 })
 
 test('adopt: HEAD and its tree become delivered; the refusals', async () => {

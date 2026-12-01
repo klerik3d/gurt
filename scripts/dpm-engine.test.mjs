@@ -2595,3 +2595,123 @@ for (const cmd of ['pause', 'stop']) {
     }
   })
 }
+
+// --- T12: the scope's lifecycle (review of T12) ----------------------------------------------------------
+
+test('T12 F2 · archive ends nothing while a step runs, decided after the scope is held still; it goes on after', async () => {
+  const w = world('archive-step')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  let open
+  w.gate.commitTrees = new Promise((r) => (open = r))
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.shape(), ['start', 'source', 'step:commit'])
+  await assert.rejects(dpm.endScope('w', 't', 'archived'), /A delivery step of app is running in this scope/)
+  assert.deepEqual(w.shape(), ['start', 'source', 'step:commit'], 'nothing ended')
+  // Let go again: the step's result lands and the delivery goes on.
+  open()
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  await dpm.endScope('w', 't', 'archived')
+  assert.deepEqual(w.shape().slice(-1), ['end:archived'])
+})
+
+test('T12 F2 · a step that a decision is starting when the archive asks is waited for, then refused', async () => {
+  const w = world('archive-race')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.hang.commitTrees = 'before'
+  let open
+  w.turn('e1', 'T1') // its source is read at once
+  // The decision after it (already past its start) waits on its own clone read: no step journaled yet.
+  w.treeGate.t = new Promise((r) => (open = r))
+  await idle()
+  assert.deepEqual(w.shape(), ['start', 'source'])
+  const asked = dpm.endScope('w', 't', 'archived')
+  await idle()
+  open()
+  await assert.rejects(asked, /A delivery step of app is running/)
+  assert.deepEqual(w.shape(), ['start', 'source', 'step:commit'])
+})
+
+test('T12 F3 · a scope deleted during a step and made again: its delivery 1 runs its own app:1:1', async () => {
+  const w = world('recreated')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.hang.commitTrees = 'before' // the cut effect never comes back
+  w.turn('e1', 'T1')
+  await idle()
+  await dpm.endScope('w', 't', 'scope-deleted')
+  assert.deepEqual(w.shape().slice(-2), ['fail:interrupted', 'end:scope-deleted'])
+  fs.rmSync(path.join(w.root, 'w', 't'), { recursive: true, force: true })
+  dpm.forget('w', 't')
+  // The scope again, under the same name, in the same process.
+  w.hang = {}
+  w.held.clear()
+  w.clone = { head: 'c0', tree: 'T0', branchRef: 'refs/heads/t' } // a fresh clone
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T2')
+  await idle()
+  assert.equal(w.journal(1)[2].key, 'app:1:1')
+  assert.deepEqual(w.shape(), HAPPY, 'the earlier cut does not strand the new step')
+})
+
+test('T12 F7 · a first delivery opening while a rename asks: it waits with its source, and the rename is refused', async () => {
+  const w = world('rename-open')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  let open
+  w.gate.fetchDefault = new Promise((r) => (open = r)) // the open's base read is in flight
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.journal(), [], 'nothing journaled yet')
+  assert.equal(dpm.renameRefusal('w', 't'), undefined, 'the quick check cannot see it')
+  const asked = dpm.freezeScope('w', 't')
+  open()
+  await assert.rejects(asked, /A delivery of app is open in this scope/)
+  // Let go: the boundary opens it, with its source.
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+})
+
+test('T12 · a rename with nothing open is held still, then let go', async () => {
+  const w = world('rename-free')
+  const dpm = await w.boot()
+  const thaw = await dpm.freezeScope('w', 't')
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.journal(), [], 'held still: nothing opens')
+  assert.match(dpm.renameRefusal('w', 't'), /A delivery of app is open/, 'it waits, and says so')
+  thaw()
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+})
+
+test('T12 F8 · a poll in flight across a scope deleted and made again touches nothing of the new delivery 1', async () => {
+  const { w, dpm } = await prOpen('recreated-poll')
+  let fail
+  w.gate.view = new Promise((_, rej) => (fail = rej))
+  const polled = w.poll() // delivery 1's forge read is in flight
+  await idle()
+  await dpm.endScope('w', 't', 'scope-deleted')
+  fs.rmSync(path.join(w.root, 'w', 't'), { recursive: true, force: true })
+  dpm.forget('w', 't')
+  // The scope again, same name, same process: its own delivery 1 and PR.
+  w.gate = {}
+  w.clone = { head: 'c0', tree: 'T0', branchRef: 'refs/heads/t' }
+  w.remote = undefined
+  w.prs.length = 0
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T2')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.ok(w.polling().length > 0, 'its polls do not wait for the old request')
+  // The old request fails now (not a retry): no forge-failed call lands in the new delivery.
+  fail(forgeError('HTTP 502'))
+  await polled
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.deepEqual(w.notes.filter((x) => x.kind === 'called'), [])
+})

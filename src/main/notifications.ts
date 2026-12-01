@@ -12,6 +12,7 @@ import {
   type NotificationRecord,
   type NotificationType
 } from '../shared/notifications'
+import type { DpmNotifyKind } from '../dpm/core'
 import { sendExternal } from './notify-external'
 import { createLogger } from './log'
 
@@ -35,6 +36,22 @@ export interface Notifications {
   setQuiets(fn: (sessionId: string) => boolean): void
   /** RPM's own notification (`NotifyPort`): never quieted, carries `open`. */
   rpm(n: { sessionId: string; type: 'awaiting' | 'proposal'; detail: string; open: NotificationOpen }): void
+  /** DPM's (docs/requirements-delivery.md §12), in the session it points at: what
+   *  waits for you (`needs-approval`, `called`, `ready`) is `awaiting`, the news
+   *  (`pr-opened`, `merged`, `closed`) is `proposal`. Like RPM's, never quieted,
+   *  and its `open` leads to the repo's delivery. */
+  dpm(n: { sessionId: string; kind: DpmNotifyKind; detail: string; ws: string; task: string; repo: string }): void
+}
+
+/** DPM's notification kinds onto the app's types (§12): the push relay and the
+ *  settings know only these, so a kind is a type's, not a type of its own. */
+export const DPM_NOTIFICATION_TYPE: Record<DpmNotifyKind, 'awaiting' | 'proposal'> = {
+  'needs-approval': 'awaiting',
+  called: 'awaiting',
+  ready: 'awaiting',
+  'pr-opened': 'proposal',
+  merged: 'proposal',
+  closed: 'proposal'
 }
 
 export function createNotifications(
@@ -244,6 +261,13 @@ export function createNotifications(
       const info = sessionInfo(sessionId)
       if (!info) return
       push(type, sessionId, { workspace: info.workspace, task: info.task, env: info.env }, detail, undefined, open)
+    },
+    dpm: ({ sessionId, kind, detail, ws, task, repo }) => {
+      const info = sessionInfo(sessionId)
+      const type = DPM_NOTIFICATION_TYPE[kind]
+      if (!info || !type) return
+      push(type, sessionId, { workspace: info.workspace, task: info.task, env: info.env }, detail, undefined,
+        { sessionId, tab: 'delivery', ws, task, repo })
     }
   }
 }

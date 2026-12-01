@@ -285,7 +285,25 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
     stepRunning(ws, task) {
       return journals.units(checkSegment('workspace', ws), checkTask(task)).some((u) => journals.open(u)?.state.step !== undefined)
     },
-    onChange: (fn) => journals.onChange(fn)
+    onChange: (fn) => journals.onChange(fn),
+
+    async endScope(ws, task, why) {
+      if (why !== 'scope-deleted' && why !== 'archived') throw new Error(`Unknown end: ${String(why)}.`)
+      await engine.endScope(checkSegment('workspace', ws), checkTask(task), why)
+    },
+    forget(ws, task) {
+      checkSegment('workspace', ws)
+      if (task !== undefined) checkTask(task)
+      // The engine first: it reads the scope's loaded units to stop their timers.
+      engine.forgetScope(ws, task)
+      journals.forgetScope(ws, task)
+      if (task !== undefined) engine.reloadScope(ws, task)
+    },
+    freezeScope: (ws, task) => engine.freezeScope(checkSegment('workspace', ws), checkTask(task)),
+    renameRefusal(ws, task) {
+      const repo = engine.scopeBusy(checkSegment('workspace', ws), checkTask(task))
+      return repo === undefined ? undefined : `A delivery of ${repo} is open in this scope: stop it before renaming the scope.`
+    }
   }
 }
 
