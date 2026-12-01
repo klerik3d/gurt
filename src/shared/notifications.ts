@@ -66,14 +66,13 @@ export interface NotificationRecord {
   /** How urgent — a `watcher` notification carries one (`info` / `warning` /
    *  `error`); a record without one keeps its type's tone. */
   level?: 'info' | 'warning' | 'error'
-  /** Where opening it leads (RPM, t3v2 §11): the session's Review tab, optionally
-   *  a finding or the "waiting for you" filter. Absent — the session itself. */
+  /** Where opening it leads: RPM's (t3v2 §11), the session's Review tab,
+   *  optionally a finding or the "waiting for you" filter; DPM's
+   *  (docs/requirements-delivery.md §12), a repo's delivery. Absent — the
+   *  session itself. */
   open?: NotificationOpen
 }
 
-export interface NotificationOpen {
-  sessionId: string
-  tab: 'review'
-  finding?: string
-  filter?: 'you'
-}
+export type NotificationOpen =
+  | { sessionId: string; tab: 'review'; finding?: string; filter?: 'you' }
+  | { sessionId: string; tab: 'delivery'; ws: string; task: string; repo: string }

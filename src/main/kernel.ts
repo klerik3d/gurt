@@ -44,6 +44,15 @@ import { createWatchers, type WatcherManager } from './watchers'
 import type { PollerClock } from './watchPoller'
 import { createRpm, type Rpm } from '../rpm/main'
 import { createCheckPort, createGitPort, createNotifyPort, createSessionsPort, createStorePort } from './rpmPorts'
+import { createDpm, type Dpm } from '../dpm/main'
+import {
+  createDpmForgePort,
+  createDpmGitPort,
+  createDpmNotifyPort,
+  createDpmRpmPort,
+  createDpmSessionsPort,
+  createDpmStorePort
+} from './dpmPorts'
 
 const log = createLogger('kernel')
 // Same scope as sessions.ts/containers.ts's own loggers (`sessions`,
@@ -89,6 +98,9 @@ export interface Kernel {
   /** RPM — the review process manager (t3v2 §3): loaded with the sessions,
    *  before the scheduler's first pass. */
   rpm: Rpm
+  /** DPM — the delivery process manager (docs/requirements-delivery.md §12):
+   *  loaded, recovered and started after RPM. */
+  dpm: Dpm
   /** store.buildTree + session overlay. */
   tree(): Promise<Tree>
   deleteTask(ws: string, task: string): Promise<void>
@@ -419,6 +431,28 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     bus.emit('rpm', e)
   })
 
+  // DPM over its ports (docs/requirements-delivery.md §11, T12), beside RPM,
+  // whose marks and live runs it reads. Built now, like RPM; its journals are
+  // read, its steps recovered and its subscriptions started after RPM's in the
+  // boot restore. There is no mask port: what DPM sends an agent (a fix, a
+  // draft's brief) goes out as a prompt, which the session manager PII-masks
+  // like every prompt (§11).
+  const dpm = createDpm({
+    rpm: createDpmRpmPort(rpm),
+    sessions: createDpmSessionsPort(sessions, { bus }),
+    git: createDpmGitPort(),
+    forge: createDpmForgePort(),
+    // DPM names the last source's session; with that one gone, a writer of the
+    // repo, else any session of the scope (a reviewer never notifies).
+    notify: createDpmNotifyPort(notifications, {
+      fallback: (ws, task, repo) =>
+        sessions.writers(ws, task, repo)[0] ??
+        sessions.listForTask(ws, task).find((s) => sessionRole(s) !== 'reviewer')?.id
+    }),
+    store: createDpmStorePort()
+  })
+  dpm.onChange((e) => bus.emit('dpm', e))
+
   // Usage ledger: files every finished turn against the agent instance that
   // served it. Wired here, next to notifications, for the same reason — both
   // are pure bus subscribers that must exist before the first event fires.
@@ -541,6 +575,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     // anything can schedule: a live run holds its executor's clones (t3v2 §8.2).
     progress(58, 'loading review runs')
     await rpm.load().catch((e: unknown) => log.error('internal.fail', { site: 'rpm-load', err: e }))
+    // DPM's journals and configs, after RPM's (its facts read RPM's marks).
+    await dpm.load().catch((e: unknown) => log.error('internal.fail', { site: 'dpm-load', err: e }))
     // Docker is the registry: correct the restored container records against it
     // (and reap orphans) before anything tries to exec into one.
     progress(60, 'checking containers against Docker')
@@ -559,6 +595,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     progress(92, 'recovering review runs')
     await rpm.recover().catch((e: unknown) => log.error('internal.fail', { site: 'rpm-recover', err: e }))
     rpm.start()
+    // After RPM's: DPM's sources are RPM's marks, and a fix's base override is
+    // RPM's. Its recovery listens first, then probes the steps a restart cut
+    // (§12), before the queue resumes.
+    progress(94, 'recovering deliveries')
+    await dpm.recover().catch((e: unknown) => log.error('internal.fail', { site: 'dpm-recover', err: e }))
+    dpm.start()
     for (const s of sessions.allSessions()) syncFlow(s.id)
     progress(96, 'resuming queue')
     sessions.schedule()
@@ -588,6 +630,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     proactive,
     watchers,
     rpm,
+    dpm,
 
     async tree(): Promise<Tree> {
       const t = await store.buildTree()
@@ -606,23 +649,39 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       await proactive.onScopeDeleted(ws, task)
       watchers.onScopeDeleted(ws, task)
       await terminals.withScopeBlocked(ws, task, async () => {
-        await containers.teardownTask(ws, task)
-        terminals.dropScope(ws, task)
-        sessions.dropTaskSessions(ws, task)
-        await store.removeTaskDir(ws, task)
+        // §4.3: its deliveries end `scope-deleted` and leave their queues (the
+        // queue file is the workspace's); a failure does not keep the scope.
+        await dpm.endScope(ws, task, 'scope-deleted')
+          .catch((e: unknown) => log.error('internal.fail', { site: 'dpm-end-scope', ws, task, err: e }))
+        try {
+          await containers.teardownTask(ws, task)
+          terminals.dropScope(ws, task)
+          sessions.dropTaskSessions(ws, task)
+          await store.removeTaskDir(ws, task)
+        } finally {
+          dpm.forget(ws, task)
+        }
         bus.emit('tree.changed', undefined)
       })
     },
 
     async deleteWorkspace(ws: string): Promise<void> {
-      for (const task of await store.listTasks(ws)) sessions.assertTaskWritable(ws, task)
+      const tasks = await store.listTasks(ws)
+      for (const task of tasks) sessions.assertTaskWritable(ws, task)
       await terminals.withScopeBlocked(ws, undefined, async () => {
-        await containers.teardownWorkspace(ws)
-        terminals.dropScope(ws)
-        sessions.dropWorkspaceSessions(ws)
-        proactive.dropWorkspace(ws)
-        watchers.dropWorkspace(ws)
-        await store.removeWorkspaceDir(ws)
+        for (const task of tasks)
+          await dpm.endScope(ws, task, 'scope-deleted')
+            .catch((e: unknown) => log.error('internal.fail', { site: 'dpm-end-scope', ws, task, err: e }))
+        try {
+          await containers.teardownWorkspace(ws)
+          terminals.dropScope(ws)
+          sessions.dropWorkspaceSessions(ws)
+          proactive.dropWorkspace(ws)
+          watchers.dropWorkspace(ws)
+          await store.removeWorkspaceDir(ws)
+        } finally {
+          dpm.forget(ws)
+        }
         bus.emit('tree.changed', undefined)
       })
     },
@@ -637,6 +696,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       try {
         // Up front, before any container is stopped for a rename that cannot happen.
         store.validateNewTaskName(ws, newName, task)
+        // An open delivery names the scope in its journal, its queue item and
+        // its PR's branch (docs/requirements-delivery.md T12).
+        const delivering = dpm.renameRefusal(ws, task)
+        if (delivering) throw new Error(delivering)
         // A case-only rename would find its own branch on a case-insensitive filesystem.
         const clashes =
           newName.toLowerCase() === task.toLowerCase() ? [] : await changes.taskBranchClashes(ws, task, newName)
@@ -644,7 +707,19 @@ export function createKernel(options: KernelOptions = {}): Kernel {
           throw new Error(`branch "${newName}" already exists in ${clashes.join(', ')} — pick another scope name`)
         await terminals.withScopeBlocked(ws, task, async () => {
           await containers.stopTask(ws, task)
-          await store.renameTask(ws, task, newName)
+          // Decided again with DPM held still: a turn the stop ended, or one
+          // just before, may be opening a first delivery.
+          const thaw = await dpm.freezeScope(ws, task)
+          try {
+            await store.renameTask(ws, task, newName)
+          } catch (e) {
+            thaw()
+            throw e
+          }
+          // `dpm/` moved with the scope: both names are read from disk again
+          // (which also lets the old name go on).
+          dpm.forget(ws, task)
+          dpm.forget(ws, newName)
           terminals.renameScope(ws, task, newName)
           await changes.renameTaskBranches(ws, newName, task)
           sessions.renameTask(ws, task, newName)

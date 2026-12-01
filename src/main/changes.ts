@@ -9,6 +9,7 @@ import type { GitCommitOptions, GitPushOptions, UpdateStrategy } from '../shared
 import { run } from './provision'
 import { cloneDir, taskDir } from './store'
 import { hostGitAccessForRepo, type HostGitAccess } from './git/env'
+import { isolated } from './git/isolated'
 import { canonicalRepoId } from '../shared/repoId'
 import { scopeBranch } from '../shared/scopeName'
 import { createLogger } from './log'
@@ -338,6 +339,7 @@ export async function getDiffFiles(
   target: DiffTarget
 ): Promise<ChangedFile[]> {
   const dir = cloneDir(ws, task, repo)
+  if (target.kind === 'tree') return treeDiffFiles(dir, target)
   const access = await hostGitAccessForRepo(ws, repo)
   if (target.kind === 'uncommitted') {
     const porcelain = await git(dir, access, ['status', '--porcelain', '-uall'])
@@ -358,6 +360,55 @@ export async function getDiffFiles(
 function assertSha(sha: string): string {
   if (!/^[0-9a-f]{4,40}$/i.test(sha)) throw new Error(`not a commit sha: "${sha}"`)
   return sha
+}
+
+// --- a delivery's undelivered diff (DiffTarget `tree`, docs/requirements-delivery.md T13) ---
+// Two objects of the clone's store, read with the shared isolated git (git-access §12, delivery §8): a
+// throwaway git dir with the clone's objects attached read-only, so nothing of the clone's `.git` —
+// its config, diff drivers, textconv, filters, hooks, fsmonitor — is ever read, and no work tree.
+
+/** git's empty tree per object format: the `from` of a diff with no commit yet (an unborn branch). */
+const EMPTY_TREE = { 40: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', 64: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321' }
+
+/** An object id arriving over IPC becomes argv: a full sha only (SHA-1 or SHA-256), never an option or a rev. */
+function assertObjectId(id: string): string {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) throw new Error(`not a commit sha: "${id}"`)
+  return id
+}
+
+/** The two ends of a `tree` target as argv: shas only (the tree is an object DPM published, T5). */
+function treeEnds(target: Extract<DiffTarget, { kind: 'tree' }>): [string, string] {
+  const to = assertObjectId(target.tree)
+  return [target.from ? assertObjectId(target.from) : EMPTY_TREE[to.length as 40 | 64], to]
+}
+
+/** `--name-status -z --no-renames`: NUL-separated `<status>\0<path>\0` pairs, paths unquoted. */
+export function parseNameStatusZ(out: string): ChangedFile[] {
+  const parts = out.split('\0')
+  const files: ChangedFile[] = []
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const code = parts[i]?.[0]
+    const p = parts[i + 1]
+    if (code && p) files.push({ path: p, status: code })
+  }
+  return files
+}
+
+async function treeDiffFiles(dir: string, target: Extract<DiffTarget, { kind: 'tree' }>): Promise<ChangedFile[]> {
+  const [from, to] = treeEnds(target)
+  return isolated(dir, ({ git: g }) => g(['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', from, to]), { workTree: false })
+    .then(parseNameStatusZ)
+}
+
+async function treeDiffPair(dir: string, target: Extract<DiffTarget, { kind: 'tree' }>, file: string): Promise<DiffPair> {
+  const [from, to] = treeEnds(target)
+  return isolated(dir, async ({ git: g }) => {
+    const numstat = await g(['diff', '--numstat', '--no-renames', '--no-ext-diff', '--no-textconv', from, to, '--', file]).catch(() => '')
+    if (isBinaryNumstat(numstat)) return { binary: true as const }
+    // `cat-file blob` applies no textconv and no filter; a path missing on one side reads as ''.
+    const read = (rev: string): Promise<string> => g(['cat-file', 'blob', `${rev}:${file}`]).catch(() => '')
+    return { binary: false as const, before: await read(from), after: await read(to) }
+  }, { workTree: false })
 }
 
 /**
@@ -397,8 +448,9 @@ export async function getDiffPair(
   rawFile: string
 ): Promise<DiffPair> {
   const dir = cloneDir(ws, task, repo)
-  const access = await hostGitAccessForRepo(ws, repo)
   const file = assertRepoPath(rawFile)
+  if (target.kind === 'tree') return treeDiffPair(dir, target, file)
+  const access = await hostGitAccessForRepo(ws, repo)
 
   if (target.kind === 'commit') {
     const sha = assertSha(target.sha)

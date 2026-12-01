@@ -21,6 +21,7 @@ import { confirmDialog } from '../dialog'
 import type { FilesController } from '../useFiles'
 import { FileTreeRow } from './FileTreeRow'
 import { showToast } from '../toast'
+import { useScopeBadges } from '../../../dpm/ui'
 
 type FolderState = { entries?: FileEntry[]; error?: string }
 type TreeRow = { task: string; path: string; name: string; kind: 'scope' | FileEntry['kind']; depth: number }
@@ -71,6 +72,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
   const treeRef = useRef<HTMLDivElement>(null)
   const tasks = useMemo(() => tree?.workspaces.find((w) => w.name === ws)?.tasks ?? [], [tree, ws])
   const name = ws ?? ''
+  const deliveryBadges = useScopeBadges(ws)
   // Scope folding belongs to App; this preference holds repository folders only.
   const openFolders = useMemo(() => [
     ...expanded.filter((key) => {
@@ -254,7 +256,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
         const folder = folders[key]
         return <div key={key} className={row.kind === 'scope' ? 'file-scope-group' : undefined}>
           {row.kind === 'scope' ? <ScopeRow name={row.name} open={open} selected={false} cursor={cursor === key}
-            status={scopeStatuses[taskKey(name, row.task)]} id={`file-tree-row-${index}`} title={row.task} aria-level={1}
+            status={scopeStatuses[taskKey(name, row.task)]} delivery={deliveryBadges.get(row.task)} id={`file-tree-row-${index}`} title={row.task} aria-level={1}
             onSelect={() => { setCursor(key); treeRef.current?.focus(); onSelectTask(name, row.task) }}
             onToggle={() => { setCursor(key); treeRef.current?.focus(); toggle(row, !open) }} /> : <FileTreeRow
             label={row.name} depth={row.depth}

@@ -85,6 +85,7 @@ import type {
 } from './types'
 import type { RpmTools, SessionFacts, SettledTurn } from '../../rpm/main'
 import type { RanOn, RpmChatLine } from '../../rpm/core'
+import type { DpmChatLine } from '../../dpm/core'
 import * as queue from './queue'
 import * as wake from './wake'
 import * as connection from './connection'
@@ -96,7 +97,8 @@ import * as persistence from './persistence'
 import * as drafts from './drafts'
 import * as lifecycle from './lifecycle'
 import * as rpm from './rpm'
-import type { CloneHold } from './queue'
+import * as dpm from './dpm'
+import type { CloneHold, DpmHold } from './queue'
 
 /** One context object per manager instance and module: the modules take what they
  *  need through it (see the `*Ctx` interfaces), built over the manager's live
@@ -158,6 +160,12 @@ export class SessionManager {
   private rpmTools: RpmTools | undefined
   /** RPM's holds on executors' write clones (`holdClones`), by executor id. */
   private cloneHolds = new Map<string, CloneHold>()
+  /** DPM's clone holds (docs/requirements-delivery.md §9), by clone key; memory only. */
+  private dpmHolds = new Map<string, DpmHold>()
+  /** Clones seen not quiet, and who hears when one turns quiet (`onQuiet`). */
+  private quietWaiting = new Map<string, DpmHold>()
+  private quietListeners = new Set<(ws: string, task: string, repo: string) => void>()
+  private quietWatch: { off?: (() => void) | undefined } = {}
   private readonly bootAt = Date.now()
 
   constructor(
@@ -277,6 +285,26 @@ export class SessionManager {
   /** Keep the executor's write clones its own while RPM's run lives, even with its container down. */
   holdClones(sessionId: string): void { return queue.holdClones(SessionManager.queueCtx(this), sessionId) }
   releaseClones(sessionId: string): void { return queue.releaseClones(SessionManager.queueCtx(this), sessionId) }
+
+  // --- DPM's actions (docs/requirements-delivery.md §11 SessionsPort; adapter: dpmPorts/sessions.ts) ---
+
+  dpmSend(sessionId: string, m: { key: string; text: string; line: DpmChatLine }): Promise<void> { return dpm.send(SessionManager.dpmCtx(this), sessionId, m) }
+  dpmSent(sessionId: string, key: string): 'queued' | 'taken' | 'unknown' { return dpm.sent(SessionManager.dpmCtx(this), sessionId, key) }
+  dpmChatLine(sessionId: string, line: DpmChatLine): number | undefined { return dpm.chatLine(SessionManager.dpmCtx(this), sessionId, line) }
+  /** Executors of the scope that mount `repo` for writing. */
+  writers(ws: string, task: string, repo: string): string[] { return dpm.writers(SessionManager.dpmCtx(this), ws, task, repo) }
+  /** No session that writes the clone is starting, in a turn or has prompts queued (§2). */
+  quiet(ws: string, task: string, repo: string): boolean { return dpm.quiet(SessionManager.dpmCtx(this), ws, task, repo) }
+  onQuiet(fn: (ws: string, task: string, repo: string) => void): () => void { return dpm.onQuiet(SessionManager.dpmCtx(this), fn, this.quietWatch) }
+  /** §9: DPM's queue-level hold on one clone; false = not quiet (or held already). */
+  holdClone(ws: string, task: string, repo: string): boolean { return dpm.hold(SessionManager.dpmCtx(this), ws, task, repo) }
+  releaseClone(ws: string, task: string, repo: string): void { return dpm.release(SessionManager.dpmCtx(this), ws, task, repo) }
+  draftExecutor(from: string, d: { key: string; title: string; prompt: string }): Promise<string> { return drafts.draftExecutor(SessionManager.draftsCtx(this), from, d) }
+  /** The session's latest proposal resolved to `repo` (`proposalForRepo`). */
+  proposalFor(sessionId: string, repo: string): StoredProposal | undefined {
+    const p = this.sessions.get(sessionId)?.proposal
+    return p && proposalForRepo(p, repo)
+  }
 
   ensureContainerUp(sessionId: string): Promise<void> { return connection.ensureContainerUp(SessionManager.connectionCtx(this), sessionId) }
 
@@ -627,8 +655,9 @@ export class SessionManager {
     isNudge: boolean,
     context?: PromptContext[],
     images?: PromptImage[],
-    line?: RpmChatLine): Promise<TurnResult> {
-    return turns.sendTurn(SessionManager.turnsCtx(this), s, text, entryKind, isNudge, context, images, line)
+    line?: RpmChatLine,
+    dpmLine?: DpmChatLine): Promise<TurnResult> {
+    return turns.sendTurn(SessionManager.turnsCtx(this), s, text, entryKind, isNudge, context, images, line, dpmLine)
   }
 
   private reportTurn(s: Session,
@@ -650,7 +679,9 @@ export class SessionManager {
     origin?: TurnOrigin): Promise<void> {
     return turns.runPrompt(SessionManager.turnsCtx(this), s, text, context, images, origin)
   }
-  private settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome']): Promise<void> { return turns.settleTurn(SessionManager.turnsCtx(this), s, turn, outcome) }
+  private settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome'], opts?: { keepRunning?: boolean }): Promise<void> { return turns.settleTurn(SessionManager.turnsCtx(this), s, turn, outcome, opts) }
+  private abandonCarry(s: Session): Promise<void> { return turns.abandonCarry(SessionManager.turnsCtx(this), s) }
+  private flushLogNow(s: Session): Promise<void> { return persistence.flushLogNow(SessionManager.persistenceCtx(this), s) }
 
   private onComplete(sessionId: string, p: ChangeProposal): void { return agentEvents.onComplete(SessionManager.agentEventsCtx(this), sessionId, p) }
 
@@ -901,8 +932,26 @@ export class SessionManager {
     }))
   }
 
+  private static dpmCtx(m: SessionManager): dpm.DpmCtx {
+    return cachedCtx(m, 'dpm', () => ({
+      get bus() { return m.bus },
+      claims: (s) => m.claims(s),
+      drainPending: (s) => m.drainPending(s),
+      get dpmHolds() { return m.dpmHolds },
+      get pendingSeq() { return m.pendingSeq },
+      set pendingSeq(v) { m.pendingSeq = v },
+      persistNow: (s) => m.persistNow(s),
+      push: (s, entry) => m.push(s, entry),
+      get quietWaiting() { return m.quietWaiting },
+      get quietListeners() { return m.quietListeners },
+      schedule: () => m.schedule(),
+      get sessions() { return m.sessions }
+    }))
+  }
+
   private static persistenceCtx(m: SessionManager): persistence.PersistenceCtx {
     return cachedCtx(m, 'persistence', () => ({
+      append: (s, record) => m.append(s, record),
       drainPending: (s) => m.drainPending(s),
       get events() { return m.events },
       flushLog: (s) => m.flushLog(s),
@@ -912,6 +961,7 @@ export class SessionManager {
       persistNow: (s) => m.persistNow(s),
       get persistTimers() { return m.persistTimers },
       recordsFor: (ws, task) => m.recordsFor(ws, task),
+      schedulePersist: (ref) => m.schedulePersist(ref),
       get sessions() { return m.sessions },
       sessionsFor: (ws, task) => m.sessionsFor(ws, task),
       watcherPaused: (s) => m.watcherPaused(s)
@@ -920,6 +970,7 @@ export class SessionManager {
 
   private static promptsCtx(m: SessionManager): prompts.PromptsCtx {
     return cachedCtx(m, 'prompts', () => ({
+      abandonCarry: (s) => m.abandonCarry(s),
       assertSessionWritable: (id) => m.assertSessionWritable(id),
       get bus() { return m.bus },
       get connections() { return m.connections },
@@ -983,10 +1034,11 @@ export class SessionManager {
       repoHolder: (s) => m.repoHolder(s),
       reportTurn: (s, startedAt, outcome, detail) => m.reportTurn(s, startedAt, outcome, detail),
       runPrompt: (s, text, context, images, origin) => m.runPrompt(s, text, context, images, origin),
-      settleTurn: (s, turn, outcome) => m.settleTurn(s, turn, outcome),
+      settleTurn: (s, turn, outcome, opts) => m.settleTurn(s, turn, outcome, opts),
+      flushLogNow: (s) => m.flushLogNow(s),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),
-      sendTurn: (s, text, entryKind, isNudge, context, images, line) => m.sendTurn(s, text, entryKind, isNudge, context, images, line),
+      sendTurn: (s, text, entryKind, isNudge, context, images, line, dpmLine) => m.sendTurn(s, text, entryKind, isNudge, context, images, line, dpmLine),
       get sessions() { return m.sessions },
       vocabulary: (s) => m.vocabulary(s),
       watcherPaused: (s) => m.watcherPaused(s),
@@ -1084,6 +1136,7 @@ export class SessionManager {
       armLimitTimer: (holds, instants) => m.armLimitTimer(holds, instants),
       get bus() { return m.bus },
       get cloneHolds() { return m.cloneHolds },
+      get dpmHolds() { return m.dpmHolds },
       claims: (s) => m.claims(s),
       drainPending: (s) => m.drainPending(s),
       earlierQueueItem: (s) => m.earlierQueueItem(s),

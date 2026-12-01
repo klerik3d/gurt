@@ -516,4 +516,40 @@ export const ADMIN_TOOLS: readonly AdminToolDef[] = [
     params: ["executor"],
     input: { "executor": z.string() }
   },
+  {
+    name: "dpm_config",
+    method: "dpmConfig",
+    exposure: "read",
+    description: "An executor's delivery settings (a draft's too).",
+    bindWs: false,
+    params: ["session"],
+    input: { "session": z.string() }
+  },
+  {
+    name: "dpm_units",
+    method: "dpmUnits",
+    exposure: "read",
+    description: "The scope's deliveries: one per repo that has any.",
+    bindWs: true,
+    params: ["task"],
+    input: { "task": z.string() }
+  },
+  {
+    name: "dpm_state",
+    method: "dpmState",
+    exposure: "read",
+    description: "One delivery of a repo in the scope; `n` omitted = the last one.",
+    bindWs: true,
+    params: ["task","repo","n"],
+    input: { "task": z.string(), "repo": z.string(), "n": z.number().optional() }
+  },
+  {
+    name: "dpm_queue",
+    method: "dpmQueue",
+    exposure: "read",
+    description: "The workspace's merge queues and its open deliveries.",
+    bindWs: true,
+    params: [],
+    input: {}
+  },
 ]

@@ -7,7 +7,7 @@
 // ws/task taken from `SessionsPort.info` at every use (a renamed scope moves it).
 import path from 'node:path'
 import { DEFAULT_CONFIG, fold, type Entry, type NewEntry, type RpmConfig, type RunState } from '../core'
-import { appendEntry, listRuns, readConfig, readJournal, runFile, writeConfig } from './disk'
+import { appendEntry, listRuns, readConfig, readDpmSeen, readJournal, readOverrides, runFile, writeConfig, writeDpmSeen, writeOverrides, type BaseOverrides } from './disk'
 import type { Clock } from './api'
 import type { RpmPorts } from './ports'
 
@@ -20,7 +20,15 @@ export interface ExecRec {
   id: string
   config: Partial<RpmConfig> | undefined
   runs: RunRec[]
+  /** DPM's bases for the runs its messages open, by message key (`setBaseOverride`). */
+  overrides: BaseOverrides
+  /** The last settled DPM turn the engine handled. */
+  dpmSeen: string | undefined
 }
+
+/** How many base overrides an executor keeps: one per open fix of DPM's, and
+ *  an override whose turn never settled must not pile up. */
+const OVERRIDES_MAX = 50
 
 export class Journals {
   private execs = new Map<string, ExecRec>()
@@ -49,7 +57,7 @@ export class Journals {
     const cached = this.execs.get(executor)
     if (cached) return cached
     const dir = this.dirOf(executor)
-    if (!dir) return { id: executor, config: undefined, runs: [] }
+    if (!dir) return { id: executor, config: undefined, runs: [], overrides: {}, dpmSeen: undefined }
     const rec = this.read(executor, dir)
     this.execs.set(executor, rec)
     return rec
@@ -91,7 +99,7 @@ export class Journals {
         this.warn(`rpm: ${runFile(dir, n)}: ${String(e)}`)
       }
     }
-    return { id: executor, config: readConfig(dir, this.warn), runs }
+    return { id: executor, config: readConfig(dir, this.warn), runs, overrides: readOverrides(dir, this.warn), dpmSeen: readDpmSeen(dir) }
   }
 
   config(executor: string): RpmConfig {
@@ -104,6 +112,39 @@ export class Journals {
     if (!dir) throw new Error('no such session')
     await writeConfig(dir, config)
     this.get(executor).config = config
+  }
+
+  /** The base DPM set for the run its message `key` opens. */
+  override(executor: string, key: string): { repo: string; commit: string }[] | undefined {
+    return this.get(executor).overrides[key]
+  }
+
+  /** Set (or with `undefined` drop) the base override of message `key` (call inside `serial`): durable, then in memory. */
+  async setOverride(executor: string, key: string, base: { repo: string; commit: string }[] | undefined): Promise<void> {
+    const rec = this.get(executor)
+    if (base === undefined && !(key in rec.overrides)) return
+    const dir = this.dirOf(executor)
+    if (!dir) throw new Error('no such session')
+    const { [key]: _old, ...rest } = rec.overrides
+    const keys = Object.keys(rest)
+    const kept = base === undefined ? rest : Object.fromEntries(keys.slice(Math.max(0, keys.length - OVERRIDES_MAX + 1)).map((k) => [k, rest[k]!]))
+    const next: BaseOverrides = base === undefined ? kept : { ...kept, [key]: base.map((b) => ({ ...b })) }
+    await writeOverrides(dir, next)
+    rec.overrides = next
+  }
+
+  dpmSeen(executor: string): string | undefined {
+    return this.get(executor).dpmSeen
+  }
+
+  /** Mark a settled DPM turn handled (call inside `serial`): durable, then in memory. */
+  async setDpmSeen(executor: string, turnId: string): Promise<void> {
+    const rec = this.get(executor)
+    if (rec.dpmSeen === turnId) return
+    const dir = this.dirOf(executor)
+    if (!dir) throw new Error('no such session')
+    await writeDpmSeen(dir, turnId)
+    rec.dpmSeen = turnId
   }
 
   /** The executor's runs that have their `start` written. */

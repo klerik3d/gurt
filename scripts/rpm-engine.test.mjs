@@ -702,3 +702,160 @@ test('a check that timed out and could not be confirmed stopped: clones held unt
   assert.deepEqual(s.status.phase === 'ended' && s.status.why, 'stopped')
   assert.equal(w.ops('release').length, 1)
 })
+
+// --- DPM's base override (docs/requirements-delivery.md §5.4, §14 T7) ------------------------------------
+
+/** Poll until `fn` returns truthy (RPM's handling of a settle is asynchronous). */
+async function eventually(fn, what) {
+  for (let i = 0; i < 1000; i++) {
+    const v = fn()
+    if (v) return v
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.fail(`timed out waiting for ${what}`)
+}
+
+/** A DPM message's turn with changes (origin 'dpm', its key). */
+const dpmTurn = (w, key) => {
+  w.tree++
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'dpm', key, outcome: 'changes', tools: [] })
+}
+const overridesOf = (w) => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(w.root, 'w', 't', 'rpm', 'e1', 'base-overrides.json'), 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+test('base override: a dpm turn with changes opens a run like yours, from the override; then it is spent', async () => {
+  const w = world('override', { reviewer: [{}] })
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setBaseOverride('e1', 'app:1:4', [{ repo: 'app', commit: 'onto1' }])
+  assert.deepEqual(overridesOf(w), { 'app:1:4': [{ repo: 'app', commit: 'onto1' }] }, 'durable in the RPM journal dir')
+  dpmTurn(w, 'app:1:4')
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'onto1' }], 'the full PR diff, not the checkpoint')
+  assert.deepEqual(overridesOf(w), {}, 'spent by its turn')
+  // The next turn of yours starts from the usual base again.
+  w.userTurn()
+  await w.until((x) => x.run === 2, 'run 2')
+  assert.equal(w.state().journal[0].base[0].commit, 'c0ffee')
+})
+
+test('base override: another key does not use it; a dpm turn without one uses the checkpoint; it survives a restart', async () => {
+  const w = world('override-keys', { reviewer: [{}, {}] })
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setBaseOverride('e1', 'app:1:9', [{ repo: 'app', commit: 'onto9' }])
+  dpmTurn(w, 'app:1:8')
+  let s = await w.rest()
+  assert.equal(s.journal[0].base[0].commit, 'c0ffee', 'a dpm turn without an override: the checkpoint, like yours')
+  assert.deepEqual(overridesOf(w), { 'app:1:9': [{ repo: 'app', commit: 'onto9' }] }, 'kept for its own key')
+  w.rpm.stop()
+  await w.boot() // a restart between setBaseOverride and the turn
+  dpmTurn(w, 'app:1:9')
+  s = await w.until((x) => x.run === 2 && ['passed', 'called', 'ended'].includes(x.status.phase), 'run 2 rests')
+  assert.equal(s.journal[0].base[0].commit, 'onto9')
+  assert.deepEqual(overridesOf(w), {})
+})
+
+test('base override: a dpm turn without changes, or with RPM off, opens nothing and spends it', async () => {
+  const w = world('override-nochange')
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setBaseOverride('e1', 'k1', [{ repo: 'app', commit: 'x' }])
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'dpm', key: 'k1', outcome: 'no_changes', tools: [] })
+  await w.rpm.setBaseOverride('e1', 'k2', [{ repo: 'app', commit: 'y' }])
+  // A limited turn is no boundary: its continue carries the key, so the override stays.
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'dpm', key: 'k2', outcome: 'limited', tools: [] })
+  await eventually(() => !overridesOf(w)?.k1, 'k1 spent')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(overridesOf(w), { k2: [{ repo: 'app', commit: 'y' }] })
+  assert.equal(w.rpm.runs('e1').length, 0)
+  await w.rpm.setConfig('e1', { enabled: false })
+  dpmTurn(w, 'k2')
+  await eventually(() => overridesOf(w) && !overridesOf(w).k2, 'k2 spent')
+  assert.equal(w.rpm.runs('e1').length, 0, 'RPM off: no run')
+  assert.deepEqual(overridesOf(w), {})
+})
+
+test('base override: a dpm turn inside a live run is not journaled as yours; refusals', async () => {
+  const w = world('override-live', { reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }], executor: ['hang'] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'executor' && w.pending, 'executor step sent')
+  const before = w.state().journal.length
+  dpmTurn(w, 'app:1:5')
+  const handled = w.last.e1.turnId
+  await eventually(() => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(w.root, 'w', 't', 'rpm', 'e1', 'dpm-turn.json'), 'utf8')).turnId === handled
+    } catch {
+      return false
+    }
+  }, 'RPM handled the fix')
+  assert.equal(w.state().journal.length, before, 'no turn entry')
+  w.pending()
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  await assert.rejects(w.rpm.setBaseOverride('e1', '', [{ repo: 'app', commit: 'x' }]), /message key/)
+  await assert.rejects(w.rpm.setBaseOverride('e1', 'k', []), /non-empty/)
+  await assert.rejects(w.rpm.setBaseOverride('e1', 'k', [{ repo: 'app' }]), /non-empty/)
+  await assert.rejects(w.rpm.setBaseOverride('nobody', 'k', [{ repo: 'app', commit: 'x' }]), /no such session/)
+})
+
+test('F11 · a DPM fix that settled while RPM was down is replayed on recovery, from its override, once', async () => {
+  const w = world('override-replay', { reviewer: [{}] })
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setBaseOverride('e1', 'app:2:4', [{ repo: 'app', commit: 'onto2' }])
+  w.rpm.stop() // the app goes down…
+  dpmTurn(w, 'app:2:4') // …and the fix settles: only lastSettled has it
+  assert.equal(w.rpm.runs('e1').length, 0)
+  await w.boot()
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(s.journal[0].turnId, w.last.e1.turnId)
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'onto2' }], 'from the override')
+  assert.deepEqual(overridesOf(w), {})
+  w.rpm.stop()
+  await w.boot()
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(w.rpm.runs('e1').length, 1, 'not replayed twice')
+})
+
+test('F11 · a DPM turn RPM already handled is not replayed: one that opened nothing, one inside a live run', async () => {
+  const w = world('dpm-seen', { reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }], executor: ['hang'] })
+  await w.boot()
+  // RPM off: the fix opens nothing, and a later restart with RPM on does not open a run for it.
+  const seenOf = () => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(w.root, 'w', 't', 'rpm', 'e1', 'dpm-turn.json'), 'utf8')).turnId
+    } catch {
+      return undefined
+    }
+  }
+  dpmTurn(w, 'app:3:1')
+  await eventually(() => seenOf() === w.last.e1.turnId, 'the first fix handled')
+  await w.rpm.setConfig('e1', CFG)
+  w.rpm.stop()
+  await w.boot()
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(w.rpm.runs('e1').length, 0)
+  // A fix inside a live run, then the run ends: no replay after a restart.
+  w.userTurn()
+  await w.until((s) => s.status.phase === 'executor' && w.pending, 'executor step sent')
+  dpmTurn(w, 'app:3:2')
+  const inLive = w.last.e1
+  await eventually(() => seenOf() === inLive.turnId, 'handled inside the live run')
+  w.pending()
+  await w.rest()
+  assert.equal(w.rpm.runs('e1').length, 1)
+  w.last.e1 = inLive // as if it were the session's last settled turn at the restart
+  w.rpm.stop()
+  await w.boot()
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(w.rpm.runs('e1').length, 1, 'no run replayed for it after the run ended')
+})

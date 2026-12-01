@@ -65,6 +65,10 @@ export interface RpmHost {
   agentName?: (agent: string) => string
   InfoDot: ComponentType<{ text: string }>
   ReviewerFields: ComponentType<ReviewerFieldsProps>
+  /** A slot under the status line of the executor's last run while it has
+   *  passed: what the app shows there (DPM's Approve, docs/requirements-
+   *  delivery.md §12 UI). rpm/ui knows nothing of it; none = nothing shown. */
+  Passed?: ComponentType<{ executor: string }> | undefined
 }
 
 const HostContext = createContext<RpmHost | null>(null)

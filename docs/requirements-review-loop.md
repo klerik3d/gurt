@@ -2,7 +2,14 @@
 
 Status: **removed — superseded by RPM** (review process manager). The code
 was cut out in RPM task 1; the last commit that has it is `debb2ce`. Kept for
-history only — nothing here describes the current code.
+history only — nothing here describes the current code. **Its delivery parts
+are superseded by [requirements-delivery.md](requirements-delivery.md)** (DPM,
+the delivery process manager): §6 Delivery, the `delivering` phase and its
+`deliver` intents (§5.2, §8), "Manual approval" (§13), and the rule that
+nothing is ever merged on a forge. DPM commits from the marked trees, pushes,
+opens and watches the PR, sends fixes back, and merges through a per-repo
+queue only with `autoMerge`; its approval is DPM's own (`approve` in the
+delivery's journal), not `approvals.json`.
 
 This document is a work order for an implementing agent. Read
 `architecture.md` first. The decisions in it are the owner's unless marked
@@ -570,6 +577,10 @@ partial delivery on a takeover, which the rule forbids.
 
 ## 6. Delivery
 
+> **Superseded** by [requirements-delivery.md](requirements-delivery.md) (DPM).
+> Kept for history: DPM's design took the idempotent steps and the tree-bound
+> approval from here, not the code.
+
 Host side only; no credential ever enters a container. Only on a clean result
 (green check, `approve`), after re-checking that the hash is still
 `reviewedHash` (else `tree-moved`) and that every changed write repo has a
@@ -1062,6 +1073,10 @@ ones easy to get wrong.
 
 
 #### Manual approval
+
+> **Superseded** by DPM's approval (requirements-delivery.md §4.1): an
+> `approve {head, tree}` entry in the open delivery's journal, of the
+> undelivered diff, shown in the Diff view and under a passed review.
 
 - **The owner's request.** An optional step of manual approval, on by default whenever the loop is. The user approves the uncommitted changes in the Diff view; any change drops the approval. Approved: the loop goes on as before. Not approved: the loop says so in the chat, with a link into the Diff view, and waits; the approval lets it go on.
 - **Where it sits.** Between a clean verdict and the first delivery step: an `approve` whose plan ships something (`whenClean` is not `notify`) goes to the new phase **`approving`** unless every repo of the plan is approved as it is now; else to `delivering`, as before. With `notify` nothing ships, so nothing is asked.

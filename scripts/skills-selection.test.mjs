@@ -98,7 +98,7 @@ const persisted = async (id) =>
  * itself is async, so waiting a fixed delay is a race the moment the machine is
  * busy — which it always is here, `node --test` running every file at once.
  */
-const eventually = async (check, deadlineMs = 5000) => {
+const eventually = async (check, deadlineMs = 30_000) => {
   const until = Date.now() + deadlineMs
   for (;;) {
     try {

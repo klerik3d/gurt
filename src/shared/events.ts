@@ -195,4 +195,7 @@ export interface DomainEvents {
   /** RPM's state of an executor's run changed (`Rpm.onChange`, t3v2 §3.2):
    *  the renderer re-reads `rpmState`. */
   rpm: { executor: string; run: number }
+  /** DPM's state of a unit changed (`Dpm.onChange`, docs/requirements-delivery.md
+   *  §12): the renderer re-reads `dpmState`, `dpmUnits` or `dpmQueue`. */
+  dpm: { ws: string; task: string; repo: string }
 }

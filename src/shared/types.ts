@@ -4,6 +4,7 @@ import type { ProactiveAgentView, ProactiveConfig, ProactiveOrigin } from './pro
 import type { PendingWake, WakeOrigin, WatcherConfig, WatcherState, WatcherView } from './watchers'
 import { sanitizeDomainPolicy, type DomainPolicy } from './proxy'
 import type { RpmChatLine, SettledTurn } from '../rpm/core'
+import type { DpmChatLine } from '../dpm/core'
 
 /** How much of an MCP server's toolset the agent may use. */
 export type McpMode = 'read-only' | 'full'
@@ -781,6 +782,10 @@ export interface SessionInfo {
    *  executor it reviews and the step key that created it (how a restart
    *  finds it instead of creating another). */
   reviewerOf?: { executor: string; key: string } | undefined
+  /** Present only on an executor DPM drafted for a fix (docs/requirements-
+   *  delivery.md §5.4): the session it copies and the key that made it (how a
+   *  second call finds it instead of drafting another). Not carried by copies. */
+  dpmDraft?: { from: string; key: string } | undefined
 }
 
 /**
@@ -911,6 +916,15 @@ export interface ChatSystem {
   text: string
   /** An RPM handoff line (t3v2 §10.2); `text` is its short form. */
   rpm?: RpmChatLine
+  /** A DPM line (docs/requirements-delivery.md §12). On a DPM message that
+   *  opened a turn, `text` is the message as the agent got it (tokenized) and
+   *  the line carries no `text` of its own. */
+  dpm?: DpmChatLine
+  /** A DPM message's logical turn (`SettledTurn.turnId`): what
+   *  `userPrompts`/`checkpointBefore` key on, as on a user message. */
+  turn?: string
+  /** The write clones' snapshot taken right before that DPM message was sent. */
+  checkpoint?: { repo: string; commit: string }[]
 }
 
 export interface PermissionOption {
@@ -953,7 +967,7 @@ export type SessionLogRecord =
       seq: number
       type: 'patch'
       id: number
-      patch: { status?: string; title?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[] }
+      patch: { status?: string; title?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
     }
   /** Rewind: every entry with an id above `afterId` is dropped from the fold.
    *  The file stays append-only — the rewound tail is still on disk, and later
@@ -1210,9 +1224,19 @@ export interface PersistedPrompt {
   images?: PromptImage[] | undefined
   auto?: boolean | undefined
   /** Who queued an `auto` prompt, when it was not gurt's own plain "continue". */
-  origin?: { limit: true; of: 'wake' | 'user' } | WakeOrigin | { rpm: string; line?: RpmChatLine | undefined } | undefined
+  origin?: { limit: true; of: 'wake' | 'user' } | WakeOrigin | { rpm: string; line?: RpmChatLine | undefined } | { dpm: string; line?: DpmChatLine | undefined } | undefined
   /** The "continue" of a cut executor/reviewer turn (`PendingPrompt.continues`). */
   continues?: true | undefined
+}
+
+/** A DPM turn in flight (requirements-delivery.md §5.4): the fix's key, the
+ *  chat entry of its message (once it has one), and whether that message (with
+ *  its checkpoint) is on disk and went out to the agent. Recorded when the queue
+ *  takes the message, in the same step as `dpmTaken`. */
+export interface DpmInFlight {
+  key?: string | undefined
+  entry?: number | undefined
+  delivered?: true | undefined
 }
 
 export interface PersistedSession {
@@ -1236,11 +1260,15 @@ export interface PersistedSession {
   turnSeq?: number | undefined
   /** A limited executor/reviewer turn its "continue" carries on (origin, RPM
    *  key, accepted calls) — `Session.carry`. */
-  carry?: { origin: 'user' | 'rpm' | 'other'; key?: string | undefined; tools?: { name: string; payload: unknown }[] | undefined } | undefined
+  carry?: { origin: 'user' | 'rpm' | 'dpm' | 'other'; key?: string | undefined; tools?: { name: string; payload: unknown }[] | undefined; entry?: number | undefined } | undefined
   /** Keys of the RPM messages (`SessionsPort.send`) the queue handed to a turn,
    *  oldest first, the last `RPM_TAKEN_MAX` — `sent(id, key)` answers `taken`
    *  for them. Written beside `interrupted`. */
   rpmTaken?: string[] | undefined
+  /** The same for DPM's messages (`dpm` origin): `sent(id, key)` → `taken`. */
+  dpmTaken?: string[] | undefined
+  /** The DPM turn in flight (`Session.dpmInFlight`). */
+  dpmInFlight?: DpmInFlight | undefined
   /** A reviewer's start line (`createReviewer`): its start prompt shows as it. */
   startLine?: RpmChatLine | undefined
   /** Legacy pre-log format; migrated to the JSONL log on restore. */
@@ -1321,14 +1349,19 @@ export const isDelivered = (r: RepoChanges): boolean =>
 /**
  * What a diff view reads. `uncommitted` is the working tree against HEAD (the
  * Changes panel's Uncommitted block); `commit` is one thread commit against its
- * parent. Nothing else is diffable — these are exactly the two things the
- * panel already renders.
+ * parent. `tree` is a delivery's undelivered diff (docs/requirements-delivery.md
+ * §4.1, T13): the commit `from` (the delivery's tip; '' = none yet, the empty
+ * tree) against the git tree `tree` DPM read of the working tree — the exact
+ * tree Approve approves, not the files on disk now.
  */
-export type DiffTarget = { kind: 'uncommitted' } | { kind: 'commit'; sha: string }
+export type DiffTarget =
+  | { kind: 'uncommitted' }
+  | { kind: 'commit'; sha: string }
+  | { kind: 'tree'; from: string; tree: string }
 
 /** A target as one string, for keying per-diff state (the working tree vs. one commit). */
 export const targetKey = (t: DiffTarget): string =>
-  t.kind === 'commit' ? `commit:${t.sha}` : 'uncommitted'
+  t.kind === 'commit' ? `commit:${t.sha}` : t.kind === 'tree' ? `tree:${t.from}..${t.tree}` : 'uncommitted'
 
 /**
  * The two sides of one file, as whole content. Line alignment, folding and

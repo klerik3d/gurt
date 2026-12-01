@@ -122,8 +122,9 @@ export interface SettledTurn {
   sessionId: string
   /** `<sessionId>:<n>`, numbers are never reused. */
   turnId: string
-  origin: 'user' | 'rpm' | 'other'
-  /** When the turn was started by a `send` message. */
+  /** `dpm`: started by a message of DPM's (docs/requirements-delivery.md §5.4); RPM treats it like a turn of yours. */
+  origin: 'user' | 'rpm' | 'dpm' | 'other'
+  /** When the turn was started by a `send` message (RPM's or DPM's). */
   key?: string
   /** limited: the turn was cut by a plan limit and will continue by itself — not a boundary. */
   outcome: TurnOutcome | 'limited'

@@ -1,0 +1,5 @@
+[
+  { "headRefName": "feat/x", "isCrossRepository": true, "number": 31, "state": "OPEN", "url": "https://github.com/acme/app/pull/31" },
+  { "headRefName": "feat/x", "isCrossRepository": false, "number": 17, "state": "OPEN", "url": "https://github.com/acme/app/pull/17" },
+  { "headRefName": "feat/x", "isCrossRepository": false, "number": 12, "state": "MERGED", "url": "https://github.com/acme/app/pull/12" }
+]

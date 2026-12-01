@@ -3,8 +3,9 @@ import type { ScopeLabel } from '../../../shared/proactive'
 import { scopeWantsUser, type ScopeStatus } from '../scopeStatus'
 import { Icon, type IconName } from './icons'
 import { LabelTag } from './tags'
+import { DeliveryBadge, type ScopeBadge as DeliveryScopeBadge } from '../../../dpm/ui'
 
-export function ScopeRow({ name, open, selected, cursor, status, label, editing, children, onSelect, onToggle, ...attributes }: {
+export function ScopeRow({ name, open, selected, cursor, status, label, delivery, editing, children, onSelect, onToggle, ...attributes }: {
   name: string
   open: boolean
   selected: boolean
@@ -12,6 +13,8 @@ export function ScopeRow({ name, open, selected, cursor, status, label, editing,
   /** The status strip; absent where the row has none (the archive). */
   status?: ScopeStatus | undefined
   label?: ScopeLabel | undefined
+  /** The scope's open deliveries, as one badge (docs/requirements-delivery.md §12 UI, T14). */
+  delivery?: DeliveryScopeBadge | undefined
   editing?: boolean
   children?: ReactNode
   onSelect: () => void
@@ -29,6 +32,7 @@ export function ScopeRow({ name, open, selected, cursor, status, label, editing,
     {children ?? <>
       <span className="sb-task-name">{name}</span>
       <span className="spacer" />
+      <DeliveryBadge badge={delivery} />
       {label && <LabelTag label={label} />}
       {status && <ScopeStrip status={status} />}
     </>}

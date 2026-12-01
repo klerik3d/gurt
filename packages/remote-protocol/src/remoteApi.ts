@@ -3,8 +3,9 @@
 // exists here because a screen of the app needs it (design-mobile-app.md §7),
 // and a `GurtApi` method that is not listed is simply unreachable.
 //
-// Phase 1 only. Phase 2 and 3 methods are added when they are built; each one
-// is feature-detected from `RemoteHello.methods`.
+// Phase 1, plus the deliveries (DPM, Gurt's docs/requirements-delivery.md §12).
+// Phase 2 and 3 methods are added when they are built; each one is
+// feature-detected from `RemoteHello.methods`.
 //
 // Conventions:
 // - params are always an object of named parameters (`{}` when there are none);
@@ -193,6 +194,85 @@ export interface RemoteInboxItem {
   read: boolean
 }
 
+// --------------------------------------------------------------- deliveries
+
+// The delivery process manager (DPM): it commits, pushes, opens a PR and
+// merges a scope's changes per repo. A unit is (workspace, scope, repo); its
+// deliveries are numbered from 1. These mirror Gurt's `Dpm` interface.
+
+export type RemoteDeliveryMethod = 'pr' | 'local'
+export type RemoteDeliveryCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
+export type RemoteDeliveryEnd = 'merged' | 'closed' | 'stopped' | 'scope-deleted' | 'archived'
+
+/** An executor session's delivery settings. */
+export interface RemoteDeliveryConfig {
+  deliver: boolean
+  /** The marks a change needs before it is delivered. */
+  requires: { review: boolean; approve: boolean }
+  /** Open the PR as a draft. */
+  draft: boolean
+  /** Merge through the repo's queue; refused without a required mark. */
+  autoMerge: boolean
+  /** 1..5: fix messages per delivery before the user is called. */
+  fixAttempts: number
+}
+
+/** `delivery.setConfig`: the fields to change; `requires` may be partial. */
+export interface RemoteDeliveryConfigPatch {
+  deliver?: boolean
+  requires?: { review?: boolean; approve?: boolean }
+  draft?: boolean
+  autoMerge?: boolean
+  fixAttempts?: number
+}
+
+/** One repo of a scope that has any delivery: its last one. */
+export interface RemoteDeliveryUnit {
+  workspace: string
+  scope: string
+  repo: string
+  method: RemoteDeliveryMethod
+  /** The delivery's number. */
+  n: number
+  /** Not ended. */
+  open: boolean
+  /** One line with the reason: what it does or waits for. */
+  status: string
+  pr?: { number: number; url: string }
+  /** The last poll's checks in a few words. */
+  checks?: string
+}
+
+/** `delivery.get`: one delivery. */
+export interface RemoteDelivery extends RemoteDeliveryUnit {
+  ended?: RemoteDeliveryEnd
+  paused: boolean
+  /** It waits for the user, and why (a reason code: `ci-timeout`, `external`, …). */
+  called?: string
+  /** The working tree differs from what is delivered. */
+  undelivered: boolean
+  /** Why the undelivered changes are, or are not, ready to deliver. */
+  coverage?: string
+  /** Approve is allowed now. */
+  canApprove: boolean
+  /** The approval is of the working tree as it is now: withdrawing is offered. */
+  approvalHolds: boolean
+  /** The commit the approval's diff starts from; the working tree is its other end. */
+  tip: string
+}
+
+/** `delivery.queue`: a workspace's merge queues and its open deliveries. */
+export interface RemoteDeliveryQueue {
+  workspace: string
+  repos: {
+    repo: string
+    paused: boolean
+    /** `<scope>#<n>`, in queue order. */
+    order: string[]
+  }[]
+  open: RemoteDeliveryUnit[]
+}
+
 // ----------------------------------------------------------------- the API
 
 /** Phase 1 of the remote API (§7.2). */
@@ -219,14 +299,46 @@ export interface RemoteApi {
   'inbox.markRead'(params: { ids: string[] } | { all: true }): Promise<null>
   /** The calling device removes itself (remote-access §5.3). */
   'host.unpair'(params: NoParams): Promise<null>
+
+  // Deliveries (DPM).
+  /** An executor's delivery settings (a draft's too). */
+  'delivery.config'(params: { sessionId: string }): Promise<RemoteDeliveryConfig>
+  /** Refuses `autoMerge` without a required mark. */
+  'delivery.setConfig'(params: { sessionId: string; patch: RemoteDeliveryConfigPatch }): Promise<null>
+  /** The scope's deliveries: one per repo that has any. */
+  'delivery.units'(params: { workspace: string; scope: string }): Promise<{ units: RemoteDeliveryUnit[] }>
+  /** `n` omitted: the last delivery. `null` when there is none. */
+  'delivery.get'(params: { workspace: string; scope: string; repo: string; n?: number }): Promise<RemoteDelivery | null>
+  /** Approve the repo's working tree for delivery (`on`), or withdraw the
+   *  approval. Approving needs `confirm: true` (`-32011`): it is the human
+   *  mark that lets the changes be committed, pushed and merged. */
+  'delivery.approve'(params: {
+    workspace: string
+    scope: string
+    repo: string
+    on: boolean
+    comment?: string
+    confirm?: boolean
+  }): Promise<null>
+  'delivery.command'(params: {
+    workspace: string
+    scope: string
+    repo: string
+    command: RemoteDeliveryCommand
+    comment?: string
+  }): Promise<null>
+  'delivery.queue'(params: { workspace: string }): Promise<RemoteDeliveryQueue>
+  /** `item`: `<scope>#<n>`; `to`: its new 0-based place. */
+  'delivery.queueMove'(params: { workspace: string; repo: string; item: string; to: number }): Promise<null>
+  'delivery.queuePause'(params: { workspace: string; repo: string; paused: boolean }): Promise<null>
 }
 
 export type RemoteMethod = keyof RemoteApi
 export type RemoteParams<M extends RemoteMethod> = Parameters<RemoteApi[M]>[0]
 export type RemoteResult<M extends RemoteMethod> = Awaited<ReturnType<RemoteApi[M]>>
 
-/** Every phase 1 method. A unit test pins this list, so adding a method is a
- *  deliberate diff (remote-access §6.2). */
+/** Every method: phase 1 and the deliveries. A unit test pins this list, so
+ *  adding a method is a deliberate diff (remote-access §6.2). */
 export const REMOTE_API_METHODS = [
   'tree.get',
   'session.get',
@@ -237,7 +349,16 @@ export const REMOTE_API_METHODS = [
   'permission.answer',
   'inbox.list',
   'inbox.markRead',
-  'host.unpair'
+  'host.unpair',
+  'delivery.config',
+  'delivery.setConfig',
+  'delivery.units',
+  'delivery.get',
+  'delivery.approve',
+  'delivery.command',
+  'delivery.queue',
+  'delivery.queueMove',
+  'delivery.queuePause'
 ] as const satisfies readonly RemoteMethod[]
 
 // Compile-time: the list names every method of the interface.
@@ -261,6 +382,9 @@ export interface RemoteEvents {
   'notification-read': { ids: string[] }
   /** Sent before Gurt closes streams with reason 5. */
   'host-state': { state: HostState }
+  /** A delivery unit changed: refetch `delivery.get`, `delivery.units` or
+   *  `delivery.queue`. */
+  'delivery-changed': { workspace: string; scope: string; repo: string }
 }
 
 export type RemoteEventName = keyof RemoteEvents
@@ -271,7 +395,8 @@ export const REMOTE_EVENTS = [
   'session-log',
   'notification',
   'notification-read',
-  'host-state'
+  'host-state',
+  'delivery-changed'
 ] as const satisfies readonly RemoteEventName[]
 
 type _EventsExhaustive = Exclude<RemoteEventName, (typeof REMOTE_EVENTS)[number]> extends never ? true : never

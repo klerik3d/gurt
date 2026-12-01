@@ -39,6 +39,7 @@ import { nestReviews, sortTasks, type ScopeListController } from '../useScopeLis
 import { ScopeFilter, ScopeFocusToggle, ScopeSort } from './ScopeControls'
 import { useScopeAnchor } from '../scopeAnchor'
 import { ScopeRow } from './ScopeRow'
+import { useScopeBadges } from '../../../dpm/ui'
 import type { ScopeStatus } from '../scopeStatus'
 import { scopeNameInput } from '../../../shared/scopeName'
 import {
@@ -200,6 +201,7 @@ export function Sidebar({
   /** Owner of every task in `tasks`. Empty only when there is no workspace, and
    *  then `tasks` is empty too, so nothing below ever reads the empty string. */
   const wsName = wsData?.name ?? ''
+  const deliveryBadges = useScopeBadges(wsData ? wsName : null)
   const scopeNames = scopeNamesOf(wsData)
   const taskDraft = scopeNameInput(taskDraftName, scopeNames)
   /** The scope the selection lives in — the row a mode switch must not move. */
@@ -829,6 +831,7 @@ export function Sidebar({
                 cursor={cursorKey === rowKey(row)}
                 status={scopeStatuses[tkey]}
                 label={task.origin?.label}
+                delivery={deliveryBadges.get(task.name)}
                 editing={!!editing}
                 onSelect={() => { moveTo(row); treeRef.current?.focus() }}
                 onToggle={() => setCollapse(wsName, task.name, !isCollapsed)}

@@ -178,7 +178,13 @@ export function createAdminSurface(kernel: Kernel): AdminSurface {
     // A review run is read only for an executor in the bound workspace.
     rpmRuns: async (id) => kernel.rpm.runs(ownSession(ws, id)),
     rpmState: async (id, run) => kernel.rpm.state(ownSession(ws, id), run),
-    rpmConfig: async (id) => kernel.rpm.config(ownSession(ws, id))
+    rpmConfig: async (id) => kernel.rpm.config(ownSession(ws, id)),
+    // Deliveries: a session's settings only for one in the bound workspace;
+    // the scope and queue reads take the bound `ws`.
+    dpmConfig: async (id) => kernel.dpm.config(ownSession(ws, id)),
+    dpmUnits: async (w, task) => kernel.dpm.units(w, task),
+    dpmState: async (w, task, repo, n) => kernel.dpm.state(w, task, repo, n),
+    dpmQueue: async (w) => kernel.dpm.queue(w)
   })
 
   const writes = createAdminWrites(kernel)

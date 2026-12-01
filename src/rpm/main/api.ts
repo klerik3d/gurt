@@ -61,6 +61,10 @@ export interface Rpm {
   marks(executor: string): ReviewMark[]
   /** The tree now matches the marked one. */
   markHolds(mark: ReviewMark): Promise<boolean>
+  /** DPM (requirements-delivery.md §5.4): the run that the executor's turn started by message `key` opens reviews
+   *  from these commits (per repo; other repos keep the usual base). Durable before it resolves; dropped once a
+   *  turn with that key settles, whether or not it opened a run. */
+  setBaseOverride(executor: string, key: string, base: { repo: string; commit: string }[]): Promise<void>
   onChange(fn: (e: { executor: string; run: number }) => void): () => void
 }
 

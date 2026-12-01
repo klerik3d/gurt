@@ -8,8 +8,13 @@
 // by being added to the package's `RemoteApi`, never by default.
 import type { NotificationType as GurtNotificationType } from './notifications'
 import type { SessionRole, SessionStatus } from './types'
+import type { DpmCommand, DpmConfig, EndReason, Method } from '../dpm/core'
 import type {
   NotificationType,
+  RemoteDeliveryCommand,
+  RemoteDeliveryConfig,
+  RemoteDeliveryEnd,
+  RemoteDeliveryMethod,
   RemoteSessionRole,
   RemoteSessionStatus
 } from '../../packages/remote-protocol/src/index'
@@ -35,6 +40,15 @@ type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
 const _notificationTypes: Same<NotificationType, GurtNotificationType> = true
 const _statuses: Same<RemoteSessionStatus, SessionStatus> = true
 const _roles: Same<RemoteSessionRole, SessionRole> = true
+// DPM's vocabularies (docs/requirements-delivery.md §10, §12).
+const _deliveryMethods: Same<RemoteDeliveryMethod, Method> = true
+const _deliveryCommands: Same<RemoteDeliveryCommand, DpmCommand> = true
+const _deliveryEnds: Same<RemoteDeliveryEnd, EndReason> = true
+const _deliveryConfig: Same<RemoteDeliveryConfig, DpmConfig> = true
 void _notificationTypes
 void _statuses
 void _roles
+void _deliveryMethods
+void _deliveryCommands
+void _deliveryEnds
+void _deliveryConfig

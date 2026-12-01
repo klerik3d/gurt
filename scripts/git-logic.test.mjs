@@ -191,6 +191,10 @@ test('github forge provider (§7)', async () => {
   assert.equal(fe.GH_HOST, undefined)
   const fee = await p.forgeEnv({ ...tok, data: { secret: 'SEC' } }, 'ghe.corp.com')
   assert.equal(fee.GH_HOST, 'ghe.corp.com')
+  // gh takes an Enterprise Server host's token from GH_ENTERPRISE_TOKEN; github.com and ghe.com use GH_TOKEN.
+  assert.equal(fee.GH_ENTERPRISE_TOKEN, 'SEC')
+  assert.equal(fe.GH_ENTERPRISE_TOKEN, undefined)
+  assert.equal((await p.forgeEnv(tok, 'acme.ghe.com')).GH_ENTERPRISE_TOKEN, undefined)
   // A kind that cannot serve the forge API resolves to nothing, never to a
   // partial env the caller might use anyway.
   const ambient = await p.forgeEnv({ id: 'h', label: 'h', kind: 'git-host', hosts: [], data: {} }, 'github.com')

@@ -1,0 +1,58 @@
+// The app's side of dpm/ui (docs/requirements-delivery.md §12 UI): IPC, the
+// scope's sessions from the tree, the link into the Diff view and the app
+// components the Delivery block uses but may not import. One host for the
+// whole window: what it answers depends on the tree, not on a pane.
+import { useMemo, type ReactNode } from 'react'
+import { DpmHostProvider, type DpmHost, type DpmSession } from '../../../dpm/ui'
+import { sessionRole, writeRepos, type DiffTarget, type SessionInfo, type Tree } from '../../../shared/types'
+import { InfoDot } from './icons'
+import { confirmDialog } from '../dialog'
+
+const asSession = (ws: string, task: string, s: SessionInfo): DpmSession => ({
+  id: s.id,
+  title: s.title || s.id,
+  ws,
+  task,
+  executor: sessionRole(s) === 'executor',
+  writeRepos: writeRepos(s)
+})
+
+export function DeliveryHost({
+  tree,
+  openDiff,
+  openScope,
+  children
+}: {
+  tree: Tree | null
+  /** The scope's Diff view on this file of this target. */
+  openDiff: (ws: string, task: string, repo: string, path: string, target: DiffTarget) => void
+  /** The scope's pane (its Delivery section). */
+  openScope: (ws: string, task: string) => void
+  children: ReactNode
+}) {
+  const host = useMemo<DpmHost>(() => {
+    const byId = new Map<string, DpmSession>()
+    const byScope = new Map<string, DpmSession[]>()
+    for (const w of tree?.workspaces ?? [])
+      for (const t of w.tasks) {
+        const list = t.sessions.map((s) => asSession(w.name, t.name, s))
+        byScope.set(JSON.stringify([w.name, t.name]), list)
+        for (const s of list) byId.set(s.id, s)
+      }
+    return {
+      api: window.gurt,
+      session: (id) => byId.get(id),
+      scopeSessions: (ws, task) => byScope.get(JSON.stringify([ws, task])) ?? [],
+      workspaceRepos: (ws) => tree?.workspaces.find((w) => w.name === ws)?.repos.map((r) => r.name) ?? [],
+      openDiff,
+      // Main's window-open handler sends a web link to the browser.
+      openUrl: (url) => {
+        if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener')
+      },
+      openScope,
+      confirm: (text, opts) => confirmDialog(text, opts),
+      InfoDot
+    }
+  }, [tree, openDiff, openScope])
+  return <DpmHostProvider host={host}>{children}</DpmHostProvider>
+}

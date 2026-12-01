@@ -193,7 +193,8 @@ test('the network switch needs only the proxy scope — it runs while the check 
   const { result, settleProxy, settlePrepare } = run('s2')
   settleProxy()
   // the switch is a few async docker calls; wait for it without settling the check
-  for (let i = 0; i < 200 && attached().join() !== 'gurt-s-s2'; i++) await new Promise((r) => setTimeout(r, 10))
+  // (by the clock, not a count of timers: a busy machine stretches each 10ms wait)
+  for (const end = Date.now() + 30_000; Date.now() < end && attached().join() !== 'gurt-s-s2'; ) await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(attached(), ['gurt-s-s2'], 'switched with the check still pending — no open-network hold-up')
   settlePrepare()
   const runtime = await result

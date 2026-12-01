@@ -7,13 +7,17 @@ import { writeJsonDurable, syncDirectory } from './durableWrite'
 import type { Kernel } from './kernel'
 import * as store from './store'
 import { packScope, unpackScope } from './archiveFormat'
-import { applyLog, isActionable, type ChatEntry } from '../shared/types'
+import { applyLog, isActionable, sessionRole, type ChatEntry } from '../shared/types'
 import { canAutoArchive, normalizeArchiveSettings, type ArchiveSettings, type ScopeArchive } from '../shared/archive'
 import { getTaskChanges, withTaskChangesPaused } from './changes'
 import { createLogger, dropSessionLog } from './log'
 import { revealTokens, type PiiTable } from '../shared/pii'
 
 const log = createLogger('archive')
+
+/** An executor's DPM config inside a scope directory (or an archive's staging dir): `<scope>/dpm/sessions/<id>.json`
+ *  (docs/requirements-delivery.md §12). */
+const dpmConfigPath = (scopeDir: string, sessionId: string): string => path.join(scopeDir, 'dpm', 'sessions', `${sessionId}.json`)
 const compress = promisify(gzip)
 const decompress = promisify(gunzip)
 const root = () => path.join(store.gurtRoot, '.archives')
@@ -167,6 +171,9 @@ export class ArchiveManager {
           // TODO(rpm): a live run between steps should be closed with `end archived` here.
           if (this.kernel.rpm.stepRunning(ws, task))
             throw new Error('A review step is running in this scope; wait for it or stop the review before archiving')
+          // A delivery step (commit, push, a merge, …) too (docs/requirements-delivery.md §12).
+          if (this.kernel.dpm.stepRunning(ws, task))
+            throw new Error('A delivery step is running in this scope; wait for it or stop the delivery before archiving')
           if (automatic && !(await this.eligible(ws, task))) throw new Error('Scope is no longer eligible for auto-archive')
           this.kernel.terminals.dropScope(ws, task)
           this.report('Stopping containers…')
@@ -184,9 +191,16 @@ export class ArchiveManager {
           }
           await fs.mkdir(root(), { recursive: true, mode: 0o700 })
           const temp = `${dataFile(meta.id)}.tmp`
+          let deliveriesEnded = false
           try {
             this.report('Saving chats…')
             await this.savePreviews(meta)
+            // §4.3: the scope's deliveries end `archived` before its files are
+            // packed, so a restore brings them back ended. DPM holds the scope
+            // still and decides the refusal again: a step may have started
+            // since the check above (§12), and then nothing ends.
+            await this.kernel.dpm.endScope(ws, task, 'archived')
+            deliveriesEnded = true
             this.report('Compressing files…', 0)
             meta.originalBytes = await packScope(store.taskDir(ws, task), temp, (bytes) => this.report('Compressing files…', bytes))
             // Validate the full archive before retiring any source data.
@@ -212,7 +226,12 @@ export class ArchiveManager {
             await store.rmTree(retired).catch((e: unknown) => log.warn('archive.cleanup.fail', { err: e }))
             this.kernel.bus.emit('tree.changed', undefined)
             return meta
-          } finally { await this.cleanUncommitted(meta) }
+          } finally {
+            // Archived, or failed after the deliveries ended: DPM reads the
+            // scope again. Failed before: DPM's state of the scope is live, untouched.
+            if (deliveriesEnded) this.kernel.dpm.forget(ws, task)
+            await this.cleanUncommitted(meta)
+          }
         }))
       )
     }, `${ws} / ${task}`)
@@ -244,6 +263,8 @@ export class ArchiveManager {
           throw new Error('Finish or cancel queued and running work in this scope before archiving')
         if (this.kernel.rpm.stepRunning(ws, task))
           throw new Error('A review step is running in this scope; wait for it or stop the review before archiving')
+        if (this.kernel.dpm.stepRunning(ws, task))
+          throw new Error('A delivery step is running in this scope; wait for it or stop the delivery before archiving')
         this.report('Stopping container…')
         await this.kernel.containers.release(sessionId, 'archived')
         await this.kernel.sessions.flushTask(ws, task)
@@ -266,6 +287,12 @@ export class ArchiveManager {
           await fs.mkdir(path.join(staging, 'sessions'))
           await store.appendSessionLog(ws, task, sessionId, [])
           await fs.copyFile(path.join(store.taskDir(ws, task), 'sessions', `${sessionId}.jsonl`), path.join(staging, 'sessions', `${sessionId}.jsonl`))
+          // The executor's delivery settings go along (§3: configuration is per
+          // session): the live file is dropped once the session is gone.
+          if (sessionRole(info) === 'executor') {
+            await fs.mkdir(path.dirname(dpmConfigPath(staging, sessionId)), { recursive: true })
+            await writeJsonDurable(dpmConfigPath(staging, sessionId), this.kernel.dpm.config(sessionId), { mode: 0o600, pretty: false })
+          }
           const history = store.sessionHistoryDir(ws, task, sessionId)
           if (existsSync(history)) await fs.cp(history, path.join(staging, '.multirepo', sessionId, 'history'), { recursive: true, verbatimSymlinks: true })
           await fs.mkdir(path.join(staging, '.multirepo', sessionId), { recursive: true })
@@ -351,6 +378,8 @@ export class ArchiveManager {
         await writeJsonDurable(path.join(staging, 'sessions.json'), stored, { mode: 0o600, pretty: false })
         await this.restoreTables(ws, task, stored.map((r) => r.info.id), staging)
         await fs.rename(staging, destination)
+        // Its `dpm/` came back with it: whatever DPM kept of the name is stale.
+        this.kernel.dpm.forget(ws, task)
         const restored = []
         for (const r of stored) restored.push({ ...r, log: await store.readSessionLog(ws, task, r.info.id) })
         this.kernel.sessions.restore(restored)
@@ -389,10 +418,26 @@ export class ArchiveManager {
         await this.restoreTables(ws, task, [sessionId])
         await store.writeSessions(ws, task, [...await store.readSessions(ws, task), record])
         this.kernel.sessions.restore([{ ...record, log: await store.readSessionLog(ws, task, sessionId) }])
+        await this.restoreDpmConfig(sessionId, staging)
         await this.removeFiles(id)
         this.kernel.bus.emit('tree.changed', undefined)
       } finally { await store.rmTree(staging) }
     })
+  }
+
+  /** A restored executor gets its archived delivery settings back, through DPM (durable, its checks). An archive
+   *  from before T12 has none: the session keeps the defaults. */
+  private async restoreDpmConfig(sessionId: string, staging: string): Promise<void> {
+    let config: unknown
+    try {
+      config = JSON.parse(await fs.readFile(dpmConfigPath(staging, sessionId), 'utf8'))
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return
+      log.warn('archive.dpm-config.fail', { s: sessionId, err: e })
+      return
+    }
+    await this.kernel.dpm.setConfig(sessionId, config as Parameters<Kernel['dpm']['setConfig']>[1])
+      .catch((e: unknown) => log.warn('archive.dpm-config.fail', { s: sessionId, err: e }))
   }
 
   private async eligible(ws: string, task: string): Promise<boolean> {

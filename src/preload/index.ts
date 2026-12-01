@@ -62,7 +62,8 @@ const api: Record<string, unknown> = {
   onMcpFail: subscribe('mcp-fail'),
   onHotkeyCycleWorkspace: subscribe('hotkey-cycle-workspace'),
   onColorScheme: subscribe('color-scheme'),
-  onRpm: subscribe('rpm')
+  onRpm: subscribe('rpm'),
+  onDpm: subscribe('dpm')
 }
 for (const m of API_METHODS) api[m] = (...args: unknown[]) => ipcRenderer.invoke(`api:${m}`, ...args)
 

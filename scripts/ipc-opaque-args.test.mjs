@@ -191,6 +191,16 @@ const SAFE_ARGS = new Set([
   'rpmOverview',
   'rpmSetConfig',
   'rpmCommand',
+  // DPM: a session id, scope/repo names, a delivery number, a queue item
+  // (`<task>#<n>`), a position, a flag, a settings patch of booleans and a
+  // count. Approval and command comments are opaque.
+  'dpmConfig',
+  'dpmSetConfig',
+  'dpmUnits',
+  'dpmState',
+  'dpmQueue',
+  'dpmQueueMove',
+  'dpmQueuePause',
   'envBuildImage',
   // Session and container lifecycle: a session id, sometimes an option id.
   'stopContainer',

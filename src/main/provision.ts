@@ -160,6 +160,9 @@ interface RunOpts {
   /** Container lifecycle steps (build, pull, create, start) are rare, slow and
    *  usually the thing being diagnosed: they trace at INF. Probes stay DBG. */
   level?: 'info' | 'debug'
+  /** Told the exit code before the promise settles — for a caller that accepts several `okCodes` and must
+   *  tell them apart (`git merge-tree` exits 1 on a conflict). */
+  exitCode?: (code: number | null) => void
 }
 
 /** Resolves with the child's stdout; exported for host-git modules (changes.ts). */
@@ -209,6 +212,7 @@ export function run(cmd: string, args: string[], sink: LogSink, opts: RunOpts = 
       err.flush()
       const ok = (opts.okCodes ?? [0]).includes(code ?? -1)
       exited(code, Date.now() - started, ok)
+      opts.exitCode?.(code)
       if (ok) resolve(stdout)
       else reject(new Error(`${cmd} ${args[0]} failed (${code}): ${tail.join(' | ')}`))
     })

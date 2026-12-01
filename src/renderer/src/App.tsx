@@ -7,6 +7,7 @@ import {
   applyLog,
   sessionFlow,
   sessionStatus,
+  type DiffTarget,
   type RepoChanges,
   type InterruptedSession,
   type SessionActivity,
@@ -23,6 +24,8 @@ import { SessionPane } from './components/SessionPane'
 import { TerminalSidebar } from './components/TerminalSidebar'
 import { TaskPane } from './components/TaskPane'
 import { DiffPane } from './components/DiffPane'
+import { DeliveryHost } from './components/DeliveryHost'
+import { DeliveryPane, DeliverySidebar, type DeliverySelection } from '../../dpm/ui'
 import { FilesPane } from './components/FilesPane'
 import { FilesSidebar } from './components/FilesSidebar'
 import { ProactiveSidebar } from './components/ProactiveSidebar'
@@ -69,7 +72,7 @@ export type Selection =
 export const VIEWS = ['work', 'dashboard', 'archive', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
-export const WORK_MODES = ['sessions', 'diff', 'files', 'proactive', 'watchers'] as const
+export const WORK_MODES = ['sessions', 'diff', 'files', 'proactive', 'watchers', 'delivery'] as const
 export type WorkMode = (typeof WORK_MODES)[number]
 
 // Draggable sidebar width, persisted across launches.
@@ -132,6 +135,14 @@ export default function App() {
   const [newProactive, setNewProactive] = useState(false)
   /** The watcher open in the Watchers mode, by name within the workspace. */
   const [watcherName, setWatcherName] = usePreference<string | null>('watcherName', null, z.string().nullable())
+  /** The delivery open in the Delivery mode (docs/requirements-delivery.md §12 UI), within the workspace. */
+  const [deliverySel, setDeliverySel] = usePreference<DeliverySelection | null>(
+    'deliverySelection',
+    null,
+    // With its workspace: a scope of the same name in another workspace is another delivery (review F2). A
+    // value stored without one fails the schema and reads as no selection.
+    z.object({ ws: z.string(), task: z.string(), repo: z.string() }).nullable()
+  )
   const [newWatcher, setNewWatcher] = useState(false)
   const [diffFile, setDiffFile] = usePreference<DiffFileSelection | null>('diffFile', null, diffFileSchema)
   const [settingsSection, setSettingsSection] = usePreference<SettingsSection>('settingsSection', 'environments', z.enum(SETTINGS_SECTIONS))
@@ -340,6 +351,17 @@ export default function App() {
       })
       if (phase === 'ended') refreshChanges(ref.workspace, ref.task)
     })
+    // DPM commits, merges and resets the clone on the host (docs/requirements-delivery.md
+    // §5): recompute the scope's git state after its journal moves, once per burst.
+    const dpmRefresh = new Map<string, ReturnType<typeof setTimeout>>()
+    const offDpm = window.gurt.onDpm(({ ws: dws, task }) => {
+      const key = taskKey(dws, task)
+      clearTimeout(dpmRefresh.get(key))
+      dpmRefresh.set(key, setTimeout(() => {
+        dpmRefresh.delete(key)
+        refreshChanges(dws, task)
+      }, 500))
+    })
     const offLog = window.gurt.onProvisionLog(({ key, line }) => {
       setLogs((prev) => ({ ...prev, [key]: [...(prev[key] ?? []).slice(-500), line] }))
     })
@@ -369,6 +391,8 @@ export default function App() {
       offSession()
       offSessionLog()
       offTurn()
+      offDpm()
+      for (const t of dpmRefresh.values()) clearTimeout(t)
       offLog()
       offNotif()
       offNotifRead()
@@ -973,11 +997,24 @@ export default function App() {
   // the way back to the chat one click.
   const openFile = files.open
   // A notification, clicked: its session; an RPM one leads to the executor's
-  // Review tab with its filter (t3v2 §11, t2v3 D).
+  // Review tab with its filter (t3v2 §11, t2v3 D). A DPM one opens its
+  // scope's pane, whose Delivery section shows the delivery
+  // (docs/requirements-delivery.md §12 UI, T14), and marks it read.
   const openNotificationTarget = useCallback((n: NotificationRecord) => {
-    if (n.open) requestReviewJump(n.open.sessionId, { ...(n.open.finding && { finding: n.open.finding }), ...(n.open.filter && { filter: n.open.filter }) })
+    if (n.open?.tab === 'delivery') {
+      setWorkMode('sessions')
+      selectTask(n.open.ws, n.open.task)
+      markNotificationRead(n.id)
+      return
+    }
+    if (n.open?.tab === 'review') requestReviewJump(n.open.sessionId, { ...(n.open.finding && { finding: n.open.finding }), ...(n.open.filter && { filter: n.open.filter }) })
     selectSession(n.open?.sessionId ?? n.sessionId)
-  }, [selectSession])
+  }, [selectSession, selectTask, setWorkMode, markNotificationRead])
+  // The Delivery mode's "open the scope": its pane, with the Delivery section.
+  const openDeliveryScope = useCallback((dws: string, task: string) => {
+    setWorkMode('sessions')
+    selectTask(dws, task)
+  }, [selectTask, setWorkMode])
   const openScopeFile = useCallback<OpenScopeFile>((fws, task, path, jump) => {
     if (fws !== diffTask?.ws || task !== diffTask.task) selectTask(fws, task)
     setView('work')
@@ -1001,6 +1038,17 @@ export default function App() {
     const cut = first ? first.indexOf('/') : -1
     // TODO(rpm): a repo name with '/' in it splits wrong here; a marked file committed since is not in the list.
     if (first && cut > 0) setDiffFile({ ws: dws, task, repo: first.slice(0, cut), path: first.slice(cut + 1) })
+  }, [diffTask?.ws, diffTask?.task, selectTask, setView, setWorkMode, setLeftSidebarVisible, setDiffFile])
+  // DPM's Approve (docs/requirements-delivery.md §12): one file of a delivery's
+  // undelivered diff, in that scope's Diff view.
+  const openDeliveryDiff = useCallback((dws: string, task: string, repo: string, path: string, target: DiffTarget) => {
+    if (dws !== diffTask?.ws || task !== diffTask.task) selectTask(dws, task)
+    setView('work')
+    setWorkMode('diff')
+    setLeftSidebarVisible(true)
+    setForceWelcome(false)
+    setDiffOnly(null)
+    setDiffFile({ ws: dws, task, repo, path, target })
   }, [diffTask?.ws, diffTask?.task, selectTask, setView, setWorkMode, setLeftSidebarVisible, setDiffFile])
   useEffect(() => {
     if (workMode !== 'diff') setDiffOnly(null)
@@ -1049,6 +1097,8 @@ export default function App() {
             ? `${fileScope?.task ? `${fileScope.task} · ` : ''}files`
           : workMode === 'watchers'
             ? `${openWatcher ? `${openWatcher.name} · ` : ''}watchers`
+          : workMode === 'delivery'
+            ? `${deliverySel && deliverySel.ws === ws?.name ? `${deliverySel.task} · ${deliverySel.repo} · ` : ''}delivery`
           : workMode === 'proactive'
             ? `${openProactive ? `${openProactive} · ` : ''}${openRun ? `${openRun.title} · ` : ''}proactive`
           : activeInfo
@@ -1062,6 +1112,7 @@ export default function App() {
   return (
     <FileOpener.Provider value={openScopeFile}>
     <DiffOpener.Provider value={openScopeDiff}>
+    <DeliveryHost tree={tree} openDiff={openDeliveryDiff} openScope={openDeliveryScope}>
     <div className="app">
       <div className="titlebar">
         <div className="tb-center">
@@ -1244,6 +1295,15 @@ export default function App() {
             <Icon name="bell" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoWatchers)}</span>}
           </button>
+          <button
+            className={`ab-item ${view === 'work' && workMode === 'delivery' && leftSidebarVisible ? 'active' : ''}`}
+            title="Delivery: merge queues and open deliveries"
+            aria-label="Delivery"
+            aria-pressed={view === 'work' && workMode === 'delivery' && leftSidebarVisible}
+            onClick={() => toggleWorkSidebar('delivery')}
+          >
+            <Icon name="pull-request" size={18} />
+          </button>
           <button className={`ab-item ${view === 'archive' ? 'active' : ''}`} title={`Archive · ${bindingLabel(hotkeys.gotoArchive)}`}
             aria-label="Archive" aria-pressed={view === 'archive'} onClick={() => setView('archive')}>
             <Icon name="archive" size={18} />
@@ -1263,7 +1323,7 @@ export default function App() {
         {view === 'work' && (
           <>
             <div className="left-sidebar" hidden={!leftSidebarVisible}>
-              <div className="scope-sidebar-content" hidden={workMode === 'files' || workMode === 'proactive' || workMode === 'watchers'}>
+              <div className="scope-sidebar-content" hidden={workMode === 'files' || workMode === 'proactive' || workMode === 'watchers' || workMode === 'delivery'}>
               <Sidebar
                 collapsed={sidebarCollapsed}
                 setCollapsed={setSidebarCollapsed}
@@ -1316,6 +1376,9 @@ export default function App() {
                 }}
                 onNewTask={() => { if (ws) setNewTask(ws.name) }}
               />}
+              {workMode === 'delivery' && (
+                <DeliverySidebar ws={ws?.name ?? null} width={sidebarWidth} selected={deliverySel} onSelect={setDeliverySel} />
+              )}
               {workMode === 'watchers' && (
                 <WatcherSidebar
                   tree={tree}
@@ -1375,6 +1438,7 @@ export default function App() {
               {workMode === 'diff' && (
                 <DiffPane
                   file={activeDiffFile}
+                  ws={diffTask?.ws}
                   task={diffTask?.task}
                   changes={diffTask ? changes[taskKey(diffTask.ws, diffTask.task)] : undefined}
                 />
@@ -1412,6 +1476,9 @@ export default function App() {
                   }}
                   onDeleted={() => setProactiveAgent(null)}
                 />
+              )}
+              {workMode === 'delivery' && ws && (
+                <DeliveryPane key={ws.name} ws={ws.name} selected={deliverySel} onSelect={setDeliverySel} />
               )}
               {workMode === 'watchers' && ws && openWatcher && (
                 <WatcherPane
@@ -1675,6 +1742,7 @@ export default function App() {
         onClose={() => setRecoveryOpen(false)} />}
       <DialogHost />
     </div>
+    </DeliveryHost>
     </DiffOpener.Provider>
     </FileOpener.Provider>
   )

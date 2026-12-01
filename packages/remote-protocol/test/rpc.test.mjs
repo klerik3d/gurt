@@ -8,7 +8,7 @@ import { loadProtocol } from './load.mjs'
 
 const p = await loadProtocol()
 
-test('the phase 1 method set is exactly this list', () => {
+test('the method set is exactly this list: phase 1 and the deliveries', () => {
   // Adding a method to the remote API is a deliberate diff here
   // (requirements-remote-access.md §6.2, §12).
   assert.deepEqual([...p.REMOTE_API_METHODS].sort(), [
@@ -21,8 +21,17 @@ test('the phase 1 method set is exactly this list', () => {
     'session.get',
     'session.send',
     'session.stop',
-    'tree.get'
-  ])
+    'tree.get',
+    'delivery.approve',
+    'delivery.command',
+    'delivery.config',
+    'delivery.get',
+    'delivery.queue',
+    'delivery.queueMove',
+    'delivery.queuePause',
+    'delivery.setConfig',
+    'delivery.units'
+  ].sort())
   assert.deepEqual([...p.REMOTE_CHANNEL_METHODS], ['remote.resume', 'remote.ping', 'remote.pushRegister', 'remote.pushUnregister'])
 })
 
@@ -33,7 +42,8 @@ test('the event set', () => {
     'session-log',
     'notification',
     'notification-read',
-    'host-state'
+    'host-state',
+    'delivery-changed'
   ])
 })
 

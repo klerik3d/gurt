@@ -3,6 +3,7 @@
 // picker with the session's own OptionBlock, t2v3 A).
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { RpmHostProvider, type ReviewerFieldsProps, type RpmHost } from '../../../rpm/ui'
+import { ExecutorApprove } from '../../../dpm/ui'
 import type { AgentsFile, SessionConfigOption, SessionInfo, Tree } from '../../../shared/types'
 import { agentDef } from '../../../shared/agents'
 import { agentKind, agentName, useAgentConfig, useAgents } from '../useAgents'
@@ -91,7 +92,9 @@ export function ReviewHost({
       reviewerProblem: (agent) => reviewerProblem(agents, deniedKey ? deniedKey.split('\n') : [], agent),
       agentName: (agent) => agentName(agents, agent),
       InfoDot,
-      ReviewerFields
+      ReviewerFields,
+      // Under a passed review: DPM's Approve of the executor's undelivered diff (docs/requirements-delivery.md §12).
+      Passed: ExecutorApprove
     }),
     [openScopeFile, openScopeDiff, tree, ws, task, onSelect, agents, deniedKey, info.id, info.reviewerOf?.executor]
   )

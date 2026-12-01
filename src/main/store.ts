@@ -168,9 +168,10 @@ export async function ensureSessionHistory(
  *  Compared case-insensitively (macOS default FS is case-insensitive). */
 const RESERVED_NAMES: Record<string, string[]> = {
   workspace: ['agents.json', 'credentials.json', 'agent-config-cache.json', '.archives', 'archive-settings.json'],
-  task: ['workspace.json', 'skills', 'repos'],
+  // `dpm-queue.json` is DPM's merge queues of the workspace (docs/requirements-delivery.md §12).
+  task: ['workspace.json', 'skills', 'repos', 'dpm-queue.json'],
   // `artifacts` is the scope's shared scratch dir (shared/files.ts ARTIFACTS).
-  repo: ['task.json', 'sessions.json', 'review.json', 'sessions', '.multirepo', 'proactive-state.json', 'review-loop.json', 'approvals.json', 'rpm', ARTIFACTS],
+  repo: ['task.json', 'sessions.json', 'review.json', 'sessions', '.multirepo', 'proactive-state.json', 'review-loop.json', 'approvals.json', 'rpm', 'dpm', ARTIFACTS],
   // The base image's virtual env shares the env name space, so a workspace env may not take its name.
   env: [BASE_ENV_NAME]
 }

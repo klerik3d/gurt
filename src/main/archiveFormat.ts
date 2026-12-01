@@ -37,8 +37,10 @@ export async function packScope(source: string, destination: string, onProgress?
   const included = (name: string): boolean => {
     const parts = name.split('/')
     if (parts.some((part) => ['.git', 'node_modules', '.cache'].includes(part))) return false
-    if (parts.length === 1) return ['task.json', 'sessions.json', 'review.json', 'proactive-state.json', 'sessions', '.multirepo'].includes(name)
+    if (parts.length === 1) return ['task.json', 'sessions.json', 'review.json', 'proactive-state.json', 'sessions', '.multirepo', 'dpm'].includes(name)
     if (parts[0] === 'sessions') return parts.length === 2 && parts[1]!.endsWith('.jsonl')
+    // DPM's journals, waiting sources and session configs (docs/requirements-delivery.md §12).
+    if (parts[0] === 'dpm') return true
     if (parts[0] !== '.multirepo') return false
     if (parts.length === 2) return true
     return parts[2] === 'history' || (parts.length === 3 && parts[2] === 'archive-pii.json')
