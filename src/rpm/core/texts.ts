@@ -84,6 +84,7 @@ export function reviewerPrompt(run: RunState, input: ReviewerInput): string {
 
   out.push('## Check', '')
   if (input.check === 'not-configured') out.push('No check is configured for these repositories: tests were not run.')
+  else if (input.check.skipped) out.push('The user skipped the check for this change: tests were not run.')
   else if (input.check.ok) out.push(`The check passed: ${input.check.runs.map((r) => `\`${r.command}\` in ${r.repo}`).join(', ')}.`)
   else out.push(checkOutput(input.check.runs))
 
