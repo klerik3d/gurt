@@ -296,6 +296,9 @@ export class Engine {
           this.plans.set(e.id, plan)
           this.journals.emit(e.id, run.run)
         }
+      } else if (!run.step && run.skipCheck) {
+        // A skip the last boundary could not write (git failed, the stop not yet confirmed): try again.
+        void this.boundary(e.id)
       } else if (!run.step && (run.called === 'check-red' || run.called === 'check-unchanged') && run.lastCheck) {
         // A new check command in Settings → Repos while you are called about the check runs it (t1v6 §3).
         const f = this.ports.sessions.info(e.id)
@@ -328,6 +331,29 @@ export class Engine {
     const checks = this.ports.check.commands(f.ws, repos)
     const trees = await this.ports.git.trees(f.ws, f.task, repos)
     const tree = treeId(trees)
+    if (run.skipCheck) {
+      // Your skip (`skip-check`), now that no check runs and its stop is confirmed: the tree counts as checked.
+      // The decision goes on from this same snapshot: no second read of git that could fail between the two.
+      const runs: CheckRun[] = checks.map((c) => ({ ...c, code: 0, ms: 0, tail: [] }))
+      await this.append(executor, live, { by: 'rpm', kind: 'check', step: run.lastStep, tree, ok: true, skipped: true, runs })
+      const after = this.journals.live(executor)
+      if (!after) return
+      return this.decideOn(executor, after, f, repos, checks, trees, tree)
+    }
+    return this.decideOn(executor, live, f, repos, checks, trees, tree)
+  }
+
+  /** The rest of `decide`, on the facts it has read. */
+  private async decideOn(
+    executor: string,
+    live: Live,
+    f: SessionFacts,
+    repos: string[],
+    checks: { repo: string; command: string }[],
+    trees: RepoTree[],
+    tree: TreeId
+  ): Promise<void> {
+    const run = live.state
     const n = next(run, { tree, checks })
     switch (n.do) {
       case 'wait':
@@ -468,6 +494,41 @@ export class Engine {
     await this.finish(executor, live, 'stopped')
   }
 
+  /**
+   * `skip-check`: you do not want to wait for the check. Call it inside
+   * `serial`, in the same write as the `command skip-check` entry (like stop),
+   * so a check result queued behind it cannot be recorded first. A running
+   * check is stopped (confirmed, as for stop) and its step closed. The skip
+   * itself stays asked for in the journal (`RunState.skipCheck`): the
+   * boundary writes the skipped `check` on the tree as it is then, once the
+   * stop is confirmed — an unconfirmed stop or a failing git keeps it asked
+   * for, it is not lost. The next change of the code is checked again.
+   */
+  async skipCheckLocked(executor: string): Promise<void> {
+    try {
+      await this.doSkipCheck(executor)
+    } catch (e) {
+      this.warn(`rpm: skip check ${executor}: ${errText(e)}`)
+    }
+  }
+
+  private async doSkipCheck(executor: string): Promise<void> {
+    const live = this.journals.live(executor)
+    const step = live?.state.step
+    if (!live || step?.what !== 'check') return
+    this.cancelled.add(step.key)
+    const h = this.checks.get(executor)
+    const r = h?.key === step.key ? await h.stop().catch((err: unknown) => ({ ok: false, detail: errText(err) })) : await this.confirmStop(executor)
+    await this.append(
+      executor,
+      live,
+      r.ok
+        ? { by: 'rpm', kind: 'fail', step: step.step, reason: 'interrupted', detail: 'you skipped the check' }
+        : // Not confirmed stopped: the gate of an unconfirmed Stop — the boundary confirms it again, then writes the skip.
+          { by: 'rpm', kind: 'fail', step: step.step, reason: 'check-error', detail: `${UNCONFIRMED}: ${r.detail ?? 'unknown'}` }
+    )
+  }
+
   // --- effects -------------------------------------------------------------------------------------
 
   private async runCheck(executor: string, n: number, e: EntryOf<'step'>, checks: { repo: string; command: string }[], repos: string[]): Promise<void> {
@@ -507,7 +568,7 @@ export class Engine {
       const input: ReviewerInput = {
         task: this.ports.sessions.userPrompts(executor, this.prevRunEnd(executor, rec.n)),
         diffs: await Promise.all(run.base.map(async (b) => ({ repo: b.repo, ...(await this.ports.git.diff(f.ws, f.task, b.repo, b.commit, DIFF_MAX)) }))),
-        check: hasChecks && lastCheck ? { ok: lastCheck.ok, runs: lastCheck.runs } : 'not-configured',
+        check: hasChecks && lastCheck ? { ok: lastCheck.ok, runs: lastCheck.runs, ...(lastCheck.skipped && { skipped: true as const }) } : 'not-configured',
         verify: e.items ?? [],
         full: e.full ?? true
       }

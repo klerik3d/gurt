@@ -40,7 +40,7 @@ export const OWNER_TONE: Record<Owner, string> = {
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
 
-export type StatusButton = 'pause' | 'resume' | 'continue' | 'stop'
+export type StatusButton = 'pause' | 'resume' | 'continue' | 'skip-check' | 'stop'
 
 /** What each status button sends (`rpmCommand`). Continue on a call is
  *  `resume`: rpm/main accepts it on a paused or a called run, and like any
@@ -49,6 +49,7 @@ export const STATUS_BUTTON: Record<StatusButton, { label: string; cmd: RpmComman
   pause: { label: 'Pause', cmd: 'pause' },
   resume: { label: 'Resume', cmd: 'resume' },
   continue: { label: 'Continue', cmd: 'resume' },
+  'skip-check': { label: 'Skip check', cmd: 'skip-check' },
   stop: { label: 'Stop', cmd: 'stop' }
 }
 
@@ -69,7 +70,7 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
   const running: StatusButton[] = s.live ? ['pause', 'stop'] : []
   switch (st.phase) {
     case 'check':
-      return { text: `Running check${st.repos.length ? ` · ${st.repos.join(', ')}` : ''}`, buttons: running }
+      return { text: `Running check${st.repos.length ? ` · ${st.repos.join(', ')}` : ''}`, buttons: s.live ? ['skip-check', 'pause', 'stop'] : [] }
     case 'review': {
       const who = `Reviewer R${st.review}`
       if (st.waitingPlan) return { text: `${who} waits for its plan limit · ${clock(st.waitingPlan)}`, buttons: running }
@@ -91,6 +92,8 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
       return { text: ENDED[st.why], buttons: [] }
     case 'called': {
       const go: StatusButton[] = s.live ? ['continue', 'stop'] : []
+      // A red or broken check: go on to the review without it.
+      const skip: StatusButton[] = s.live ? ['continue', 'skip-check', 'stop'] : []
       switch (st.why) {
         case 'findings':
           return { text: `Waiting for you · ${plural(st.items.length, 'finding')}`, buttons: s.live ? ['stop'] : [] }
@@ -99,9 +102,9 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
         case 'idle-executor':
           return { text: 'Waiting for you · the executor changed nothing', buttons: go }
         case 'check-red':
-          return { text: `Stopped · check failed ${CHECK_RED_LIMIT} times in a row`, output: true, buttons: go }
+          return { text: `Stopped · check failed ${CHECK_RED_LIMIT} times in a row`, output: true, buttons: skip }
         case 'check-unchanged':
-          return { text: 'Stopped · check fails and the code did not change', output: true, buttons: go }
+          return { text: 'Stopped · check fails and the code did not change', output: true, buttons: skip }
         case 'executor-failed':
           return { text: 'Waiting for you · executor failed', buttons: go }
         case 'executor-blocked':
@@ -109,7 +112,7 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
         case 'reviewer-failed':
           return { text: 'Waiting for you · reviewer failed', buttons: go }
         case 'check-error':
-          return { text: 'Waiting for you · check could not run', output: true, buttons: go }
+          return { text: 'Waiting for you · check could not run', output: true, buttons: skip }
       }
     }
   }
@@ -162,6 +165,7 @@ export function entryLine(e: Entry, review?: number, agentName: (id: string) => 
       return e.rule === '3в' ? 'executor asked to fix the check' : `executor asked to fix${ids(e.items)}`
     case 'check': {
       const red = e.runs.filter((r) => r.code !== 0).map((r) => `${r.command} (${r.repo})`)
+      if (e.skipped) return 'check skipped by you'
       return e.ok ? 'check passed' : `check failed · ${red.join(', ')}`
     }
     case 'review': {

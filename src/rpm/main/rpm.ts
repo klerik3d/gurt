@@ -53,6 +53,7 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
       const e = await journals.append(executor, live.rec, build(live.state))
       // Stop acts in this same write: nothing queued behind it may start a step first.
       if (e.kind === 'command' && e.cmd === 'stop') await engine.stopLocked(executor)
+      if (e.kind === 'command' && e.cmd === 'skip-check') await engine.skipCheckLocked(executor)
       return e
     })
     await engine.afterYou(executor, entry)
@@ -199,7 +200,8 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         // Resume is also Continue on a call (t3v2 §12, t2v3 B): like any entry of yours it lifts
         // `called`, and the boundary after it goes on or repeats the failed step.
         if (cmd === 'resume' && !run.paused && !run.called && !run.failed) throw new Error('The run is neither paused nor waiting for you.')
-        if (!['pause', 'resume', 'stop', 'rerun-check', 'rerun-review'].includes(cmd)) throw new Error(`Unknown command: ${String(cmd)}.`)
+        if (!['pause', 'resume', 'stop', 'rerun-check', 'rerun-review', 'skip-check'].includes(cmd)) throw new Error(`Unknown command: ${String(cmd)}.`)
+        if (cmd === 'skip-check' && !canSkipCheck(run)) throw new Error('There is no running or failed check to skip.')
         return { by: 'you', kind: 'command', cmd }
       }),
 
@@ -262,4 +264,10 @@ function checkPatch(patch: Partial<RpmConfig>): void {
         throw new Error(`Unknown config field: ${k}.`)
     }
   }
+}
+
+/** `skip-check` is for a check that is running, or one that failed or could not run while no step runs. */
+export function canSkipCheck(run: ReturnType<typeof fold>): boolean {
+  if (run.step) return run.step.what === 'check'
+  return (run.lastCheck !== undefined && !run.lastCheck.ok) || run.failed === 'check-error' || run.called === 'check-error'
 }

@@ -36,7 +36,7 @@ function status(run: RunState, journal: readonly Entry[], findings: RpmFinding[]
   for (const e of journal) if (e.kind === 'check') redStreak = e.ok ? 0 : redStreak + 1
   const common = {
     reviewsSinceYou: run.sinceYou.reviews,
-    ...(run.lastCheck && { lastCheck: { ok: run.lastCheck.ok, redStreak } })
+    ...(run.lastCheck && { lastCheck: { ok: run.lastCheck.ok, ...(run.lastCheck.skipped && { skipped: true as const }), redStreak } })
   }
   return { ...phase(run, journal, findings), ...common }
 }

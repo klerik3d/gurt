@@ -467,6 +467,121 @@ test('stop in the middle of a check: the check is stopped, end stopped, clones r
   await w.until((x) => x.run === 2, 'run 2')
 })
 
+test('skip check while it runs: the check is stopped, recorded skipped, the review goes on; changed code is checked again', async () => {
+  const w = world('skip-running', { check: ['hang'], executor: [{ edit: true, replies: [['F1', 'fixed']] }], reviewer: [{ findings: [['major', 'a']] }, { verify: [['F1', true]] }] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  await w.rpm.command('e1', 'skip-check')
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(w.ops('check.stop').length, 1)
+  const checks = s.journal.filter((e) => e.kind === 'check')
+  assert.equal(checks[0].skipped, true)
+  assert.equal(checks[0].ok, true)
+  assert.equal(checks.length, 2, 'the fixed code is checked again')
+  assert.equal(checks[1].skipped, undefined)
+  assert.equal(w.ops('check').length, 2)
+  // Not a check any more: nothing to skip.
+  await assert.rejects(w.rpm.command('e1', 'skip-check'), /The run is over/)
+})
+
+test('skip check on a red check that called you: no more checks on this tree, the review starts', async () => {
+  const w = world('skip-red', { check: [1, 1, 1], executor: [{ edit: true }, { edit: true }], reviewer: [{}] })
+  await started(w)
+  let s = await w.rest()
+  assert.equal(s.status.why, 'check-red')
+  await w.rpm.command('e1', 'skip-check')
+  s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(w.ops('check').length, 3)
+  assert.equal(w.ops('createReviewer').length, 1)
+  assert.equal(s.status.lastCheck.skipped, true)
+})
+
+test('F1 · skip check whose stop is not confirmed at first: you are called, the skip stays asked for, written once confirmed — no new check', async () => {
+  const w = world('skip-unconfirmed', { check: ['hang'], reviewer: [{}] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  w.stopFails = true
+  await w.rpm.command('e1', 'skip-check')
+  let s = await w.rest()
+  assert.equal(s.status.why, 'check-error')
+  assert.equal(s.journal.filter((e) => e.kind === 'check').length, 0)
+  w.stopFails = false
+  for (const tick of w.ticks) tick() // the poll retries the pending skip
+  s = await w.until((x) => x.status.phase === 'passed', 'passed')
+  assert.equal(w.ops('check').length, 1, 'the check never runs again on this tree')
+  assert.equal(s.journal.filter((e) => e.kind === 'check' && e.skipped).length, 1)
+})
+
+test('F3 · stop after a pending skip: the skip is dropped, no review starts once the container is confirmed down', async () => {
+  const w = world('skip-then-stop', { check: ['hang'], reviewer: [{}] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  w.stopFails = true
+  await w.rpm.command('e1', 'skip-check')
+  await w.rest()
+  await w.rpm.command('e1', 'stop')
+  let s = await w.rest()
+  assert.equal(s.status.why, 'check-error')
+  w.stopFails = false
+  for (const tick of w.ticks) tick()
+  await new Promise((r) => setTimeout(r, 30))
+  s = w.state()
+  assert.equal(w.ops('createReviewer').length, 0, 'no review after your stop')
+  assert.equal(s.journal.filter((e) => e.kind === 'check' && e.skipped).length, 0)
+  // Stop again now that the container is down: the run ends.
+  await w.rpm.command('e1', 'stop')
+  s = await w.rest()
+  assert.deepEqual(s.status.phase === 'ended' && s.status.why, 'stopped')
+})
+
+test('F4 · a skip is written and decided on one snapshot of git: a failing second read does not strand the run', async () => {
+  const w = world('skip-one-read', { check: ['hang'], reviewer: [{}] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  const trees = w.ports.git.trees
+  let reads = 0
+  // The first read after the skip works, the next one fails once (index.lock held for a moment).
+  w.ports.git.trees = async (...a) => {
+    if (++reads === 2) throw new Error('git: index.lock')
+    return trees(...a)
+  }
+  await w.rpm.command('e1', 'skip-check')
+  await w.until(() => w.ops('createReviewer').length === 1, 'the review starts')
+  w.ports.git.trees = trees
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(s.journal.filter((e) => e.kind === 'check' && e.skipped).length, 1)
+  assert.equal(w.ops('check').length, 1)
+})
+
+test('F2 · skip check whose tree cannot be read: the step is closed, the skip is written once git works', async () => {
+  const w = world('skip-git', { check: ['hang'], reviewer: [{}], checks: [{ repo: 'app', command: 'npm test' }, { repo: 'web', command: 'npm test' }] })
+  w.facts.e1.writeRepos = ['app', 'web']
+  await started(w)
+  await w.until((s) => s.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  const trees = w.ports.git.trees
+  w.ports.git.trees = async () => { throw new Error('git: index.lock') }
+  await w.rpm.command('e1', 'skip-check')
+  await new Promise((r) => setTimeout(r, 20))
+  let s = w.state()
+  assert.equal(s.status.phase !== 'check', true, 'no running check is left behind')
+  assert.equal(w.ops('check').length, 1, "the second repo's check never starts")
+  w.ports.git.trees = trees
+  for (const tick of w.ticks) tick()
+  s = await w.until((x) => x.status.phase === 'passed', 'passed')
+  assert.equal(s.journal.filter((e) => e.kind === 'check' && e.skipped).length, 1)
+  assert.equal(w.ops('check').length, 1)
+})
+
+test('skip check is refused when no check runs or failed', async () => {
+  const w = world('skip-refused', { reviewer: ['hang'] })
+  await started(w)
+  await w.until((s) => s.status.phase === 'review', 'review running')
+  await assert.rejects(w.rpm.command('e1', 'skip-check'), /no running or failed check/)
+})
+
 test('restart in the middle of a review: the reviewer stops, fail interrupted, a new review with a new session', async () => {
   const w = world('restart-review', { reviewer: ['hang', {}] })
   await started(w)

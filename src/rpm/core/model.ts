@@ -146,7 +146,7 @@ export type RuleId = '2' | '3в' | '6' | '9' | 'rerun'
 
 export type StepWhat = 'check' | 'review' | 'executor'
 
-export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review'
+export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review' | 'skip-check'
 
 export type EndReason = 'stopped' | 'disabled' | 'deleted' | 'archived'
 
@@ -184,7 +184,16 @@ export type EntryBody =
       key: string
       session?: string
     } // by rpm, BEFORE the effect
-  | { kind: 'check'; step: number; tree: TreeId; ok: boolean; runs: CheckRun[] } // by check; tree = after the check
+  | {
+      kind: 'check'
+      step: number
+      tree: TreeId
+      ok: boolean
+      runs: CheckRun[]
+      /** You skipped this check (`skip-check`): nothing ran, `ok` is true, `runs`
+       *  name the commands (code 0, no tail). The tree counts as checked until it changes. */
+      skipped?: true
+    } // by check; tree = after the check. Skipped: by rpm, tree = when you skipped
   | {
       kind: 'review'
       step: number
@@ -280,7 +289,7 @@ export interface RunState {
   paused: boolean
   called?: CallReason
   ended?: 'passed' | EndReason
-  lastCheck?: { tree: TreeId; ok: boolean; commands: { repo: string; command: string }[]; step: number; seq: number }
+  lastCheck?: { tree: TreeId; ok: boolean; skipped?: true; commands: { repo: string; command: string }[]; step: number; seq: number }
   /** n = review number R<n>. */
   lastReview?: { tree: TreeId; n: number }
   /** Reviews in the whole run. */
@@ -302,6 +311,9 @@ export interface RunState {
   /** Notes waiting for the executor's next RPM message. */
   pendingNotes: string[]
   rerun?: 'check' | 'review'
+  /** You asked to skip the check (`skip-check`) and no skipped `check` is written yet: at the next
+   *  boundary whose check is confirmed stopped, the engine writes one on the tree as it is then. */
+  skipCheck?: true
   /** seq of entries that were not allowed and changed nothing (or, for a
    *  review/turn, carried at least one move that was not allowed). */
   ignored: number[]
@@ -340,7 +352,7 @@ export interface ReviewerInput {
   /** base → now, per write repo. */
   diffs: { repo: string; text: string; truncated: boolean; files: FileChange[] }[]
   /** The last check, or none configured. */
-  check: { ok: boolean; runs: CheckRun[] } | 'not-configured'
+  check: { ok: boolean; runs: CheckRun[]; skipped?: true } | 'not-configured'
   /** Items to verify. */
   verify: string[]
   full: boolean
@@ -386,7 +398,7 @@ export type RunStatus = (
   | { phase: 'paused' }
   | { phase: 'passed'; files: number }
   | { phase: 'ended'; why: EndReason }
-) & { reviewsSinceYou: number; lastCheck?: { ok: boolean; redStreak: number } }
+) & { reviewsSinceYou: number; lastCheck?: { ok: boolean; skipped?: true; redStreak: number } }
 
 export interface RpmState {
   executor: string

@@ -420,7 +420,7 @@ function StatusBar({
         {st.lastCheck && (
           <>
             <span className="faint">·</span>
-            <span className="dim">check {st.lastCheck.ok ? 'passed' : 'failed'}</span>
+            <span className="dim">check {st.lastCheck.skipped ? 'skipped' : st.lastCheck.ok ? 'passed' : 'failed'}</span>
           </>
         )}
         <span className="spacer" />

@@ -104,7 +104,16 @@ function apply(run: RunState, e: Entry): void {
       break
     case 'check':
       settle(e.step)
-      run.lastCheck = { tree: e.tree, ok: e.ok, commands: e.runs.map((r) => ({ repo: r.repo, command: r.command })), step: e.step, seq: e.seq }
+      run.lastCheck = {
+        tree: e.tree, ok: e.ok, ...(e.skipped && { skipped: true as const }),
+        commands: e.runs.map((r) => ({ repo: r.repo, command: r.command })), step: e.step, seq: e.seq
+      }
+      if (e.skipped) {
+        delete run.skipCheck
+        // The skip answers a check that could not run (its stop is confirmed by then).
+        if (run.failed === 'check-error') delete run.failed
+        if (run.called === 'check-error') delete run.called
+      }
       run.sinceYou.redChecks = e.ok ? 0 : run.sinceYou.redChecks + 1
       break
     case 'review': {
@@ -169,7 +178,8 @@ function apply(run: RunState, e: Entry): void {
     }
     case 'fail':
       // A rerun you asked for, cut by a restart, is still asked for (it runs at the next boundary).
-      if (e.reason === 'interrupted' && run.step?.step === e.step && run.step.rerun && run.step.what !== 'executor') {
+      // A check you skipped is not asked for again.
+      if (e.reason === 'interrupted' && run.step?.step === e.step && run.step.rerun && run.step.what !== 'executor' && !(run.skipCheck && run.step.what === 'check')) {
         run.rerun = run.step.what
       }
       settle(e.step)
@@ -207,9 +217,19 @@ function apply(run: RunState, e: Entry): void {
     case 'command':
       if (e.cmd === 'pause') run.paused = true
       else if (e.cmd === 'resume') run.paused = false
-      else if (e.cmd === 'rerun-check') run.rerun = 'check'
+      else if (e.cmd === 'rerun-check') {
+        run.rerun = 'check'
+        delete run.skipCheck // your last word wins: run it, do not skip it
+      }
       else if (e.cmd === 'rerun-review') run.rerun = 'review'
-      // 'stop': the engine interrupts the step and writes `end stopped`.
+      // 'skip-check': the engine stops a running check and writes a skipped `check`; a rerun asked for goes with it.
+      else if (e.cmd === 'skip-check') {
+        run.skipCheck = true
+        if (run.rerun === 'check') delete run.rerun
+      }
+      // 'stop': the engine interrupts the step and writes `end stopped`. A skip still pending is
+      // dropped: when the stop is not confirmed the run stays live, and the skip must not start a review.
+      else if (e.cmd === 'stop') delete run.skipCheck
       break
     case 'call':
       run.called = e.why
