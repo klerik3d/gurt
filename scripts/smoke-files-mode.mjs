@@ -87,7 +87,8 @@ try {
     assert.equal(await scopeRow('first').getAttribute('aria-expanded'), 'false')
     assert.equal(await scopeRow('second').getAttribute('aria-expanded'), 'false')
     assert.equal(await delivery('first').count(), 1, `${mode}: shared delivery slot`)
-    assert.equal(await scopeRow('second').locator('.scope-strip svg').count(), 1, `${mode}: no repos — sessions slot only`)
+    assert.equal(await scopeRow('second').locator('.scope-strip svg').count(), 0, `${mode}: no sessions, no repos — no icon`)
+    assert.equal(await scopeRow('second').locator('.scope-strip > .scope-slot').count(), 3, `${mode}: empty slots keep their width`)
     const column = async (name) => (await scopeRow(name).locator('.scope-slot').first().boundingBox()).x
     assert.equal(await column('first'), await column('second'), `${mode}: strip columns line up`)
   }
