@@ -12,6 +12,7 @@ import {
   type SessionConfigOption
 } from '../../../shared/agentPlugin'
 import { manifest } from './manifest'
+import { grantedScopes } from './shared'
 
 const LABELS = manifest.planWindows?.labels ?? {}
 const labelOf = (id: string): string => LABELS[id] ?? id.replace(/_/g, ' ')
@@ -27,6 +28,68 @@ const labelOf = (id: string): string => LABELS[id] ?? id.replace(/_/g, ' ')
 // restrict or revoke it without notice, and this flow then breaks with no
 // action on our side. That risk is accepted knowingly — if Claude sign-in
 // suddenly fails, start here.
+//
+// Every value below mirrors the claude.ai login of the CLI claude-agent-acp
+// pins (0.108.1 → SDK 0.3.326 → CLI 2.1.326), read out of that binary: its
+// prod OAuth config (`CLAUDE_AI_AUTHORIZE_URL`, `TOKEN_URL`, `CLIENT_ID`), the
+// authorize-URL builder (`code=true`, then client_id, response_type,
+// redirect_uri, scope, code_challenge, code_challenge_method, state), the code
+// exchange (JSON, `state` included) and the refresh grant (JSON, `scope`
+// included). gurt's older config (claude.ai/oauth/authorize,
+// console.anthropic.com token endpoint, three scopes, port 54545) is what
+// claude.ai began answering with "Invalid request format"; this one is the
+// request the CLI itself sends. A pin bump re-reads them.
+
+/** The claude.ai login's scopes, in the CLI's order. `user:mcp_servers` is
+ *  what lets a session load the account's claude.ai connectors (./shared.ts). */
+export const ANTHROPIC_SCOPES = [
+  'org:create_api_key',
+  'user:profile',
+  'user:inference',
+  'user:sessions:claude_code',
+  'user:mcp_servers',
+  'user:file_upload',
+  'user:plugins',
+  'user:privacy_consents:write'
+]
+
+/** The base of the CLI's refresh `scope` for a claude.ai login: the login's
+ *  scopes without the console-only `org:create_api_key` and the one-time
+ *  privacy consent. */
+export const ANTHROPIC_REFRESH_SCOPES = [
+  'user:profile',
+  'user:inference',
+  'user:sessions:claude_code',
+  'user:mcp_servers',
+  'user:file_upload',
+  'user:plugins'
+]
+
+/** Scopes the CLI's refresh asks for again only when the grant already holds
+ *  them (minified `pRi` in CLI 2.1.326): grants a refresh must not widen to. */
+const REFRESH_KEPT_IF_HELD = ['user:projects:read', 'user:projects:write', 'user:privacy_consents:write']
+
+/** The refresh grant's `scope`: the base set plus whichever kept scopes the
+ *  stored grant (`extra.scopes`) holds — what the CLI sends for the same
+ *  stored login. */
+export const anthropicRefreshScopes = (current: { extra?: Record<string, string> }): string[] => {
+  const held = (current.extra?.['scopes'] ?? '').split(/\s+/)
+  return [...ANTHROPIC_REFRESH_SCOPES, ...REFRESH_KEPT_IF_HELD.filter((s) => held.includes(s))]
+}
+
+/** The granted scopes, stored as the `scopes` extra (space-separated). The
+ *  token response names them in `scope`; a response that does not keeps what
+ *  is known — the requested set on sign-in, the stored set on a refresh. A
+ *  refresh never invents a grant: an entry signed in before scopes were
+ *  stored stays without, and so inference-only, until it is signed in again. */
+export const anthropicExtraData = (
+  tokens: Record<string, unknown>,
+  current?: { extra?: Record<string, string> }
+): Record<string, string> => {
+  const scope = typeof tokens['scope'] === 'string' ? tokens['scope'].trim() : ''
+  const scopes = scope || (current ? (current.extra?.['scopes'] ?? '') : ANTHROPIC_SCOPES.join(' '))
+  return scopes ? { scopes } : {}
+}
 
 /** Anthropic's token response carries the account inline. */
 const accountOf = (tokens: Record<string, unknown>): string => {
@@ -77,8 +140,9 @@ export function withFable(options: ConfigSelectOption[]): ConfigSelectOption[] {
 // Code's own `/usage` makes to draw its plan bars; it is not part of the
 // published API. Everything here (the path, the window keys, the field names,
 // the labels) was read out of the CLI binary the ACP adapter ships, not
-// guessed — last re-verified against CLI 2.1.235, whose response schema is
-// what `parsePlanWindows` documents. An unpublished endpoint can still change
+// guessed. The path and the oauth beta header were re-checked against CLI
+// 2.1.326; the response schema `parsePlanWindows` documents was last read off
+// CLI 2.1.235. An unpublished endpoint can still change
 // without notice, so a shape this does not recognize is "no data", never zero.
 //
 // It is worth the fragility because a plan's windows are pooled across every
@@ -86,6 +150,9 @@ export function withFable(options: ConfigSelectOption[]): ConfigSelectOption[] {
 // gurt ran.
 
 const USAGE_ENDPOINT = 'https://api.anthropic.com/api/oauth/usage'
+
+/** The pinned CLI's own UA, verbatim (`claude-cli/<VERSION> (external, cli)`). */
+const CLI_USER_AGENT = 'claude-cli/2.1.326 (external, cli)'
 
 /** The usage endpoint's request, headers and all — shared by the poll and the
  *  OAuth-token probe. An OAuth token rides `Authorization`, never `x-api-key`,
@@ -98,7 +165,7 @@ const usageHeaders = (token: string): Record<string, string> => ({
   // The CLI's own UA, verbatim. This path is unpublished and its edge is
   // stricter than the API proper — an anonymous client risks the 429 lane
   // regardless of its token, so the request mirrors the binary's exactly.
-  'User-Agent': 'claude-cli/2.1.235 (external, cli)'
+  'User-Agent': CLI_USER_AGENT
 })
 
 /** Order the meters render in; anything else — the model-scoped weeks among
@@ -291,26 +358,42 @@ export const main: AgentMainPlugin = {
   // name this kind's own history keys by to a constant — the session id,
   // already what the host history directory is keyed by — so its history
   // survives a repo-set change too. An ordinary non-secret var.
-  launchEnv: ({ sessionId }) => ({ CLAUDE_CODE_PROJECT_DIR_NAME: sessionId }),
+  //
+  // CLAUDE_CODE_OAUTH_SCOPES: the access token rides CLAUDE_CODE_OAUTH_TOKEN,
+  // which the CLI treats as `user:inference` only unless this variable names
+  // the token's real grant — and without `user:mcp_servers` it never loads the
+  // account's claude.ai connectors (./shared.ts). Declared only for a browser
+  // sign-in, whose grant gurt saw; a setup-token stays inference-only, as the
+  // CLI intends. Verified against CLI 2.1.326: with the variable set the
+  // connector loader fetches /v1/mcp_servers, without it it logs the missing
+  // scope. Not a secret, and nothing here puts a refresh token anywhere.
+  launchEnv: ({ sessionId, credential }) => {
+    const scopes = credential ? grantedScopes(credential) : []
+    return {
+      CLAUDE_CODE_PROJECT_DIR_NAME: sessionId,
+      ...(scopes.length ? { CLAUDE_CODE_OAUTH_SCOPES: scopes.join(' ') } : {})
+    }
+  },
 
   oauth: {
     client: {
       id: 'anthropic',
-      authorizationEndpoint: 'https://claude.ai/oauth/authorize',
-      tokenEndpoint: 'https://console.anthropic.com/v1/oauth/token',
+      authorizationEndpoint: 'https://claude.com/cai/oauth/authorize',
+      tokenEndpoint: 'https://platform.claude.com/v1/oauth/token',
       clientId: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
-      scopes: ['org:create_api_key', 'user:profile', 'user:inference'],
+      scopes: ANTHROPIC_SCOPES,
+      refreshScopes: anthropicRefreshScopes,
       // Anthropic's endpoint takes JSON, not form encoding.
       tokenBody: 'json',
       authParams: { code: 'true' },
-      // The borrowed registration pins its loopback redirect to this exact port
-      // and hostname — a random port (the RFC 8252 default elsewhere) would be
-      // rejected as an unregistered redirect_uri.
-      port: 54545,
+      // The CLI binds a random port (127.0.0.1) and spells the redirect
+      // `http://localhost:<port>/callback` — so no port pin; the hostname
+      // spelling is what the registration matches.
       redirectHost: 'localhost',
       redirectPath: '/callback'
     },
-    account: accountOf
+    account: accountOf,
+    extraData: (tokens, current) => anthropicExtraData(tokens, current)
   },
 
   probeToken: (token) =>
@@ -326,7 +409,7 @@ export const main: AgentMainPlugin = {
           headers: {
             Authorization: `Bearer ${token}`,
             'anthropic-beta': 'oauth-2025-04-20',
-            'User-Agent': 'claude-cli/2.1.235 (external, cli)'
+            'User-Agent': CLI_USER_AGENT
           }
         }
       : { label: 'Anthropic', ...apiKeyProbe(token) },

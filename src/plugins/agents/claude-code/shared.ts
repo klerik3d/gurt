@@ -1,6 +1,11 @@
 // claude-code, shared half: how its config options are presented. Pure — the
 // renderer runs it too.
-import type { AgentOptionView, AgentPlugin, SessionConfigOption } from '../../../shared/agentPlugin'
+import type {
+  AgentOptionView,
+  AgentPlugin,
+  CredentialView,
+  SessionConfigOption
+} from '../../../shared/agentPlugin'
 
 /**
  * claude-code's adapter reports a literal `"default"` select entry — the
@@ -19,7 +24,41 @@ const optionView: AgentOptionView = {
   activeValue: (opt) => (opt.category === 'model' ? resolveClaudeModel(opt) : opt.currentValue)
 }
 
-export const shared: Omit<AgentPlugin, 'manifest'> = { optionView }
+// --- claude.ai connectors --------------------------------------------------------
+//
+// Read out of the CLI binary claude-agent-acp@0.108.1 ships (SDK 0.3.326, CLI
+// 2.1.326): claude.ai connectors (Slack, Drive, …) load only when the active
+// credential's scopes include `user:mcp_servers` — otherwise the debug log says
+// `[claudeai-mcp] Missing user:mcp_servers scope`. A CLAUDE_CODE_OAUTH_TOKEN
+// credential takes its scopes from CLAUDE_CODE_OAUTH_SCOPES (space-separated)
+// and defaults to `user:inference` alone, so the token's real grant has to be
+// declared beside it (main.ts `launchEnv`).
+
+/** The scope the CLI's connector loader checks for. */
+export const CONNECTORS_SCOPE = 'user:mcp_servers'
+
+/** The scopes an oauth sign-in was granted, as stored by the sign-in and every
+ *  refresh (main.ts `extraData`, key `scopes`). Empty for anything else. */
+export function grantedScopes(credential: CredentialView): string[] {
+  if (credential.kind !== 'oauth') return []
+  return (credential.data['scopes'] ?? '').split(/\s+/).filter(Boolean)
+}
+
+/** Why claude.ai connectors will not load with this credential, if they will
+ *  not. A setup-token or API key is inference-only by design — that is said,
+ *  not fixed. */
+function credentialNote(credential: CredentialView): string | undefined {
+  if (credential.kind === 'agent-token')
+    return 'claude.ai connectors (Slack, …) are unavailable with a setup-token or API key — link a "Sign in with Claude" credential to use them.'
+  if (credential.kind !== 'oauth') return undefined
+  // An MCP sign-in is not linkable to an agent; only Anthropic's is meant here.
+  if (credential.data['providerId'] && credential.data['providerId'] !== 'anthropic') return undefined
+  if (!grantedScopes(credential).includes(CONNECTORS_SCOPE))
+    return 'This sign-in does not grant claude.ai connectors — re-authenticate it in Credentials to load them.'
+  return undefined
+}
+
+export const shared: Omit<AgentPlugin, 'manifest'> = { optionView, credentialNote }
 
 /**
  * Map claude-code's `"default"` model alias to the concrete option its

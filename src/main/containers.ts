@@ -23,7 +23,7 @@ import {
 } from '../shared/types'
 import type { ContainerStatusReason } from '../shared/events'
 import type { AgentManifest } from '../shared/agentPlugin'
-import { agentDef } from '../shared/agents'
+import { agentDef, agentPlugin } from '../shared/agents'
 import { validateEnvConfig } from '../shared/envConfig'
 import { agentMain } from './agentPlugins'
 import { canonicalRepoId } from '../shared/repoId'
@@ -865,12 +865,14 @@ export class ContainerManager {
     // path). Every other kind, and every agent-token link, keeps the env-var
     // path.
     let envSecret = injected
-    if (credEntry?.kind === 'oauth') {
-      // Re-read after the refresh above: the copy resolveAgentSecret returned
-      // predates it, and the file composes from the persisted set (idToken may
-      // have rotated with the access token).
-      const freshEntry =
-        (await listCredentials()).find((e) => e.id === credEntry.id) ?? credEntry
+    // Re-read after the refresh above: the copy resolveAgentSecret returned
+    // predates it, and the file and the launch env compose from the persisted
+    // set (an idToken or the granted scopes may have changed with the token).
+    const freshEntry =
+      credEntry?.kind === 'oauth'
+        ? ((await listCredentials()).find((e) => e.id === credEntry.id) ?? credEntry)
+        : credEntry
+    if (freshEntry?.kind === 'oauth') {
       const authFile = oauthAuthFile(def.id, freshEntry, injected, Date.now())
       if (authFile) {
         await this.timed(sessionId, 'oauth-write-file', () =>
@@ -891,7 +893,13 @@ export class ContainerManager {
     // history, docs/requirements-agent-history.md §3.2), composed beside
     // whatever the agent instance's own config already sets — which wins on a
     // clash: it is the more specific, user-made choice.
-    const launchEnv = agentMain(def.id)?.launchEnv?.({ sessionId }) ?? {}
+    // It also sees the linked credential, fresh: claude-code declares an oauth
+    // sign-in's granted scopes there (CLAUDE_CODE_OAUTH_SCOPES).
+    const launchEnv = agentMain(def.id)?.launchEnv?.({ sessionId, credential: freshEntry }) ?? {}
+    // What this credential cannot do with this kind, said once per launch on
+    // the provisioning log (the Clients card says it too).
+    const note = freshEntry ? agentPlugin(def.id)?.credentialNote?.(freshEntry) : undefined
+    if (note) this.logFor(sessionId)(note)
     const env = { ...launchEnv, ...cfg.env }
     return {
       ...target,

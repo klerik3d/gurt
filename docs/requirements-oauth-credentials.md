@@ -383,7 +383,25 @@ and the assumption shipped unverified (§11). Each CLI is fed the way it
 actually consumes a subscription sign-in:
 
 - **claude-code** — env var, as shipped: `CLAUDE_CODE_OAUTH_TOKEN`
-  accepts the OAuth access token directly. Nothing changes.
+  accepts the OAuth access token directly. The CLI cannot see that token's
+  grant, so it assumes `user:inference` alone unless
+  `CLAUDE_CODE_OAUTH_SCOPES` (space-separated, not a secret) names it — and
+  without `user:mcp_servers` it never loads the account's claude.ai
+  connectors (Slack, Drive, …). The sign-in stores its granted scopes as the
+  plaintext `scopes` extra (the token response's `scope`; on a refresh
+  without one, the stored set is kept), and the plugin's `launchEnv` declares
+  them beside the token. A setup-token (`agent-token`) gets nothing extra: it
+  is inference-only by design, and the Clients card and the session's
+  provisioning log say "connectors unavailable" instead. Verified against
+  the pinned CLI 2.1.326 by reading its binary: an env-var token's scopes
+  come from that variable (default `["user:inference"]`), and the connector
+  loader checks them for `user:mcp_servers` before it fetches
+  `/v1/mcp_servers`. Rejected alternatives: the SDK's host-side OAuth
+  refresh callback (the ACP adapter does not expose it, and it carries no
+  scopes); a materialized `~/.claude/.credentials.json` (a second copy of
+  the token on disk, and the CLI would treat it as its own login to
+  refresh); `CLAUDE_CODE_OAUTH_REFRESH_TOKEN` (a refresh token in the
+  container, racing the host keeper's rotation — §5.2's first rule).
 - **codex** — the CLI ignores env vars for ChatGPT-plan auth and reads
   `~/.codex/auth.json`. `resolveLaunch` materializes that file in the
   container at **every adapter launch**, access-only (the freshly

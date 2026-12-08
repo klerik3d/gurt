@@ -153,11 +153,12 @@ interface AgentManifest {
 // code — shared.ts (renderer + main)
 interface AgentSharedHooks {
   optionView?: AgentOptionView                              // agentConfig.ts VIEWS, resolveClaudeModel, withFable
+  credentialNote?(credential: CredentialView): string | undefined  // "connectors unavailable with setup-token"
 }
 
 // code — main.ts
 interface AgentMainHooks {
-  launchEnv?(p: { sessionId: string }): Record<string, string>      // CLAUDE_CODE_PROJECT_DIR_NAME
+  launchEnv?(p: { sessionId: string; credential?: CredentialView }): Record<string, string>  // CLAUDE_CODE_PROJECT_DIR_NAME, CLAUDE_CODE_OAUTH_SCOPES
   authFile?(p: { /* oauth credential data, access token, now */ }): { path: string; content: string } | null
   oauth?: AuthCodeConfig & { /* extraData / account hooks the provider file has */ }
   probeToken?(token: string): { label: string; url: string; headers: Record<string, string> }
@@ -387,7 +388,8 @@ can import it freely):
   `limits?` (`{ errors?, replies?, resetStamps? }`, regex sources, compiled
   case-insensitively) and `planWindows?` (`{ labels?, durations?: { match,
   seconds }[], meters?, meterLabels? }`).
-- **`AgentPlugin`** — one entry of the shared list: `{ manifest, optionView? }`.
+- **`AgentPlugin`** — one entry of the shared list: `{ manifest, optionView?,
+  credentialNote? }`.
 - **`AgentMainPlugin`** — one entry of the main list: `{ id, launchEnv?,
   authFile?, oauth?, probeToken?, sessionMeta?, normalizeConfigOptions?,
   usageMeta?, planUsage? }`, with `AgentOAuth` (`{ client: OAuthClient,

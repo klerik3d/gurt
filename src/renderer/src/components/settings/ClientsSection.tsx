@@ -6,7 +6,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import type { AgentInstance, AgentsFile } from '../../../../shared/types'
 import { agentCredentials, type CredentialEntry } from '../../../../shared/credentials'
-import { AGENT_MANIFESTS, DEFAULT_AGENT_KIND, agentDef } from '../../../../shared/agents'
+import { AGENT_MANIFESTS, DEFAULT_AGENT_KIND, agentDef, agentPlugin } from '../../../../shared/agents'
 import {
   LIMIT_DEFAULT_PERCENT,
   LIMIT_THRESHOLD_MAX,
@@ -271,6 +271,13 @@ export function ClientsSection() {
                     {tokens.length === 0 && (
                       <div className="fld-hint">no agent tokens yet — add one in Credentials</div>
                     )}
+                    {(() => {
+                      // What this credential cannot do with this kind — e.g.
+                      // claude.ai connectors with a setup-token.
+                      const linked = tokens.find((t) => t.id === draft.credentialId)
+                      const note = linked && agentPlugin(draft.kind)?.credentialNote?.(linked)
+                      return note ? <div className="fld-hint">{note}</div> : null
+                    })()}
                   </div>
                   <label className="fld narrow">
                     <span className="seclabel">SECRET ENV VAR</span>
