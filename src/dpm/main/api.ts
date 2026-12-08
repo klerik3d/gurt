@@ -1,5 +1,5 @@
 // DPM's public interface for the app (docs/requirements-delivery.md §12).
-import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, QueueView, UnitView } from '../core'
+import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../core'
 import { createDpmImpl } from './dpm'
 import type { DpmPorts } from './ports'
 
@@ -34,6 +34,8 @@ export interface Dpm {
    *  so a Stop confirmed after #1 merged never stops #2. */
   command(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string, n?: number): Promise<void>
   queue(ws: string): QueueView
+  /** Every workspace: the executors with Deliver on and every open delivery (the scope rows' delivery slot). */
+  overview(): DpmOverview
   /** `item` = `<task>#<n>`. */
   /** `by` (T14, review F6): move by that many places from where the item is *in the queue being written*, resolved
    *  in the same serialized write — `to` is then ignored. A move past an end stops at it; a gone item is refused. */

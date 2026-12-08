@@ -353,6 +353,13 @@ export interface UnitView {
   called?: { why: CallReason }
 }
 
+/** Every workspace at once, for the scope rows' delivery slot (docs/requirements-scope-row-status.md §3): the
+ *  executors with Deliver on, and every open delivery. One read, re-read on the `dpm` event. */
+export interface DpmOverview {
+  delivering: { session: string; ws: string; task: string }[]
+  open: UnitView[]
+}
+
 /** `<ws>/dpm-queue.json`, with every open delivery of the workspace. */
 export interface QueueView {
   ws: string

@@ -63,7 +63,7 @@ const queueFile = path.join(store.wsDir('work'), 'dpm-queue.json')
 test('IPC carries the dpm* methods of §12 with their remote access', () => {
   const want = {
     dpmConfig: 'read', dpmSetConfig: 'none', dpmUnits: 'read', dpmState: 'read', dpmApprove: 'none',
-    dpmCommand: 'none', dpmQueue: 'read', dpmQueueMove: 'none', dpmQueuePause: 'none'
+    dpmCommand: 'none', dpmQueue: 'read', dpmOverview: 'none', dpmQueueMove: 'none', dpmQueuePause: 'none'
   }
   for (const [m, exposure] of Object.entries(want)) {
     assert.ok(API_METHODS.includes(m), m)
@@ -84,6 +84,12 @@ test('the kernel builds DPM: an executor draft has a config, setConfig lands in 
   seed('cfg')
   kernel.dpm.forget('work', 'cfg')
   assert.deepEqual(kernel.dpm.units('work', 'cfg').map((u) => [u.repo, u.open]), [['app', true]])
+  // The scope rows' read: who delivers, and every open delivery, across workspaces.
+  const o = kernel.dpm.overview()
+  assert.deepEqual(o.delivering.filter((d) => d.task === 'cfg'), [{ session: info.id, ws: 'work', task: 'cfg' }])
+  assert.deepEqual(o.open.filter((u) => u.task === 'cfg').map((u) => [u.ws, u.repo, u.n]), [['work', 'app', 1]])
+  await kernel.dpm.setConfig(info.id, { deliver: false })
+  assert.equal(kernel.dpm.overview().delivering.some((d) => d.session === info.id), false)
   const events = []
   const off = kernel.bus.on('dpm', (e) => events.push(e))
   await kernel.dpm.queuePause('work', 'app', true)

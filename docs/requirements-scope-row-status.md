@@ -1,6 +1,6 @@
 # Requirements: scope row status — sessions, review and delivery
 
-Status: partial — phases 1–2 built (the strip, sessions, review, gray delivery; see §11); phase 3 planned · Target: gurt Electron MVP (this repo)
+Status: implemented — phases 1–2 built (the strip, sessions, review; see §11); phase 3 built as DPM's colours in the delivery slot (§11, Phase 3) · Target: gurt Electron MVP (this repo)
 
 Key code: `src/renderer/src/components/ScopeRow.tsx` (`ScopeStrip`),
 `src/renderer/src/scopeStatus.ts` (slot mapping),
@@ -64,12 +64,19 @@ Present when at least one executor in the scope has RPM enabled. Aggregate
 | Blue | `review` with `waitingPlan`, or `executor` while the cycle waits for fixes. |
 | Gray | `passed`, `paused`, `ended`, or enabled with no run yet. |
 
-### Delivery
+### Delivery (DPM)
 
-| Display | State |
+The slot is DPM's (docs/requirements-delivery.md). Aggregate the scope's open
+deliveries using the same urgency order.
+
+| Colour | State |
 | --- | --- |
-| Gray | At least one repo differs from its default branch. A repo qualifies when `dirty` or when `!integrated && commits.length > 0`. |
-| Absent | The scope has no repos or none qualifies. |
+| Red | Called after a failed git or forge step (`git-failed`, `forge-failed`). |
+| Yellow | Waiting for you: approval, a session that does not deliver, any other call, a PR ready for you to merge (auto-merge off) or blocked on the forge. |
+| Green | DPM runs a step: commit, push, open the PR, rerun, send a fix, update, merge, reset. |
+| Blue | Waiting for someone else: an agent's turn (`busy`), a review, checks, the merge queue. |
+| Gray | Paused, nothing to deliver, or an executor delivers and nothing is open. Without DPM: a repo differs from its default branch (`dirty`, or `!integrated && commits.length > 0`). |
+| Absent | No open delivery, no executor delivers, and no repo differs. |
 
 ## 4. Row behaviour
 
@@ -120,9 +127,9 @@ Present when at least one executor in the scope has RPM enabled. Aggregate
 1. Fixed strip, sessions mapping and gray delivery presence. Reserve the
    review slot.
 2. Review mapping and the per-scope RPM aggregate.
-3. Later, delivery colours for unpushed work (yellow), pushed work awaiting
-   merge (blue) and conflicts (red), plus PR and CI stages. Delivery colours
-   extend the mapping within the same slot.
+3. Delivery colours. Built from DPM's state, not from the git thread (§11,
+   Phase 3): the git kinds (unpushed, pushed, conflict) only word the
+   tooltip for a repo no delivery carries.
 
 ## 8. Non-goals
 
@@ -274,3 +281,24 @@ Present when at least one executor in the scope has RPM enabled. Aggregate
   executor's sessions slot was gray. A `check-red` call was red and raised
   the scope name. Turning RPM off and on through IPC removed and restored
   the gray icon on the `rpm` event alone.
+
+### Phase 3
+
+- Data. `Dpm.overview()` (`src/dpm/main/dpm.ts`) returns the executors with
+  Deliver on and every open delivery (`UnitView`) of every workspace; IPC
+  `dpmOverview()`, exposure `none`. The renderer reads it once in
+  `useDpmOverview` and again on every `dpm` event (one read in flight), and
+  App passes each scope's `DeliveryInput` into `scopeStatus`.
+- Mapping. `deliverySlot(repos, dpm)` in `scopeStatus.ts`: the tone of a unit
+  is its status mark's (`unitTone`, `dpm/ui`), the most urgent wins. The
+  tooltip lists each open delivery with its status line, most urgent first,
+  then "Not in a delivery:" with the git line of each other differing repo.
+  On with nothing open: gray, "Delivery on — nothing open". Off: the old gray
+  git presence, worded "delivery is off". `DELIVERY_TONE` is gone.
+- The scope row's own `DeliveryBadge` (T14) is removed: the strip is the one
+  indicator.
+- Tests: `scripts/scope-status.test.mjs` (tones, precedence, tooltip, on/off),
+  `scripts/dpm-views.test.mjs` (`unitTone`, the plan), `scripts/dpm-wiring.test.mjs`
+  (`overview`). Checked in the running app with a fixture store: checks
+  pending blue, a fix-limit call and a PR ready for you yellow, Deliver on
+  with nothing open gray, Deliver off with no changes absent.

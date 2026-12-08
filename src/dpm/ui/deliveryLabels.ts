@@ -1,8 +1,23 @@
 // The small decisions of the Delivery views (docs/requirements-delivery.md §12
 // UI, T14), kept out of the components so the tests can read them: the tone
-// of a status, the scope's badge in the sidebar, which commands a delivery
-// offers, the journal timeline in words, and the rows of a repo's merge queue.
-import { callText, type CallReason, type DeliveryState, type EndReason, type DeliveryStatus, type DpmCommand, type Entry, type QueueView, type UnitView } from '../core'
+// of a status, the plan (the stages of a delivery and where it stands), the
+// tone of a scope's delivery slot, which commands a delivery offers, the
+// journal timeline in words, and the rows of a repo's merge queue.
+import {
+  callText,
+  type CallReason,
+  type DeliveryState,
+  type DeliveryView,
+  type DpmConfig,
+  type EndReason,
+  type DeliveryStatus,
+  type DpmCommand,
+  type Entry,
+  type Method,
+  type QueueView,
+  type StepWhat,
+  type UnitView
+} from '../core'
 
 /** The app's dot tones (`renderer/src/status.ts`, the one grammar of status marks). */
 export type DpmTone = 'green' | 'yellow' | 'red' | 'accent' | 'faint'
@@ -20,9 +35,10 @@ const prWord = (pr: { number: number } | undefined, fallback: string): string =>
 
 /**
  * A delivery's mark from its decision, in the app's grammar: yellow while it
- * is stuck on you, red when a git or forge step failed, green while it works
- * (blinking) or once merged (ring), blue while it waits its turn (checks, the
- * queue, a review), a faint ring when there is nothing to do or it is over.
+ * is stuck on you, red when a git or forge step failed, green while gurt works
+ * on it (blinking) or once merged (ring), blue while it waits for someone else
+ * (an agent's turn, checks, the queue, a review), a faint ring when there is
+ * nothing to do or it is over.
  */
 export function statusMark(
   status: DeliveryStatus,
@@ -56,7 +72,9 @@ export function statusMark(
     case 'step-running':
       return mark('green', 'delivering', { pulse: true })
     case 'busy':
-      return mark('green', 'working', { pulse: true })
+      // The agent is in a turn (its own work, or a fix): the delivery goes on by itself after it — blue, as RPM's
+      // "waiting for the executor" (docs/requirements-scope-row-status.md §2).
+      return mark('accent', 'agent working')
     case 'checks':
       return mark('accent', 'checks')
     case 'queue':
@@ -72,30 +90,289 @@ export function statusMark(
 
 const URGENCY: Record<DpmTone, number> = { red: 0, yellow: 1, green: 2, accent: 3, faint: 4 }
 
-/** The scope's badge in the sidebar row: the most urgent of its open deliveries, with every repo's line as the title. */
-export interface ScopeBadge extends StatusMark {
+/** The tone of one open delivery in the scope row's delivery slot: its status mark's. */
+export const unitTone = (u: UnitMarkInput): DpmTone => statusMark(u.status, u).tone
+
+/** What a unit's mark reads. */
+export interface UnitMarkInput {
+  status: DeliveryStatus
+  method: Method
+  pr?: { number: number } | undefined
+  ended?: EndReason | undefined
+  called?: { why: CallReason } | undefined
+}
+
+/** Open deliveries, most urgent first (then by repo): the slot's tooltip order. */
+export function byUrgency<T extends UnitMarkInput & { repo: string }>(units: readonly T[]): T[] {
+  return [...units].sort((a, b) => URGENCY[unitTone(a)] - URGENCY[unitTone(b)] || a.repo.localeCompare(b.repo))
+}
+
+// --- the plan: the stages of a delivery ----------------------------------------------------
+
+export type StageId = 'change' | 'review' | 'approve' | 'commit' | 'push' | 'pr' | 'checks' | 'merge'
+
+/** done: behind the delivery; now: where it stands (with the tone of its status); next: still ahead. */
+export type StageState = 'done' | 'now' | 'next'
+
+export interface Stage {
+  id: StageId
+  label: string
+  state: StageState
+  /** `now` only: the status mark's tone. */
+  tone?: DpmTone
+  /** A few words beside the label: «#12», «red», «3 of 3». */
+  note?: string
+  /** What the stage is, for the tooltip. */
   title: string
 }
 
-export function scopeBadge(units: readonly UnitView[]): ScopeBadge | undefined {
-  const open = units.filter((u) => u.open)
-  if (!open.length) return undefined
-  const marks = open
-    .map((u) => ({ u, m: statusMark(u.status, u) }))
-    .sort((a, b) => URGENCY[a.m.tone] - URGENCY[b.m.tone] || Number(b.m.pulse) - Number(a.m.pulse) || a.u.repo.localeCompare(b.u.repo))
-  const top = marks[0]!
-  return {
-    ...top.m,
-    short: open.length > 1 ? `${top.m.short} +${open.length - 1}` : top.m.short,
-    title: marks.map(({ u }) => `delivery · ${u.repo}: ${u.status.text}`).join('\n')
+/** Which stage a running step, or a step that failed, belongs to. */
+const STEP_STAGE: Record<StepWhat, StageId> = {
+  commit: 'commit',
+  push: 'push',
+  'open-pr': 'pr',
+  rerun: 'checks',
+  fix: 'checks',
+  update: 'merge',
+  merge: 'merge',
+  reset: 'merge'
+}
+
+const stepStage = (what: StepWhat, why?: 'ci' | 'conflict'): StageId => (what === 'fix' && why === 'conflict' ? 'merge' : STEP_STAGE[what])
+
+/** The step of the last `fail` in the journal (a git or forge call follows one). */
+function failedStep(journal: readonly Entry[]): StageId | undefined {
+  for (let i = journal.length - 1; i >= 0; i--) {
+    const e = journal[i]!
+    if (e.kind !== 'fail') continue
+    const step = journal.find((x): x is Extract<Entry, { kind: 'step' }> => x.kind === 'step' && x.step === e.step)
+    return step ? stepStage(step.what, step.why) : undefined
+  }
+  return undefined
+}
+
+/** The stage a call stops at. */
+function callStage(why: CallReason, view: DeliveryView): StageId {
+  const lastFix = view.state.fixes[view.state.fixes.length - 1]
+  switch (why) {
+    case 'uncovered':
+    case 'no-commit-text':
+    case 'wrong-branch':
+      return 'commit'
+    case 'external':
+      return 'push'
+    case 'fix-limit':
+    case 'fix-no-change':
+    case 'session-gone':
+      return lastFix?.why === 'conflict' ? 'merge' : 'checks'
+    case 'ci-timeout':
+      return 'checks'
+    case 'changes-requested':
+    case 'no-merge-rights':
+      return 'merge'
+    case 'git-failed':
+    case 'forge-failed':
+      return failedStep(view.journal) ?? 'commit'
   }
 }
 
-/** Every open delivery of a workspace by scope (the sidebar's badges, from one `dpmQueue`). */
-export function openByScope(q: QueueView | undefined): Map<string, UnitView[]> {
-  const out = new Map<string, UnitView[]>()
-  for (const u of q?.open ?? []) out.set(u.task, [...(out.get(u.task) ?? []), u])
-  return out
+/** Where the delivery stands, from its decision; undefined once it is over (or for a stage the plan lacks). */
+function currentStage(view: DeliveryView): StageId | undefined {
+  const s = view.state
+  const n = view.status.next
+  switch (n.do) {
+    case 'commit':
+      return 'commit'
+    case 'push':
+      return 'push'
+    case 'open-pr':
+      return 'pr'
+    case 'rerun':
+      return 'checks'
+    case 'fix':
+      return n.why === 'conflict' ? 'merge' : 'checks'
+    case 'update':
+    case 'merge':
+    case 'reset':
+      return 'merge'
+    case 'call':
+      return callStage(n.why, view)
+    case 'end':
+      return undefined
+  }
+  switch (n.why) {
+    case 'ended':
+      return undefined
+    case 'called':
+      return s.called ? callStage(s.called.why, view) : 'commit'
+    case 'step-running':
+      return s.step ? stepStage(s.step.what, s.step.why) : 'commit'
+    case 'busy':
+      return s.openFix ? (s.openFix.why === 'conflict' ? 'merge' : 'checks') : 'change'
+    case 'nothing':
+      return 'change'
+    case 'needs-review':
+      return 'review'
+    case 'needs-approval':
+      return 'approve'
+    case 'blocked-by-session':
+      return 'commit'
+    case 'checks':
+      return 'checks'
+    case 'queue':
+    case 'ready':
+    case 'blocked':
+      return 'merge'
+    case 'paused':
+      return pausedStage(view)
+  }
+}
+
+/**
+ * Where a paused delivery stands: where it will go on from on Resume. Undelivered changes stand at their gate —
+ * coverage is computed while paused too — so a pause before your approval never shows the approval as done.
+ * Otherwise the first step not taken for tip.
+ */
+function pausedStage(view: DeliveryView): StageId {
+  const s = view.state
+  const c = view.coverage
+  if (c) {
+    if (c.ok) return 'commit'
+    switch (c.why) {
+      case 'busy':
+      case 'nothing':
+        return 'change'
+      case 'needs-review':
+        return 'review'
+      case 'needs-approval':
+        return 'approve'
+      default:
+        return 'commit'
+    }
+  }
+  if (!s.commits.length && !s.adopted) return 'change'
+  if (s.method === 'local') return 'merge'
+  if (s.pushed?.sha !== s.tip.commit) return 'push'
+  if (!s.pr) return 'pr'
+  return s.facts?.checks === 'green' || s.facts?.checks === 'none' ? 'merge' : 'checks'
+}
+
+/**
+ * The plan of a repo's delivery: every stage the settings call for, in order,
+ * each done, now or next — what has happened and what will (the Delivery tab,
+ * the task pane, the Delivery mode).
+ *
+ * - `config`: the delivery's effective settings (`state.config` once it has
+ *   committed), else the settings of the sessions that write the repo;
+ * - `method`: `local` has no push, PR or CI;
+ * - `view`: the repo's last delivery; none = no delivery yet (the plan of the
+ *   first one, standing at the change);
+ * - `current`: the marks the writers require now. The gates of a change not
+ *   committed yet are decided by the settings of now (coverage, §4.2), not by
+ *   the last commit's `config` — which still rules the steps after the commit.
+ *
+ * The plan is a line, but a delivery loops: a new change after the PR opened
+ * goes through review, approval and commit again, and the PR stage stays done.
+ */
+export function deliveryPlan(config: DpmConfig, method: Method, view?: DeliveryView, current?: DpmConfig['requires']): Stage[] {
+  const s = view?.state
+  const pr = method === 'pr'
+  const requires = planGates(config, view, current)
+  const stages: Omit<Stage, 'state'>[] = [
+    { id: 'change', label: 'Change', title: "An agent's turn that changes the repo; its `complete` gives the commit text." },
+    ...(requires.review ? [{ id: 'review' as const, label: 'Review', title: 'A passed review of the change (the Review tab).' }] : []),
+    ...(requires.approve
+      ? [{ id: 'approve' as const, label: 'Approval', title: 'You approve the undelivered diff: here, in the Diff view, or under a passed review.' }]
+      : []),
+    {
+      id: 'commit',
+      label: 'Commit',
+      title: "gurt commits the change on the scope's branch, on the host.",
+      ...(s?.commits.length ? { note: String(s.commits.length) } : {})
+    },
+    ...(pr
+      ? [
+          { id: 'push' as const, label: 'Push', title: 'gurt pushes the branch (the container never gets a credential).' },
+          {
+            id: 'pr' as const,
+            label: config.draft ? 'Draft PR' : 'PR',
+            title: config.draft ? 'gurt opens the pull request as a draft: nothing merges it until it is marked ready.' : 'gurt opens the pull request.',
+            ...(s?.pr ? { note: `#${s.pr.number}` } : {})
+          },
+          {
+            id: 'checks' as const,
+            label: 'CI',
+            title: `gurt watches the checks. A red run is rerun once, then sent to the agent as a fix (${plural(config.fixAttempts, 'attempt')}); a conflict too.`,
+            ...(s?.facts && s.pr ? { note: s.facts.checks === 'none' ? 'no checks' : s.facts.checks } : {}),
+            ...(s && s.attempts > 0 ? { note: `fix ${s.attempts} of ${config.fixAttempts}` } : {})
+          }
+        ]
+      : []),
+    config.autoMerge
+      ? {
+          id: 'merge' as const,
+          label: 'Merge',
+          title: pr
+            ? "gurt merges the PR (squash) through the repo's merge queue, one at a time."
+            : "gurt merges into main through the repo's merge queue, one at a time."
+        }
+      : {
+          id: 'merge' as const,
+          label: 'You merge',
+          title: pr ? 'Auto-merge is off: you merge the PR on the forge.' : 'Auto-merge is off: you merge with Merge into main.'
+        }
+  ]
+  const ids = stages.map((x) => x.id)
+  if (!view) return stages.map((x, i) => ({ ...x, state: i === 0 ? 'now' : 'next', ...(i === 0 && { tone: 'faint' as const, note: 'waiting' }) }))
+  const merged = s!.ended === 'merged' || (view.status.next.do === 'end' && view.status.next.why === 'merged')
+  let cur = currentStage(view)
+  // A stage the settings dropped (a delivery that committed with review required, shown with it off): the next one.
+  if (cur && !ids.includes(cur)) {
+    const order: StageId[] = ['change', 'review', 'approve', 'commit', 'push', 'pr', 'checks', 'merge']
+    cur = order.slice(order.indexOf(cur)).find((id) => ids.includes(id))
+  }
+  const at = merged ? ids.length : cur ? ids.indexOf(cur) : -1
+  const mark = statusMark(view.status, { method, pr: view.pr, ended: s!.ended, called: s!.called })
+  return stages.map((x, i) => {
+    // PR stays opened through later rounds; an ended delivery shows only what it got through.
+    const done = i < at || (x.id === 'pr' && !!s!.pr) || (at < 0 && progressed(x.id, s!))
+    if (i === at) return { ...x, state: 'now', tone: s!.paused ? 'faint' : mark.tone }
+    return { ...x, state: done ? 'done' : 'next' }
+  })
+}
+
+/**
+ * The marks the plan shows. A change not committed yet (undelivered, or no commit at all) passes the gates of the
+ * settings of now; coverage's own reason names the gate it waits at, whatever either config says (review F3).
+ * Once committed, the round's gates are the committed config's.
+ */
+function planGates(config: DpmConfig, view: DeliveryView | undefined, current: DpmConfig['requires'] | undefined): DpmConfig['requires'] {
+  const s = view?.state
+  const pending = !s || (!s.ended && (view.undelivered || (!s.commits.length && !s.adopted)))
+  const base = pending && current ? current : config.requires
+  const why = view?.coverage && !view.coverage.ok ? view.coverage.why : undefined
+  return { review: base.review || why === 'needs-review', approve: base.approve || why === 'needs-approval' }
+}
+
+/** For a delivery that ended without a merge: how far it got. */
+function progressed(id: StageId, s: DeliveryState): boolean {
+  switch (id) {
+    case 'change':
+      return s.sources.length > 0 || s.adopted
+    case 'review':
+      return s.sources.some((x) => x.kind === 'mark')
+    case 'approve':
+    case 'commit':
+      return s.commits.length > 0
+    case 'push':
+      return !!s.pushed
+    case 'pr':
+      return !!s.pr
+    case 'checks':
+      return s.facts?.checks === 'green' || s.facts?.checks === 'none'
+    case 'merge':
+      return !!s.merged
+  }
 }
 
 // --- commands (§12 UI) ------------------------------------------------------------------

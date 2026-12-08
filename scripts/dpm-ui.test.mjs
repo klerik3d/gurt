@@ -1,6 +1,6 @@
 // dpm/ui (docs/requirements-delivery.md §3, §4.1, §12 UI; task 13):
 //
-//   - the Delivery block of the Config tab: the five fields with their "i",
+//   - the Delivery settings (the Delivery tab): the five fields with their "i",
 //     off disables the rest, the §3 refusals said at the chips, the problems
 //     and the effective-config hint; executors only;
 //   - Approve: what it offers per delivery (approve, withdraw, blocked while

@@ -628,6 +628,7 @@ export function registerIpc(): void {
     dpmApprove: async (ws, task, repo, on, comment, tree) => { await kernel.ready; return kernel.dpm.approve(ws, task, repo, on, comment, tree) },
     dpmCommand: async (ws, task, repo, cmd, comment, n) => { await kernel.ready; return kernel.dpm.command(ws, task, repo, cmd, comment, n) },
     dpmQueue: async (ws) => { await kernel.ready; return kernel.dpm.queue(ws) },
+    dpmOverview: async () => { await kernel.ready; return kernel.dpm.overview() },
     dpmQueueMove: async (ws, repo, item, to, by) => { await kernel.ready; return kernel.dpm.queueMove(ws, repo, item, to, by) },
     dpmQueuePause: async (ws, repo, paused) => { await kernel.ready; return kernel.dpm.queuePause(ws, repo, paused) }
   }

@@ -199,6 +199,7 @@ const SAFE_ARGS = new Set([
   'dpmUnits',
   'dpmState',
   'dpmQueue',
+  'dpmOverview',
   'dpmQueueMove',
   'dpmQueuePause',
   'envBuildImage',

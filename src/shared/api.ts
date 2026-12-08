@@ -49,7 +49,7 @@ import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigation
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
 import type { RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
-import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, QueueView, UnitView } from '../dpm/core'
+import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
 
@@ -602,6 +602,9 @@ export interface GurtApi {
   dpmCommand(ws: string, task: string, repo: string, cmd: DpmCommand, comment?: string, n?: number): Promise<void>
   /** The workspace's merge queues and its open deliveries. */
   dpmQueue(ws: string): Promise<QueueView>
+  /** Every workspace: the executors with Deliver on and every open delivery in one read — the scope rows'
+   *  delivery slot. Re-read on the `dpm` event. */
+  dpmOverview(): Promise<DpmOverview>
   /** `item` = `<task>#<n>`. */
   /** `by`: move by that many places from where the item is when main writes the queue (`to` is then ignored). */
   dpmQueueMove(ws: string, repo: string, item: string, to: number, by?: number): Promise<void>
@@ -830,6 +833,8 @@ const METHODS = {
   dpmApprove: 'none',
   dpmCommand: 'none',
   dpmQueue: 'read',
+  // Spans every workspace, like rpmOverview; an operator reads dpmUnits / dpmQueue.
+  dpmOverview: 'none',
   dpmQueueMove: 'none',
   dpmQueuePause: 'none'
 } as const satisfies Record<keyof GurtApi, Exposure>

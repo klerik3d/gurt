@@ -7,15 +7,18 @@
 //   - `DeliverySidebar` and `DeliveryPane`: the `delivery` work mode — per
 //     repo, the merge queue (move, pause) and every open delivery of the
 //     workspace;
-//   - `DeliveryBadge` and `useScopeBadges`: the status badge of a scope's
-//     sidebar row.
+//   - `StageTrack`: the plan of a delivery — its stages, done, now and next —
+//     on every card and in the session's Delivery tab.
+//
+// The scope row shows deliveries in its status strip's delivery slot
+// (renderer/src/scopeStatus.ts), not with a badge of its own.
 import { useState, type CSSProperties } from 'react'
-import type { DeliveryView, UnitView } from '../core'
+import { DEFAULT_DPM_CONFIG, type DeliveryView, type DpmConfig, type Method, type UnitView } from '../core'
 import { ApproveRow } from './Approve'
-import { commandsFor, entryText, entryTime, entryTone, openByScope, repoQueues, scopeBadge, statusMark, type CommandOffer, type RepoQueue, type ScopeBadge, type StatusMark } from './deliveryLabels'
+import { commandsFor, deliveryPlan, entryText, entryTime, entryTone, repoQueues, statusMark, type CommandOffer, type RepoQueue, type Stage, type StatusMark } from './deliveryLabels'
 import { useDpmHost } from './host'
 import { approveState } from './labels'
-import { errorText, queueWritten, useDeliveries, useDpmQueue } from './useDpm'
+import { errorText, queueWritten, useDeliveries, useDpmQueue, usePlanConfig } from './useDpm'
 
 function Mark({ mark, title }: { mark: StatusMark; title?: string | undefined }) {
   return (
@@ -27,28 +30,36 @@ function Mark({ mark, title }: { mark: StatusMark; title?: string | undefined })
   )
 }
 
-// --- the scope's badge in the sidebar -------------------------------------------------
+// --- the plan ----------------------------------------------------------------------------
 
-/** Per scope of the workspace, the badge of its open deliveries (one `dpmQueue` read for the whole sidebar). */
-export function useScopeBadges(ws: string | null): Map<string, ScopeBadge> {
-  const { queue } = useDpmQueue(ws)
-  const out = new Map<string, ScopeBadge>()
-  for (const [task, units] of openByScope(queue)) {
-    const b = scopeBadge(units)
-    if (b) out.set(task, b)
-  }
-  return out
+/** The stages of a delivery in a row: done ones checked, the one it stands at in its status colour, the rest ahead. */
+export function StageTrack({ stages }: { stages: readonly Stage[] }) {
+  return (
+    <ol className="dpm-plan" aria-label="delivery plan">
+      {stages.map((st) => (
+        <li
+          key={st.id}
+          className={`dpm-stage ${st.state}${st.tone ? ` tone-${st.tone}` : ''}`}
+          title={`${st.label}${st.state === 'done' ? ' — done' : st.state === 'now' ? ' — now' : ''}: ${st.title}`}
+          aria-current={st.state === 'now' ? 'step' : undefined}
+        >
+          <span className="dpm-stage-mark" aria-hidden="true">
+            {st.state === 'done' ? '✓' : ''}
+          </span>
+          <span className="dpm-stage-label">{st.label}</span>
+          {st.note && <span className="dpm-stage-note mono">{st.note}</span>}
+        </li>
+      ))}
+    </ol>
+  )
 }
 
-/** The badge: the dot of the most urgent delivery and a word («approve», «PR #12 ready», «needs you +1»). */
-export function DeliveryBadge({ badge }: { badge: ScopeBadge | undefined }) {
-  if (!badge) return null
-  return (
-    <span className="dpm-badge" title={badge.title}>
-      <Mark mark={badge} />
-      <span className={`dpm-badge-text tone-${badge.tone}`}>{badge.short}</span>
-    </span>
-  )
+/** The plan of a repo's last delivery (or of its first, before there is one), with the settings it goes by.
+ *  `preview`: delivery is off — the stages only, none standing. */
+export function DeliveryPlan({ ws, task, repo, method, view, preview }: { ws: string; task: string; repo: string; method: Method; view?: DeliveryView | undefined; preview?: boolean }) {
+  const config = usePlanConfig(ws, task, repo)
+  const stages = deliveryPlan(view?.state.config ?? config, method, view, config.requires)
+  return <StageTrack stages={preview ? stages.map(({ tone: _tone, note: _note, ...st }) => ({ ...st, state: 'next' as const })) : stages} />
 }
 
 // --- the task pane's section ----------------------------------------------------------
@@ -60,12 +71,12 @@ export function DeliverySection({ ws, task }: { ws: string; task: string }) {
     <div className="tp-section dpm-section">
       <div className="tp-sec-head">
         <span className="seclabel">DELIVERY</span>
-        <span className="tp-sec-hint">· per repository: commit, push, PR, merge (Config → Delivery)</span>
+        <span className="tp-sec-hint">· per repository: commit, push, PR, merge (an executor's Delivery tab)</span>
       </div>
       {error && <div className="error dpm-error">{error}</div>}
       {loaded && !views.length && !error && (
         <div className="tp-empty">
-          no deliveries yet — an executor with Deliver on (its Config tab) opens one with its first change
+          no deliveries yet — an executor with Deliver on (its Delivery tab) opens one with its first change
         </div>
       )}
       {views.map((v) => (
@@ -87,8 +98,9 @@ export function commandArgs(
 
 /** One delivery: status, PR, checks, Approve, the commands, and the journal. `ws`/`task` are the scope's name of
  *  now: an ended delivery of a renamed scope names the old one in its journal. */
-export function DeliveryCard({ ws, task, view, showScope }: { ws: string; task: string; view: DeliveryView; showScope?: boolean }) {
+export function DeliveryCard({ ws, task, view, showScope, journalOpen }: { ws: string; task: string; view: DeliveryView; showScope?: boolean; journalOpen?: boolean }) {
   const { api, confirm } = useDpmHost()
+  const config = usePlanConfig(ws, task, view.state.repo)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const act = async (c: CommandOffer): Promise<void> => {
@@ -111,6 +123,8 @@ export function DeliveryCard({ ws, task, view, showScope }: { ws: string; task: 
       task={task}
       view={view}
       showScope={showScope}
+      config={config}
+      journalOpen={journalOpen}
       busy={busy}
       error={error}
       onCommand={(c) => void act(c)}
@@ -124,6 +138,8 @@ export function DeliveryCardView({
   task,
   view,
   showScope,
+  config,
+  journalOpen,
   busy,
   error,
   onCommand
@@ -132,6 +148,10 @@ export function DeliveryCardView({
   task: string
   view: DeliveryView
   showScope?: boolean | undefined
+  /** The settings to plan with until the delivery has its own (`state.config`); the defaults when absent. */
+  config?: DpmConfig | undefined
+  /** The journal starts unfolded. */
+  journalOpen?: boolean | undefined
   busy: boolean
   error: string
   onCommand: (c: CommandOffer) => void
@@ -140,7 +160,9 @@ export function DeliveryCardView({
   const s = view.state
   const mark = statusMark(view.status, { method: s.method, pr: view.pr, ended: s.ended, called: s.called })
   const commands = commandsFor(s)
-  const [journal, setJournal] = useState(false)
+  const [journal, setJournal] = useState(journalOpen ?? false)
+  // The committed settings for the steps; the gates of a change not committed yet by the settings of now (F3).
+  const plan = deliveryPlan(s.config ?? config ?? DEFAULT_DPM_CONFIG, s.method, view, config?.requires)
   const names = (id: string): string => session(id)?.title ?? id
   return (
     <div className="dpm-card" data-repo={s.repo}>
@@ -159,6 +181,7 @@ export function DeliveryCardView({
         {s.method === 'local' && <span className="tag mono">local</span>}
         <span className="dpm-card-status">{view.status.text}</span>
       </div>
+      <StageTrack stages={plan} />
       <div className="dpm-card-facts">
         {view.pr ? (
           <button type="button" className="btn-link rpm-link mono" title={view.pr.url} onClick={() => openUrl(view.pr!.url)}>
@@ -306,7 +329,7 @@ export function DeliverySidebar({
         ))}
         {loaded && !repos.length && !error && (
           <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>
-            No open deliveries. An executor with Deliver on (its Config tab) opens one with its first change.
+            No open deliveries. An executor with Deliver on (its Delivery tab) opens one with its first change.
           </div>
         )}
       </div>
@@ -360,7 +383,7 @@ export function DeliveryPane({
         {actError && <div className="error dpm-error">{actError}</div>}
         {loaded && !repos.length && !error && (
           <div className="tp-dashed">
-            no open deliveries in this workspace — an executor with Deliver on (its Config tab) opens one with its first change
+            no open deliveries in this workspace — an executor with Deliver on (its Delivery tab) opens one with its first change
           </div>
         )}
         {repos.map((r) => (

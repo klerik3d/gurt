@@ -2,7 +2,7 @@
 // (and the review switch on the `rpm` event of its session). The pattern of
 // rpm/ui's useRpm: a read for another key is never shown while the new one loads.
 import { useCallback, useEffect, useState } from 'react'
-import type { DeliveryView, DpmConfig, QueueView } from '../core'
+import { defaultDpmConfig, effectiveConfig, type DeliveryView, type DpmConfig, type QueueView } from '../core'
 import type { ChangedFile, DiffTarget } from '../../shared/types'
 import { useDpmHost, useDpmHostOptional } from './host'
 
@@ -98,6 +98,23 @@ export function useDpmConfigs(sessions: readonly string[]): Record<string, DpmCo
     async () => Object.fromEntries(await Promise.all(sessions.map(async (id) => [id, await api.dpmConfig(id)] as const))),
     (again) => api.onDpm(() => again())
   ).value
+}
+
+/** The settings a repo's next delivery is planned with (§3): the strictest of the executors that write the repo and
+ *  deliver (of all that write it when none delivers yet), the defaults when none writes it. A delivery that has
+ *  committed carries its own (`state.config`), which the plan prefers. */
+export function usePlanConfig(ws: string, task: string, repo: string): DpmConfig {
+  const { scopeSessions } = useDpmHost()
+  const writers = scopeSessions(ws, task).filter((s) => s.executor && s.writeRepos.includes(repo))
+  const configs = useDpmConfigs(writers.map((w) => w.id))
+  return planConfig(writers.flatMap((w) => (configs[w.id] ? [configs[w.id]!] : [])))
+}
+
+/** `usePlanConfig` over the writers' configs. */
+export function planConfig(configs: readonly DpmConfig[]): DpmConfig {
+  if (!configs.length) return defaultDpmConfig()
+  const delivering = configs.filter((c) => c.deliver)
+  return effectiveConfig(delivering.length ? delivering : configs)
 }
 
 /** The last delivery of each of these repos of a scope, re-read on the scope's `dpm` events. */

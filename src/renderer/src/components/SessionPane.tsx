@@ -14,11 +14,12 @@ import { TrafficPanel } from './Network'
 import { Chat, ImageThumbs, pastedImages, readImages, type ComposerNote } from './Chat'
 import { ConfigTab } from './ConfigTab'
 import { SessionMenu, deleteSession, duplicateSession } from './SessionActions'
-import { TabBar, reviewOf, reviewerRun, useSessionTab, type SessionTab } from './SessionTabs'
+import { TabBar, deliveryOf, reviewOf, reviewerRun, useSessionTab, type SessionTab } from './SessionTabs'
 import { ContainerTerminalButton } from './ContainerTerminalButton'
 import { FileLinkScopeProvider } from '../fileLinks'
 import { run } from '../async'
 import { ReviewTab } from '../../../rpm/ui'
+import { DeliveryTab } from '../../../dpm/ui'
 import { clearReviewJump, useReviewJump } from '../reviewJump'
 import { ReviewHost } from './ReviewHost'
 
@@ -143,7 +144,7 @@ function Header({
   const { info } = snapshot
   return (
     <div className="chat-head">
-      <TabBar active={activeTab} onChange={onTab} review={reviewOf(info)} />
+      <TabBar active={activeTab} onChange={onTab} review={reviewOf(info)} delivery={deliveryOf(info)} />
       <span className="spacer" />
       <ContainerTerminalButton info={info} />
       <SessionMenu info={info} onSelect={onSelect} onDeleted={onDeleted} />
@@ -182,7 +183,7 @@ function NonStartedPane({
     setTextState(v)
   }
   const [images, setImagesState] = useState<PromptImage[]>(draftImages.get(sessionId) ?? [])
-  const [activeTab, setActiveTab] = useSessionTab(sessionId, !!reviewOf(info))
+  const [activeTab, setActiveTab] = useSessionTab(sessionId, { review: !!reviewOf(info), delivery: !!deliveryOf(info) })
   // A queued reviewer's tab: its executor's loop, opened on the run it reviews.
   // A jump asked from this pane (its tab badge) is carried out here, as in Chat.
   const reviewJump = useReviewJump(sessionId)
@@ -319,6 +320,8 @@ function NonStartedPane({
           initialRun={reviewerRun(info)}
         />
       )}
+
+      {activeTab === 'delivery' && <DeliveryTab key={sessionId} session={sessionId} />}
 
       {activeTab === 'logs' && (
         <pre className="env-log">{log.length ? log.join('\n') : 'no logs yet'}</pre>
