@@ -1247,59 +1247,59 @@ export default function App() {
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoDashboard)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'sessions' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'sessions' ? 'active' : ''}`}
             title={`Agents · ${bindingLabel(hotkeys.gotoTasks)}`}
-            aria-pressed={view === 'work' && workMode === 'sessions' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'sessions'}
             onClick={() => toggleWorkSidebar('sessions')}
           >
             <Icon name="bot" size={17} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoTasks)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'diff' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'diff' ? 'active' : ''}`}
             title={`Diff · ${bindingLabel(hotkeys.gotoDiff)}`}
             aria-label="Diff"
-            aria-pressed={view === 'work' && workMode === 'diff' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'diff'}
             onClick={() => toggleWorkSidebar('diff')}
           >
             <Icon name="branch" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoDiff)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'files' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'files' ? 'active' : ''}`}
             title={`Files · ${bindingLabel(hotkeys.gotoFiles)}`}
             aria-label="Files"
-            aria-pressed={view === 'work' && workMode === 'files' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'files'}
             onClick={() => toggleWorkSidebar('files')}
           >
             <Icon name="folder" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoFiles)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'proactive' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'proactive' ? 'active' : ''}`}
             title={`Proactive agents · ${bindingLabel(hotkeys.gotoProactive)}`}
             aria-label="Proactive agents"
-            aria-pressed={view === 'work' && workMode === 'proactive' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'proactive'}
             onClick={() => toggleWorkSidebar('proactive')}
           >
             <Icon name="history" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoProactive)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'watchers' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'watchers' ? 'active' : ''}`}
             title={`Watchers · ${bindingLabel(hotkeys.gotoWatchers)}`}
             aria-label="Watchers"
-            aria-pressed={view === 'work' && workMode === 'watchers' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'watchers'}
             onClick={() => toggleWorkSidebar('watchers')}
           >
             <Icon name="bell" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoWatchers)}</span>}
           </button>
           <button
-            className={`ab-item ${view === 'work' && workMode === 'delivery' && leftSidebarVisible ? 'active' : ''}`}
+            className={`ab-item ${view === 'work' && workMode === 'delivery' ? 'active' : ''}`}
             title="Delivery: merge queues and open deliveries"
             aria-label="Delivery"
-            aria-pressed={view === 'work' && workMode === 'delivery' && leftSidebarVisible}
+            aria-pressed={view === 'work' && workMode === 'delivery'}
             onClick={() => toggleWorkSidebar('delivery')}
           >
             <Icon name="pull-request" size={18} />
