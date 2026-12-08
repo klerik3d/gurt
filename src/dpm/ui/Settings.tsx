@@ -1,4 +1,4 @@
-// The Delivery block of an executor's Config tab (docs/requirements-delivery.md
+// The Delivery settings of an executor, in its Delivery tab (docs/requirements-delivery.md
 // §3, §12 UI): the five settings as standard fields, each explained behind the
 // label's "i", editable in every state of the session; under them the
 // problems, and the effective-config hint when other executors write the same

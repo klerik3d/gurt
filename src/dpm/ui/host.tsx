@@ -7,6 +7,7 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react'
 import type { GurtApi, GurtEvents } from '../../shared/api'
 import type { DiffTarget } from '../../shared/types'
+import type { Method } from '../core'
 
 /** The `window.gurt.dpm*` methods, the `dpm` event, and what the Delivery block
  *  and Approve read beside them: the review switch (§3, `requires.review` with
@@ -47,6 +48,9 @@ export interface DpmHost {
   /** T14: the repos of a workspace (`workspace.json`), so the Delivery mode lists each one's queue before any
    *  delivery opens there (review F5). */
   workspaceRepos: (ws: string) => string[]
+  /** How a repo of the workspace is delivered (§2): `local` for a repo gurt keeps, else `pr` — the plan of a repo
+   *  with no delivery yet. */
+  repoMethod: (ws: string, repo: string) => Method
   /** T14: the scope's own pane (its Delivery section), from the Delivery mode. */
   openScope: (ws: string, task: string) => void
   /** T14: the app's confirm dialog, for Stop and Adopt. */

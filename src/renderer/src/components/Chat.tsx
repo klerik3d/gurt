@@ -38,9 +38,9 @@ import { NetButton } from './Network'
 import { ConfigTab } from './ConfigTab'
 import { SessionMenu } from './SessionActions'
 import { ToolStrip, type StripEntry } from './ToolStrip'
-import { TabBar, reviewOf, reviewerRun, useSessionTab } from './SessionTabs'
+import { TabBar, deliveryOf, reviewOf, reviewerRun, useSessionTab } from './SessionTabs'
 import { ReviewTab, RpmChatLine } from '../../../rpm/ui'
-import { DpmChatLine } from '../../../dpm/ui'
+import { DeliveryTab, DpmChatLine } from '../../../dpm/ui'
 import { ContainerTerminalButton } from './ContainerTerminalButton'
 import { CopyButton } from './CopyButton'
 import { run } from '../async'
@@ -145,7 +145,7 @@ export function Chat({
   onSelect: (id: string) => void
   onDeleted: () => void
 }) {
-  const [activeTab, setActiveTab] = useSessionTab(sessionId, !!(snapshot && reviewOf(snapshot.info)))
+  const [activeTab, setActiveTab] = useSessionTab(sessionId, { review: !!(snapshot && reviewOf(snapshot.info)), delivery: !!(snapshot && deliveryOf(snapshot.info)) })
   const feedRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   /** Follow-the-tail flag: true until the user scrolls away from the bottom. */
@@ -499,7 +499,7 @@ export function Chat({
   return (
     <div className="chat">
       <div className="chat-head">
-        <TabBar active={activeTab} onChange={setActiveTab} review={reviewOf(info)} />
+        <TabBar active={activeTab} onChange={setActiveTab} review={reviewOf(info)} delivery={deliveryOf(info)} />
         <span className="spacer" />
         <span className="chat-pill">{sizeLabel}</span>
         <ContainerTerminalButton info={info} />
@@ -529,6 +529,8 @@ export function Chat({
           initialRun={reviewerRun(info)}
         />
       )}
+
+      {activeTab === 'delivery' && <DeliveryTab key={sessionId} session={sessionId} />}
 
       {activeTab === 'logs' && (
         <pre className="env-log">{log.length ? log.join('\n') : 'no logs yet'}</pre>

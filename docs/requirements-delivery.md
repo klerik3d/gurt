@@ -621,8 +621,9 @@ Holds are not persisted. A restart releases them all.
 `ready` (without autoMerge), `called`, `merged`, `closed`.
 
 **UI** (`src/dpm/ui`, hosted by the app):
-- **Config → Delivery** block: the §3 fields, the effective-config hint, and
-  the problems.
+- **Delivery tab** of an executor (beside Review; superseded the Config tab's
+  Delivery block, 2026-12-08, see "Delivery tab and scope slot" below): the §3
+  fields, the effective-config hint, the problems, and the plan.
 - **Approve**:
   - In the Review tab after `passed`, and in the scope's Diff view: a button
     with the diff tip → working tree and the coverage reason.
@@ -636,6 +637,38 @@ Holds are not persisted. A restart releases them all.
 - **Chat lines** in the session that a source or fix came from: "committed
   2 changes · PR #12", "CI red → fix sent", "conflict → fix sent", "merged
   #12". The pattern is RPM's chat lines (`ChatSystem.rpm` → `dpm`).
+
+**Delivery tab and scope slot** (2026-12-08). The owner's complaint was that
+it was not visible what a delivery is doing and what it will do next:
+
+- **Its own tab.** `DeliveryTab` (`src/dpm/ui/DeliveryTab.tsx`), enabled for an
+  executor with a repo mounted for write (`deliveryOf` in `SessionTabs.tsx`),
+  drafts too; the Config tab no longer has a Delivery block. The shape of the
+  Review tab: off with nothing open → the settings first, then "What delivery
+  does" — the plan of each repo, no stage standing. Otherwise per repo it
+  writes: the open delivery's card, or the plan of the next one ("the first
+  delivery opens with the next change", or "delivery n+1 …" with a line about
+  the last one), and the settings folded at the bottom with `configSummary`.
+  The tab's label carries a count of the session's deliveries that wait for
+  you (yellow, red when one broke).
+- **The plan.** `deliveryPlan(config, method, view?)` (`deliveryLabels.ts`)
+  lists the stages the settings call for — Change, Review (if required),
+  Approval (if required), Commit, then Push, PR (Draft PR), CI for `pr`, and
+  Merge (auto-merge) or You merge — each `done`, `now` (in the status mark's
+  colour) or `next`. Where it stands comes from `next`: a running or failed
+  step by its kind, a call by its reason (a git or forge failure at the step
+  of the last `fail`), a wait by its reason. A new change after the PR opened
+  goes back to Change; the PR stays done. A merged delivery is all done; one
+  that ended otherwise shows what it got through. Before the first commit the
+  plan uses the strictest settings of the executors that write the repo and
+  deliver (`usePlanConfig`), afterwards the delivery's own. `StageTrack`
+  draws it on every `DeliveryCard`: the tab, the task pane, the Delivery mode.
+- **The status mark** of `busy` (an agent's turn, a fix) is now blue "agent
+  working", not green: the delivery goes on by itself after it.
+- **The scope row** shows deliveries in its status strip's delivery slot
+  (docs/requirements-scope-row-status.md §3), read for all workspaces at once
+  through `Dpm.overview()` / `dpmOverview` (exposure `none`, like
+  `rpmOverview`). The `DeliveryBadge` beside the strip is gone.
 
 ## 13. Out of scope (later)
 

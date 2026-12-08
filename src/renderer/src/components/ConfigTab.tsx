@@ -49,7 +49,6 @@ import {
   SkillTag
 } from './tags'
 import { run } from '../async'
-import { DeliverySettings } from '../../../dpm/ui'
 
 // Config tab (#1b/#2b): the session's whole configuration surface, moved here
 // from the old New Session modal (git history) now that a session starts life
@@ -817,7 +816,6 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
         <NetworkPicker network={network} onChange={(next) => patch({ network: next })} />
       </div>
 
-      <DeliveryBlock info={info} />
 
       {/* advanced — everything left: rare agent-reported options and
           reset. Same fold shape as the network
@@ -934,21 +932,6 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           configValues={info.configValues}
         />
       )}
-      <DeliveryBlock info={info} />
-    </div>
-  )
-}
-
-/** An executor's delivery settings (docs/requirements-delivery.md §3, §12): editable in every state, the draft's
- *  and the started session's alike, unlike the fields above. */
-function DeliveryBlock({ info }: { info: SessionInfo }) {
-  if (sessionRole(info) !== 'executor') return null
-  return (
-    <div className="ns-section cfg-delivery">
-      <div className="cfg-delivery-head">
-        <span className="seclabel">DELIVERY</span>
-      </div>
-      <DeliverySettings session={info.id} />
     </div>
   )
 }

@@ -14,6 +14,7 @@ import {
   type DpmCommand,
   type DpmConfig,
   type DpmConfigPatch,
+  type DpmOverview,
   type NewEntry,
   type UnitView
 } from '../core'
@@ -255,6 +256,19 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
       })
       if (ended) await engine.sweepConfigs(ws, task)
       else await engine.boundary(u)
+    },
+
+    overview() {
+      const delivering: DpmOverview['delivering'] = []
+      const wss = new Set(journals.loaded().map((s) => s.ws))
+      for (const id of ports.sessions.list()) {
+        const f = ports.sessions.info(id)
+        if (!f) continue
+        wss.add(f.ws)
+        if (f.role === 'executor' && journals.config(id).deliver) delivering.push({ session: id, ws: f.ws, task: f.task })
+      }
+      const open = [...wss].sort().flatMap((ws) => scopesOf(ws).flatMap((task) => unitsOf(ws, task).filter((u) => u.open)))
+      return { delivering, open }
     },
 
     queue(ws) {
