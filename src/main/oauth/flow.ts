@@ -192,10 +192,21 @@ export async function tokenRequest(
  * (Google's shape), and the returned set says so.
  */
 export async function refreshGrant(cfg: AuthCodeConfig, current: TokenSet): Promise<TokenSet> {
-  const parsed = await tokenRequest(cfg, {
-    grant_type: 'refresh_token',
-    refresh_token: current.refresh
-  })
+  const grant = { grant_type: 'refresh_token', refresh_token: current.refresh }
+  const scopes = cfg.refreshScopes?.(current) ?? []
+  let parsed: Record<string, unknown>
+  try {
+    parsed = await tokenRequest(cfg, scopes.length ? { ...grant, scope: scopes.join(' ') } : grant)
+  } catch (e) {
+    // A grant older than the declared scope list (signed in before a scope was
+    // added) may be refused for asking more than it holds. Asked again with no
+    // `scope`, the provider keeps the original grant (RFC 6749 §6) — Claude
+    // Code's CLI makes the same retry, naming the stored grant instead, which
+    // a set signed in before gurt stored scopes does not have. Only that
+    // refusal is retried.
+    if (!scopes.length || !(e instanceof OAuthFlowError) || e.code !== 'invalid_scope') throw e
+    parsed = await tokenRequest(cfg, grant)
+  }
   const access = str(parsed['access_token'])
   if (!access)
     throw new OAuthFlowError(`${new URL(cfg.tokenEndpoint).host} returned no access token`)
@@ -320,16 +331,20 @@ export async function authorizeGrant(
         redirectUri = `http://${cfg.redirectHost ?? '127.0.0.1'}:${port}${redirectPath}`
         const launch = (): void => {
           const authorize = new URL(cfg.authorizationEndpoint)
+          // The provider's extras lead and the standard params follow (and
+          // win a clash), in the order Claude Code's own CLI appends them —
+          // order carries no meaning in OAuth, but a borrowed client's edge is
+          // best met with the exact request its own client sends.
           const params: Record<string, string> = {
-            response_type: 'code',
+            ...(cfg.authParams ?? {}),
             client_id: clientId,
+            response_type: 'code',
             redirect_uri: redirectUri,
             // A server that advertises no scopes is sent none, not `scope=`.
             ...(cfg.scopes.length ? { scope: cfg.scopes.join(' ') } : {}),
-            state,
             code_challenge: challenge,
             code_challenge_method: 'S256',
-            ...(cfg.authParams ?? {})
+            state
           }
           for (const [k, v] of Object.entries(params)) authorize.searchParams.set(k, v)
           ;(hooks.open ?? openInSystemBrowser)(authorize.toString())

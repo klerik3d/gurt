@@ -259,6 +259,11 @@ export interface AgentPlugin {
   manifest: AgentManifest
   /** Absent: options are shown exactly as the adapter reports them. */
   optionView?: AgentOptionView
+  /** A sentence about what a linked credential cannot do with this kind
+   *  ("connectors unavailable with setup-token"), shown beside the credential
+   *  pick and on the session's provisioning log. Pure — the renderer runs it.
+   *  Undefined: nothing to say. */
+  credentialNote?: (credential: CredentialView) => string | undefined
 }
 
 // --- the main half: hooks only the main process runs -------------------------
@@ -268,8 +273,10 @@ export interface AgentPlugin {
 export interface AgentMainPlugin {
   id: string
   /** Extra non-secret env for every adapter launch, composed under the
-   *  instance's own env (which wins on a clash). */
-  launchEnv?: (p: { sessionId: string }) => Record<string, string>
+   *  instance's own env (which wins on a clash). `credential` is the linked
+   *  entry as stored right after the launch's token resolve (an oauth
+   *  refresh included); absent when the instance links none. */
+  launchEnv?: (p: { sessionId: string; credential?: CredentialView | undefined }) => Record<string, string>
   /**
    * The CLI's native auth file for an oauth sign-in, written into the
    * container before the adapter spawns — access token only, the refresh
@@ -388,7 +395,12 @@ export interface OAuthClient {
    *  PKCE — this is not a confidential-client credential. */
   clientSecret?: string
   scopes: string[]
-  /** Extra authorize-URL params (`access_type=offline`, …). */
+  /** The `scope` the refresh grant asks for, given the set being refreshed
+   *  (its `extra` may record what was granted). Absent or empty: the grant
+   *  sends none and the provider keeps the original grant (RFC 6749 §6). */
+  refreshScopes?: (current: TokenSet) => string[]
+  /** Extra authorize-URL params (`access_type=offline`, …), placed ahead of
+   *  the standard ones; a standard param of the same name wins. */
   authParams?: Record<string, string>
   /** How the token endpoint wants its body: RFC 6749 form encoding, or JSON. */
   tokenBody: 'form' | 'json'
