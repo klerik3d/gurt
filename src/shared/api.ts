@@ -587,6 +587,9 @@ export interface GurtApi {
   /** A note for the executor's next message. */
   rpmNote(executor: string, text: string): Promise<void>
   rpmCommand(executor: string, cmd: RpmCommand): Promise<void>
+  /** Publish findings of the live run to its pull request as a GitHub review (requirements-rpm-review-entry
+   *  §8.2): `must` ones by default, every one not final with `findings: 'open'`. The result is journaled. */
+  rpmPublish(executor: string, run: number, opts?: { findings?: 'must' | 'open' }): Promise<void>
   // DPM — delivery process manager (docs/requirements-delivery.md §12). A unit is
   // (workspace, scope, repo); configuration is per executor session.
   /** An executor's delivery settings (a draft's too). */
@@ -839,6 +842,8 @@ const METHODS = {
   rpmSeverity: 'none',
   rpmNote: 'none',
   rpmCommand: 'none',
+  // Posts to GitHub as the user: an outward act, the user's alone.
+  rpmPublish: 'none',
   // DPM (docs/requirements-delivery.md §12): the same split as RPM's.
   catchUpState: 'none', // the session pane's Run bar; an operator has no use for it
   catchUpRun: 'none', //  starts a review or a delivery: the user's gesture, like rpmSetConfig

@@ -49,8 +49,11 @@ export function next(run: RunState, facts: Facts): Next {
   // 2. No check yet, the code changed since the last check, or the command changed.
   if (checks && (!run.lastCheck || run.lastCheck.tree !== facts.tree || commandChanged)) return { do: 'check' }
 
-  // 3. The check is red.
-  const lc = checks ? run.lastCheck : undefined
+  // 3. The check is red. Not on a review entry that holds after its reviews, until its first review has
+  //    been held (requirements-rpm-review-entry §5.1): the user who holds wants to see the branch as it was
+  //    handed over, red check and all, before anything is changed. Continue then goes on to 3в.
+  const firstHold = run.manual === true && run.config.afterReview === 'hold' && (run.heldAt ?? 0) < 1 && (run.lastReview?.n ?? 0) <= 1
+  const lc = checks && !firstHold ? run.lastCheck : undefined
   if (lc && !lc.ok) {
     const t = run.lastTurn
     // 3а: the executor moved after the red check, and the code is the same.
@@ -63,6 +66,12 @@ export function next(run: RunState, facts: Facts): Next {
 
   // 4. A finding in dispute or "can't": call you, everything waits.
   if (live.some((f) => ownerOf(f.state) === 'you')) return { do: 'call', why: 'findings' }
+
+  // 4½. Hold after every review (§5.3): the last review is newer than the last hold, whatever it found
+  //     (a clean review holds too). Before 6, 7 and 9: the steps that would send the findings on, or mark.
+  if (run.config.afterReview === 'hold' && run.lastReview && run.lastReview.n > (run.heldAt ?? 0)) {
+    return { do: 'call', why: 'review-held' }
+  }
 
   // 5. An idle executor turn: no reply, the code the same as when the step began.
   const t = run.lastTurn

@@ -335,7 +335,7 @@ function NonStartedPane({
 
       {activeTab === 'chat' && info.state === 'draft' && (
         <div className="draft-body">
-          <EntrySwitch entry={entry} onPick={entry.pick} />
+          <EntrySwitch entry={entry} onPick={entry.pick} onAfter={entry.setAfter} />
           <textarea
             className="draft-prompt"
             rows={10}

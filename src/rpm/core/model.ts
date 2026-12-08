@@ -72,6 +72,9 @@ export interface RpmConfig {
   attempts: number
   /** 1|2|3|5|10, default 3 — reviews before you are called. */
   reviews: number
+  /** After every review: go on, or call you (`review-held`, requirements-rpm-review-entry §5.3).
+   *  Default 'continue'. */
+  afterReview: 'continue' | 'hold'
 }
 
 /** The defaults of every new session — nothing is inherited (t3v2 §6.1). */
@@ -80,7 +83,8 @@ export const DEFAULT_CONFIG: RpmConfig = {
   reviewer: { agent: '', options: {} },
   threshold: 'major',
   attempts: 2,
-  reviews: 3
+  reviews: 3,
+  afterReview: 'continue'
 }
 
 /** Red checks in a row before you are called (rule 3б). Not a setting. */
@@ -137,6 +141,8 @@ export interface SettledTurn {
 export type CallReason =
   | 'findings' | 'idle-executor' | 'budget' | 'check-unchanged' | 'check-red'
   | 'executor-failed' | 'executor-blocked' | 'reviewer-failed' | 'check-error'
+  /** Hold after a review (requirements-rpm-review-entry §5.3): lifted only by resume, stop, or `afterReview: 'continue'`. */
+  | 'review-held'
 
 /** Why a step produced no result. */
 export type FailReason = 'reviewer-failed' | 'reviewer-gone' | 'check-error' | 'interrupted'
@@ -180,6 +186,26 @@ export interface RunBase {
   ref?: string
 }
 
+/** The pull request a review-entry run belongs to (requirements-rpm-review-entry §4.1). Read by the PR
+ *  field (phase 2); `start.pr` carries it, and publishing (§8.2) posts to it. */
+export interface PrRef {
+  /** The write repo the PR belongs to. */
+  repo: string
+  /** e.g. github.com */
+  host: string
+  owner: string
+  name: string
+  number: number
+  url: string
+  title: string
+  /** baseRefName when read. */
+  base: string
+  /** headRefName when read. */
+  head: string
+  /** The PR's head commit when read. */
+  headOid?: string
+}
+
 /** The body of each journal entry, by kind. */
 export type EntryBody =
   | {
@@ -194,6 +220,8 @@ export type EntryBody =
       origin?: 'turn' | 'manual'
       /** Review entry only: the user's first message, as the prompts show it. */
       goal?: string
+      /** Review entry only: the pull request (phase 2). */
+      pr?: PrRef
       /** Review entry only: the draft's entry id (`entry.json`), so a restart never opens it twice. */
       entry?: string
       base: RunBase[]
@@ -251,6 +279,11 @@ export type EntryBody =
   | { kind: 'config'; patch: Partial<RpmConfig> } // by you
   | { kind: 'command'; cmd: RpmCommand } // by you
   | { kind: 'call'; why: CallReason } // by rpm: you are called
+  /** Publishing findings to the PR as a GitHub review (§8.2): the intent, BEFORE the effect. Not an
+   *  answer: it lifts no call and changes no finding. `pr` = the PR's url. */
+  | { kind: 'publish'; key: string; pr: string; findings: string[] } // by you
+  /** The publish's result. `unknown`: gurt restarted while publishing, the post may or may not exist. */
+  | { kind: 'published'; key: string; url?: string; inline: number; inBody: number; error?: string; unknown?: true } // by rpm
   | { kind: 'mark'; mark: ReviewMark } // by rpm: the end, passed
   | { kind: 'end'; why: EndReason } // by rpm: the end, not passed
 
@@ -375,6 +408,13 @@ export interface RunState {
   /** An RPM executor step has been journaled in this run, so the goal has gone
    *  to the executor (§7.2). Your own turns do not set it. */
   briefed?: true
+  /** Review entry only: the pull request (`start.pr`). */
+  pr?: PrRef
+  /** R<n> of the last review a `review-held` call was made for, or that was already
+   *  made when the hold was switched on (§5.3): rule 4½ holds the reviews after it. */
+  heldAt?: number
+  /** Publish keys without a `published` result (§8.2, §10). */
+  publishing?: string[]
 }
 
 // --- what the models see ----------------------------------------------------------------
@@ -429,7 +469,7 @@ export type RunStatus = (
   | { phase: 'fix-check'; try: number; of: typeof CHECK_RED_LIMIT }
   | { phase: 'review'; review: number; full: boolean; items: number; session: string; waitingPlan?: string }
   | { phase: 'executor'; items: number }
-  | { phase: 'called'; why: CallReason; items: string[] }
+  | { phase: 'called'; why: CallReason; items: string[]; review?: number }
   | { phase: 'paused' }
   | { phase: 'passed'; files: number }
   | { phase: 'ended'; why: EndReason }
@@ -445,6 +485,23 @@ export interface RpmState {
   counts: { you: number; executor: number; reviewer: number; final: number; below: number; all: number }
   journal: Entry[]
   mark?: ReviewMark
+  /** Review entry only: the pull request (`start.pr`). */
+  pr?: PrRef
+  /** The last publish to the PR (§8.2): pending until its `published`, then its result. */
+  publish?: PublishState
+}
+
+/** One publish to the PR as the view shows it. */
+export interface PublishState {
+  /** No `published` yet. */
+  pending: boolean
+  findings: number
+  url?: string
+  error?: string
+  /** gurt restarted while publishing: the post may exist or not. */
+  unknown?: true
+  inline?: number
+  inBody?: number
 }
 
 /** One executor in `rpmOverview`: what the scope row's review slot needs,

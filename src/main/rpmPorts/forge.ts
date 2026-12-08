@@ -7,6 +7,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { PrRef } from '../../rpm/core'
 import type { ForgePort } from '../../rpm/main'
 import type { EnvRef } from '../../shared/types'
 import { makeMcpServer } from '../mcp/githubServer'
@@ -39,7 +40,38 @@ export function createForgePort(server: ForgeServer = githubServer): ForgePort {
     }
   }
 
+  /** `host/owner/name`, or `owner/name` on github.com: the PR's repository for the tools' `repo`. */
+  const target = (pr: PrRef): string => `${pr.host && pr.host !== 'github.com' ? `${pr.host}/` : ''}${pr.owner}/${pr.name}`
+
   return {
+    async prHead(ws, task, pr) {
+      try {
+        const r = await call(ws, task, pr.repo, 'get_pull_request', { number: pr.number, repo: target(pr) })
+        if (!r.ok) return { error: r.text || 'reading the pull request failed' }
+        const j = JSON.parse(r.text) as { state?: unknown; headRefOid?: unknown }
+        if (typeof j.state !== 'string' || typeof j.headRefOid !== 'string') return { error: 'the pull request read has no state or head commit' }
+        return { state: j.state, headOid: j.headRefOid }
+      } catch (err) {
+        return { error: errText(err) }
+      }
+    },
+    async publishReview(ws, task, pr, review) {
+      try {
+        const r = await call(ws, task, pr.repo, 'create_pull_request_review', { number: pr.number, repo: target(pr), ...review })
+        // GitHub refuses a comment on a line outside the PR's diff with HTTP 422 (§8.2).
+        if (!r.ok) return { error: r.text || 'posting the review failed', ...(/\b422\b/.test(r.text) && { unprocessable: true as const }) }
+        let url: string | undefined
+        try {
+          const j = JSON.parse(r.text) as { url?: unknown }
+          if (typeof j.url === 'string') url = j.url
+        } catch {
+          // Posted all the same; no link to show.
+        }
+        return url ? { url } : {}
+      } catch (err) {
+        return { error: errText(err) }
+      }
+    },
     async refreshBase(ws, task, repo, branch) {
       try {
         const r = await call(ws, task, repo, 'git_fetch', { ref: branch })

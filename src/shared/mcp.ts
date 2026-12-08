@@ -47,12 +47,14 @@ export const MCP_DEFS: McpDef[] = [
   {
     id: 'github',
     label: 'github',
-    description: 'Fetch, pull, push and open pull requests on the host using your system git/gh auth.',
+    description: 'Fetch, pull, push, open and review pull requests on the host using your system git/gh auth.',
     tools: [
       { name: 'git_pull', write: false, summary: 'Fast-forward pull the current branch' },
       { name: 'git_fetch', write: false, summary: 'Fetch one branch of origin' },
       { name: 'git_push', write: true, summary: 'Push the current branch to origin' },
-      { name: 'create_pull_request', write: true, summary: 'Open a pull request via gh' }
+      { name: 'create_pull_request', write: true, summary: 'Open a pull request via gh' },
+      { name: 'get_pull_request', write: false, summary: 'Read a pull request' },
+      { name: 'create_pull_request_review', write: true, summary: 'Post a review with comments on a pull request' }
     ]
   }
 ]

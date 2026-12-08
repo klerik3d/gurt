@@ -25,8 +25,8 @@ await bundle({
     contents: `
       export * from ${src('src/rpm/ui/index.ts')}
       export { ReviewTabView } from ${src('src/rpm/ui/ReviewTab.tsx')}
-      export { entryLine, inFilter, sortFindings, STATUS_BUTTON } from ${src('src/rpm/ui/labels.ts')}
-      export { fold, view, DEFAULT_CONFIG } from ${src('src/rpm/core/index.ts')}
+      export { entryLine, inFilter, publishLine, sortFindings, STATUS_BUTTON } from ${src('src/rpm/ui/labels.ts')}
+      export { fold, view, DEFAULT_CONFIG, findingsMarkdown } from ${src('src/rpm/core/index.ts')}
       export { createElement } from 'react'
       export { renderToStaticMarkup } from 'react-dom/server'
     `,
@@ -266,17 +266,17 @@ test('History: a review and a turn name the client, model and effort they ran on
 test('the Start switch (fix / review): shown for an executor with a write repo and review on; review gates Run on the reviewer', () => {
   const problem = fakeHost().host.reviewerProblem
   const review = { id: 'n1', start: 'review' }
-  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: review, reviewerProblem: problem }), { shown: true, review: true, problem: undefined })
-  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: undefined, reviewerProblem: problem }), { shown: true, review: false, problem: undefined }, 'no file = fix')
+  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: review, reviewerProblem: problem }), { shown: true, review: true, problem: undefined, afterReview: 'continue' })
+  assert.deepEqual(m.reviewEntry({ writes: true, config: CFG, entry: undefined, reviewerProblem: problem }), { shown: true, review: false, problem: undefined, afterReview: undefined }, 'no file = fix')
   assert.deepEqual(
     m.reviewEntry({ writes: true, config: { ...CFG, reviewer: { agent: 'pi', options: {} } }, entry: review, reviewerProblem: problem }),
-    { shown: true, review: true, problem: "Pi does not receive gurt's tools" },
+    { shown: true, review: true, problem: "Pi does not receive gurt's tools", afterReview: 'continue' },
     'the run opens at once: a reviewer that cannot review blocks Run'
   )
   assert.equal(m.reviewEntry({ writes: true, config: { ...CFG, reviewer: { agent: 'pi', options: {} } }, entry: undefined, reviewerProblem: problem }).problem, undefined, 'fix: no new gate')
   // Off, or no write repo: no switch, and the stored choice does not apply.
-  assert.deepEqual(m.reviewEntry({ writes: true, config: { ...CFG, enabled: false }, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined })
-  assert.deepEqual(m.reviewEntry({ writes: false, config: CFG, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined })
+  assert.deepEqual(m.reviewEntry({ writes: true, config: { ...CFG, enabled: false }, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined, afterReview: undefined })
+  assert.deepEqual(m.reviewEntry({ writes: false, config: CFG, entry: review, reviewerProblem: problem }), { shown: false, review: false, problem: undefined, afterReview: undefined })
 
   const html = render(h(m.EntrySwitch, { entry: { shown: true, review: true, problem: undefined }, onPick: () => {} }))
   assert.match(html, /class="seclabel">Start</)
@@ -296,4 +296,67 @@ test('the chat line of a review entry: what it is against, the goal behind ▾',
   assert.match(html, /rpm-line-who">review started — against origin\/main @ abc1234</)
   assert.match(html, /rpm-line-more/)
   assert.doesNotMatch(html, /→/, 'no actor arrow: it is RPM\'s own line')
+})
+
+// --- phase 4: the hold (requirements-rpm-review-entry §9) ------------------------------------------
+
+/** A review-entry run on a PR, held after R1 with one finding for the executor. */
+/** @param {{ pr?: boolean, publish?: Record<string, unknown>[] }} [o] */
+function heldState({ pr = true, publish = undefined } = {}) {
+  const HOLD = { ...CFG, afterReview: 'hold' }
+  const j = []
+  const push = (by, body) => j.push({ seq: j.length + 1, at: `2026-12-08T10:${String(j.length).padStart(2, '0')}:00Z`, by, ...body })
+  push('rpm', { kind: 'start', executor: 'e1', run: 1, origin: 'manual', goal: 'Export', base: [{ repo: 'app', commit: 'c0', from: 'default-branch', ref: 'origin/main' }], config: HOLD,
+    ...(pr && { pr: { repo: 'app', host: 'github.com', owner: 'o', name: 'app', number: 7, url: 'https://github.com/o/app/pull/7', title: 'Export', base: 'main', head: 'feature/export' } }) })
+  push('rpm', { kind: 'step', step: 1, what: 'review', rule: '6', tree: 'T0', full: true, items: [], key: 'e1:1:1' })
+  push('reviewer', { kind: 'review', step: 1, tree: 'T0', full: true, verify: [], findings: [{ id: 'F1', severity: 'major', file: 'app/a.ts', line: 2, claim: 'Off by one', scenario: 'n = 0' }] })
+  push('rpm', { kind: 'call', why: 'review-held' })
+  if (publish) for (const e of publish) push(e.by, e)
+  return m.view(m.fold(j), j)
+}
+
+test('the hold: status line, Copy as markdown, Publish to PR only with a PR, Continue and Stop', () => {
+  const base = { live: true, config: CFG, findings: [], journal: [] }
+  const line = (status) => m.statusLine({ ...base, status: { reviewsSinceYou: 0, ...status } })
+  assert.deepEqual(line({ phase: 'called', why: 'review-held', items: ['F1', 'F2'], review: 2 }), { text: 'Review R2 ready · 2 findings for the executor', held: true, buttons: ['continue', 'stop'] })
+  assert.equal(line({ phase: 'called', why: 'review-held', items: [], review: 1 }).text, 'Review R1 clean')
+  assert.equal(line({ phase: 'called', why: 'review-held', items: [], review: 1, lastCheck: { ok: false } }).output, true, 'a red check is part of what the hold shows')
+
+  const state = heldState()
+  const html = render(h(m.ReviewTabView, { executor: 'e1', data: { loaded: true, state, runs: RUNS, config: state.config, error: undefined }, onRun: () => {} }))
+  const t = text(html)
+  assert.match(t, /Review R1 ready · 1 finding for the executor/)
+  assert.match(html, />Copy as markdown</)
+  assert.match(html, />Publish to PR…</)
+  assert.match(html, />Continue</)
+  assert.match(html, />Stop</)
+  assert.match(html, /chip-btn on">executor<span class="rpm-n">1</, 'the tab opens on what the hold holds')
+  assert.match(t, /Settings sol-6\.1 · major · 2 · 3 · hold/)
+
+  const noPr = heldState({ pr: false })
+  const plain = render(h(m.ReviewTabView, { executor: 'e1', data: { loaded: true, state: noPr, runs: RUNS, config: noPr.config, error: undefined }, onRun: () => {} }))
+  assert.match(plain, />Copy as markdown</)
+  assert.doesNotMatch(plain, /Publish to PR/)
+})
+
+test('the hold: a publish shows pending, then its link or error; the unknown result says to look first', () => {
+  const pending = heldState({ publish: [{ by: 'you', kind: 'publish', key: 'k', pr: 'https://github.com/o/app/pull/7', findings: [] }] })
+  const html = render(h(m.ReviewTabView, { executor: 'e1', data: { loaded: true, state: pending, runs: RUNS, config: pending.config, error: undefined }, onRun: () => {} }))
+  assert.match(html, /disabled="">Publish to PR…</)
+  assert.match(text(html), /publishing…/)
+  assert.equal(m.publishLine({ pending: false, findings: 1, url: 'https://x/r', inline: 1, inBody: 0 }), 'published · https://x/r')
+  assert.equal(m.publishLine({ pending: false, findings: 1, error: 'HTTP 403' }), 'publish failed · HTTP 403')
+  assert.match(m.publishLine({ pending: false, findings: 1, unknown: true }), /check the PR before publishing again/)
+  const e = (body) => m.entryLine({ seq: 1, at: 'x', by: 'rpm', ...body })
+  assert.equal(e({ kind: 'call', why: 'review-held' }), 'held after the review')
+  assert.equal(e({ kind: 'publish', key: 'k', pr: 'u', findings: ['F1', 'F3'] }), 'publish to the PR · F1 F3')
+  assert.equal(e({ kind: 'published', key: 'k', inline: 1, inBody: 2, url: 'https://x/r' }), 'published · 1 inline, 2 in the body · https://x/r')
+})
+
+test('the Start switch with review: the After review chips write afterReview', () => {
+  const html = render(h(m.EntrySwitch, { entry: { shown: true, review: true, problem: undefined, afterReview: 'hold' }, onPick: () => {}, onAfter: () => {} }))
+  assert.match(html, /class="seclabel">After review</)
+  assert.match(html, /chip-btn ">go on<\/button><button type="button" class="chip-btn on">hold</)
+  const fix = render(h(m.EntrySwitch, { entry: { shown: true, review: false, problem: undefined, afterReview: undefined }, onPick: () => {}, onAfter: () => {} }))
+  assert.doesNotMatch(fix, /After review/)
 })

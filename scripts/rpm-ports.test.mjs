@@ -28,7 +28,9 @@ await bundle({
       `export { NOTIFICATION_DEFAULTS } from ${S('src/shared/notifications.ts')}`,
       `export { makeMcpServer } from ${S('src/main/mcp/githubServer.ts')}`,
       `export { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'`,
-      `export { z } from 'zod'`
+      `export { z } from 'zod'`,
+      `export { Client } from '@modelcontextprotocol/sdk/client/index.js'`,
+      `export { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'`
     ].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
@@ -444,4 +446,68 @@ test('GitPort: an unborn sha256 repo — the sha256 empty tree, and diff resolve
   assert.deepEqual(d.files, [{ path: 'first.txt', status: 'A' }])
   const [t] = await git.trees(ws, 'unborn256', ['delta'])
   assert.equal(t.tree.length, 64, 'the scratch repo speaks sha256')
+})
+
+// --- phase 4: reading a PR's head and posting a review (requirements-rpm-review-entry §8.2) -------
+
+/** The tool names a github MCP server lists, through the in-process transport. */
+async function toolNames(server) {
+  const client = new m.Client({ name: 't', version: '0' })
+  const [a, b] = m.InMemoryTransport.createLinkedPair()
+  await server.connect(b)
+  await client.connect(a)
+  const names = (await client.listTools()).tools.map((t) => t.name).sort()
+  await client.close()
+  await server.close()
+  return names
+}
+
+test('github MCP: get_pull_request in both modes, create_pull_request_review only in full mode', async () => {
+  const ref = { workspace: ws, task, env: '' }
+  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'read-only')), ['get_pull_request', 'git_fetch', 'git_pull'])
+  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'full')), ['create_pull_request', 'create_pull_request_review', 'get_pull_request', 'git_fetch', 'git_pull', 'git_push'])
+})
+
+test('github MCP: the review tool refuses a bad commit id or repository before any credential is resolved', async () => {
+  const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'full'))
+  const pr = { repo: 'alpha', host: 'github.com', owner: 'o', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
+  assert.deepEqual(await forge.publishReview(ws, task, pr, { commitId: 'HEAD', body: 'b', comments: [] }), { error: 'not a commit id: "HEAD"' })
+  assert.deepEqual(await forge.publishReview(ws, task, { ...pr, owner: '-x y' }, { commitId: 'a'.repeat(40), body: 'b', comments: [] }), { error: 'not a repository: "-x y/alpha"' })
+})
+
+test('ForgePort: prHead and publishReview over the github tools; a 422 is marked, errors are results', async () => {
+  const seen = []
+  const posts = []
+  const server = (_ref, repo) => {
+    const s = new m.McpServer({ name: 'stub-github', version: '0' })
+    s.registerTool('get_pull_request', { description: 'stub', inputSchema: { number: m.z.number(), repo: m.z.string().optional() } }, async (a) => {
+      seen.push({ clone: repo, ...a })
+      return { content: [{ type: 'text', text: JSON.stringify({ number: a.number, state: 'OPEN', headRefOid: 'abc123' }) }] }
+    })
+    s.registerTool('create_pull_request_review', {
+      description: 'stub',
+      inputSchema: { number: m.z.number(), repo: m.z.string().optional(), commitId: m.z.string(), body: m.z.string(), comments: m.z.array(m.z.any()) }
+    }, async (a) => {
+      posts.push(a)
+      return posts.length === 1
+        ? { content: [{ type: 'text', text: 'gh: Pull request review thread line must be part of the diff (HTTP 422)' }], isError: true }
+        : { content: [{ type: 'text', text: JSON.stringify({ url: 'https://ghe.example/o/alpha/pull/7#pullrequestreview-9' }) }] }
+    })
+    return s
+  }
+  const forge = m.createForgePort(server)
+  const pr = { repo: 'alpha', host: 'ghe.example', owner: 'o', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
+  assert.deepEqual(await forge.prHead(ws, task, pr), { state: 'OPEN', headOid: 'abc123' })
+  assert.deepEqual(seen, [{ clone: 'alpha', number: 7, repo: 'ghe.example/o/alpha' }], 'off github.com the host is named')
+  const review = { commitId: 'abc123', body: 'b', comments: [{ path: 'a.ts', line: 1, side: 'RIGHT', body: 'c' }] }
+  const first = await forge.publishReview(ws, task, { ...pr, host: 'github.com' }, review)
+  assert.equal(first.unprocessable, true)
+  assert.match(first.error, /HTTP 422/)
+  assert.equal(posts[0].repo, 'o/alpha', 'github.com is not named')
+  assert.deepEqual(await forge.publishReview(ws, task, pr, review), { url: 'https://ghe.example/o/alpha/pull/7#pullrequestreview-9' })
+  const broken = m.createForgePort(() => {
+    throw new Error('no server')
+  })
+  assert.deepEqual(await broken.prHead(ws, task, pr), { error: 'no server' })
+  assert.deepEqual(await broken.publishReview(ws, task, pr, review), { error: 'no server' })
 })

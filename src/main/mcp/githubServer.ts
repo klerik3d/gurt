@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EnvRef, McpMode } from '../../shared/types'
 import type { HostGitAccess } from '../git/env'
-import { openPullRequest, requireForgeAccess, runHost } from '../git/pullRequest'
+import { openPullRequest, postPullRequestReview, readPullRequest, requireForgeAccess, runHost } from '../git/pullRequest'
 import { buildStatelessMcpHttpServer } from './httpEndpoint'
 
 /** A tool result the SDK understands. */
@@ -50,8 +50,8 @@ const isToolResult = (v: HostGitAccess | ToolResult): v is ToolResult => 'conten
 function serverInstructions(mode: McpMode): string {
   const remoteOps =
     mode === 'full'
-      ? 'fetching, pulling, pushing, and opening pull requests'
-      : 'fetching and pulling from origin'
+      ? 'fetching, pulling, pushing, opening and reviewing pull requests'
+      : 'fetching and pulling from origin, and reading pull requests'
   const writeNote =
     mode === 'full'
       ? ''
@@ -116,7 +116,58 @@ export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpM
     }
   )
 
+  const prRepo = z
+    .string()
+    .optional()
+    .describe('The repository, "owner/name" or "host/owner/name"; omitted = this clone\'s origin')
+
+  server.registerTool(
+    'get_pull_request',
+    {
+      description:
+        'Read a pull request: number, url, state, title, body (its description), base and head ' +
+        'branch names, head commit, and whether it comes from a fork. Returns JSON.',
+      inputSchema: {
+        number: z.number().int().positive().describe('The pull request number'),
+        repo: prRepo
+      }
+    },
+    async ({ number, repo: target }) => {
+      const r = await readPullRequest(ref.workspace, repo, dir, { number, repo: target })
+      return r.ok ? { content: [{ type: 'text', text: r.stdout.trim() || r.text }] } : errorResult(r.text)
+    }
+  )
+
   if (mode === 'full') {
+    server.registerTool(
+      'create_pull_request_review',
+      {
+        description:
+          'Post a review on a pull request with event COMMENT (it neither approves nor requests ' +
+          'changes): a body, and comments on lines of the pull request\'s diff at a commit. Returns ' +
+          'JSON with the review\'s url. A comment on a line outside the diff fails with HTTP 422.',
+        inputSchema: {
+          number: z.number().int().positive().describe('The pull request number'),
+          repo: prRepo,
+          commitId: z.string().describe('The commit the comments\' lines belong to: the PR\'s head'),
+          body: z.string().describe('The review body (markdown)'),
+          comments: z
+            .array(
+              z.object({
+                path: z.string().describe('File path in the repository'),
+                line: z.number().int().positive().describe('Line on the new side of the diff'),
+                side: z.literal('RIGHT').default('RIGHT'),
+                body: z.string().describe('The comment (markdown)')
+              })
+            )
+            .default([])
+        }
+      },
+      async ({ number, repo: target, commitId, body, comments }) => {
+        const r = await postPullRequestReview(ref.workspace, repo, dir, { number, repo: target, commitId, body, comments })
+        return r.ok ? { content: [{ type: 'text', text: JSON.stringify({ url: r.url ?? null }) }] } : errorResult(r.text)
+      }
+    )
     server.registerTool(
       'git_push',
       {

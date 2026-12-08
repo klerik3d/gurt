@@ -17,4 +17,13 @@ export {
   type ReplyFindingsInput,
   type SubmitReviewInput
 } from './tools'
-export { chatLines, chatLineSummary } from './chatLines'
+export { chatLines, chatLineSummary, heldText } from './chatLines'
+export {
+  findingsMarkdown,
+  publishText,
+  publishable,
+  type MarkdownOptions,
+  type PublishComment,
+  type PublishLayout,
+  type PublishText
+} from './markdown'

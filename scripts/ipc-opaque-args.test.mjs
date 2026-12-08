@@ -206,6 +206,8 @@ const SAFE_ARGS = new Set([
   'dpmOverview',
   'dpmQueueMove',
   'dpmQueuePause',
+  // Publishing: an id, a run number and which findings ('must' | 'open'); the texts are built in main.
+  'rpmPublish',
   'envBuildImage',
   // Session and container lifecycle: a session id, sometimes an option id.
   'stopContainer',

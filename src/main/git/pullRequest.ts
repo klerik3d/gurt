@@ -3,6 +3,9 @@
 // refusal. No credential ever enters a container — everything here runs on the
 // host under the repo's resolved access (git/env.ts).
 import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import nodePath from 'node:path'
 import { promisify } from 'node:util'
 import { hostGitAccessForRepo, type HostGitAccess } from './env'
 import { providerForHost } from './providers'
@@ -147,3 +150,80 @@ export async function openPullRequest(
     : { ok: false, text: created.text }
 }
 
+
+// --- reading a PR and posting a review (requirements-rpm-review-entry §8) -----------------------------
+
+/** `owner/name` or `host/owner/name`: the repo a PR call names, else the clone's own (gh reads its remote). */
+export const PR_REPO = /^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+/** The fields `get_pull_request` returns (`gh pr view --json`). */
+export const PR_FIELDS = 'number,url,state,title,body,baseRefName,headRefName,headRefOid,isCrossRepository'
+
+export interface PrTarget {
+  number: number
+  /** `owner/name` or `host/owner/name`; absent = the repo of the clone `dir`. */
+  repo?: string | undefined
+}
+
+/** The forge env for a PR call, or why there is none (blocked, a local repo, no forge credential). */
+async function prEnv(ws: string, repo: string): Promise<{ env: NodeJS.ProcessEnv } | { error: string }> {
+  const got = await requireForgeAccess(ws, repo)
+  if ('error' in got) return got
+  if (got.access.mode === 'local') return { error: `repo "${repo}" is local to gurt and not published to a forge yet: it has no pull requests` }
+  const gh = await forgeCliEnv(got.access)
+  return gh.error ? { error: gh.error } : { env: gh.env! }
+}
+
+const checkTarget = (t: PrTarget): string | undefined =>
+  !Number.isInteger(t.number) || t.number < 1 ? `not a pull request number: ${t.number}`
+  : t.repo !== undefined && !PR_REPO.test(t.repo) ? `not a repository: "${t.repo}"`
+  : undefined
+
+/** `gh pr view <n> [-R repo] --json …`: the PR as JSON text (`stdout`), or the failure's text. */
+export async function readPullRequest(ws: string, repo: string, dir: string, t: PrTarget): Promise<HostResult> {
+  const bad = checkTarget(t)
+  if (bad) return { ok: false, text: bad, stdout: '' }
+  const env = await prEnv(ws, repo)
+  if ('error' in env) return { ok: false, text: env.error, stdout: '' }
+  return runHost('gh', ['pr', 'view', String(t.number), ...(t.repo ? ['-R', t.repo] : []), '--json', PR_FIELDS], dir, env.env)
+}
+
+export interface ReviewPost extends PrTarget {
+  /** The PR's head commit the comments' lines belong to. */
+  commitId: string
+  body: string
+  comments: { path: string; line: number; side: 'RIGHT'; body: string }[]
+}
+
+/**
+ * Post a GitHub review with event `COMMENT` (never approve or request changes: the user decides those on
+ * GitHub, §8.2): `gh api -X POST repos/<owner>/<name>/pulls/<n>/reviews`. The JSON goes through a file
+ * (`--input`), as the runner has no stdin. A line outside the PR's diff is GitHub's HTTP 422, in `text`.
+ */
+export async function postPullRequestReview(ws: string, repo: string, dir: string, r: ReviewPost): Promise<HostResult & { url?: string }> {
+  const bad = checkTarget(r) ?? (/^[0-9a-f]{40,64}$/.test(r.commitId) ? undefined : `not a commit id: "${r.commitId}"`)
+  if (bad) return { ok: false, text: bad, stdout: '' }
+  const env = await prEnv(ws, repo)
+  if ('error' in env) return { ok: false, text: env.error, stdout: '' }
+  // host/owner/name → --hostname host and repos/owner/name; none → gh fills {owner}/{repo} from the clone.
+  const parts = r.repo?.split('/') ?? []
+  const host = parts.length === 3 ? parts[0] : undefined
+  const path = parts.length ? `repos/${parts.slice(-2).join('/')}/pulls/${r.number}/reviews` : `repos/{owner}/{repo}/pulls/${r.number}/reviews`
+  const tmp = await fs.promises.mkdtemp(nodePath.join(os.tmpdir(), 'gurt-review-'))
+  const file = nodePath.join(tmp, 'review.json')
+  try {
+    await fs.promises.writeFile(file, JSON.stringify({ commit_id: r.commitId, body: r.body, event: 'COMMENT', comments: r.comments }), { mode: 0o600 })
+    const res = await runHost('gh', ['api', '-X', 'POST', ...(host ? ['--hostname', host] : []), path, '--input', file], dir, env.env)
+    if (!res.ok) return res
+    let url: string | undefined
+    try {
+      const j = JSON.parse(res.stdout) as { html_url?: unknown }
+      if (typeof j.html_url === 'string') url = j.html_url
+    } catch {
+      // gh printed something else: the review is posted all the same.
+    }
+    return { ...res, ...(url && { url }) }
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+  }
+}

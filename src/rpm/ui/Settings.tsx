@@ -15,8 +15,17 @@ export const INFO = {
     'Findings at or above it go to the executor and must end closed, rejected or deferred. The rest are listed and do not hold the review.',
   attempts: 'How many fixes of one finding the reviewer may turn down before it comes to you.',
   reviews:
-    'Reviews in a row without you; after that the loop asks you whether to go on. Raising it while the loop waits on this lets it go on; any other setting changes only the steps to come.'
+    'Reviews in a row without you; after that the loop asks you whether to go on. Raising it while the loop waits on this lets it go on; any other setting changes only the steps to come.',
+  afterReview:
+    'Hold stops after every review, clean or not, so you can copy, publish or discuss the findings; Continue sends them on. Go on sends them to the executor at once.'
 }
+
+/** The After review chips' words: the stored value is 'continue' | 'hold'. */
+export const AFTER_REVIEW: readonly { value: RpmConfig['afterReview']; label: string }[] = [
+  { value: 'continue', label: 'go on' },
+  { value: 'hold', label: 'hold' }
+]
+const afterLabel = (v: RpmConfig['afterReview']): string => AFTER_REVIEW.find((x) => x.value === v)?.label ?? v
 
 /** Under the switch while it is off — what "off" means here. */
 export const OFF_HINT = "Review is off: the executor's turns are not reviewed. Turn it on to change the settings below."
@@ -98,15 +107,19 @@ export function Settings({
         {label('Reviews', INFO.reviews)}
         {chips(REVIEWS, config.reviews, String, (reviews) => onPatch({ reviews }))}
       </div>
+      <div className="ns-section">
+        {label('After review', INFO.afterReview)}
+        {chips(AFTER_REVIEW.map((x) => x.value), config.afterReview, afterLabel, (afterReview) => onPatch({ afterReview }))}
+      </div>
       </fieldset>
     </div>
   )
 }
 
-/** "sol-6.1 · major · 2 · 3" — the folded Settings line (t2v3 B). */
+/** "sol-6.1 · major · 2 · 3" — the folded Settings line (t2v3 B); "· hold" when it holds after reviews. */
 export function settingsSummary(c: RpmConfig): string {
   const model = Object.values(c.reviewer.options).find((v): v is string => typeof v === 'string')
-  return [c.enabled ? null : 'off', model ?? (c.reviewer.agent || 'no reviewer'), c.threshold, c.attempts, c.reviews]
+  return [c.enabled ? null : 'off', model ?? (c.reviewer.agent || 'no reviewer'), c.threshold, c.attempts, c.reviews, c.afterReview === 'hold' ? 'hold' : null]
     .filter((x) => x !== null)
     .join(' · ')
 }

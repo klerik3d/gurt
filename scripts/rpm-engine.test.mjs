@@ -61,6 +61,8 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     mergeBase: /** @type {{ commit?: string, empty?: true, error?: string }} */ ({ commit: 'ba5e00' }),
     refresh: /** @type {{ ok: boolean, detail?: string }} */ ({ ok: true }),
     emptyDiff: false,
+    prHead: /** @type {{ state: string, headOid: string } | { error: string }} */ ({ state: 'OPEN', headOid: 'c0ffee' }),
+    posts: /** @type {unknown[]} */ ([]),
     ticks: new Set(),
     turns: 0,
     reviewers: 0,
@@ -195,6 +197,16 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       async refreshBase(_ws, _task, repo, branch) {
         log('refreshBase', { repo, branch })
         return w.refresh
+      },
+      // Publishing (requirements-rpm-review-entry §8.2, phase 4).
+      async prHead(_ws, _task, pr) {
+        log('prHead', { number: pr.number })
+        return w.prHead
+      },
+      async publishReview(_ws, _task, pr, review) {
+        log('publishReview', { number: pr.number, review })
+        const r = w.posts.shift() ?? { url: 'https://github.com/o/app/pull/7#pullrequestreview-1' }
+        return r === 'hang' ? new Promise(() => {}) : r
       }
     },
     store: { dir: (ws, task) => path.join(w.root, ws, task, 'rpm') }
@@ -1296,4 +1308,147 @@ test('the entry choice: only a draft executor sets it; Duplicate carries it as a
   w.facts.r9 = { ...w.facts.e1, id: 'r9', role: 'reviewer' }
   await assert.rejects(w.rpm.setEntry('r9', { start: 'fix' }), /Only an executor/)
   assert.equal(w.rpm.entryOf('r9'), undefined)
+})
+
+// --- hold after review and publishing (requirements-rpm-review-entry, phase 4) ------------------
+
+const PR = { repo: 'app', host: 'github.com', owner: 'o', name: 'app', number: 7, url: 'https://github.com/o/app/pull/7', title: 'Export', base: 'main', head: 'feature/export' }
+
+/** A review entry with hold, held after R1; with `pr`, the start carries it (phase 2 writes it; here the
+ *  journal is given it on disk, and RPM boots again over it). */
+async function held(w, { pr = true } = {}) {
+  w.facts.e1 = { ...w.facts.e1, state: 'draft', startPrompt: GOAL }
+  await w.boot()
+  await w.rpm.setConfig('e1', { ...CFG, afterReview: 'hold' })
+  await w.rpm.setEntry('e1', { start: 'review' })
+  w.facts.e1.state = 'started'
+  for (const fn of w.listeners.entry) fn('e1')
+  const s = await w.rest()
+  assert.equal(s.status.phase === 'called' && s.status.why, 'review-held')
+  if (pr) {
+    const file = path.join(w.root, 'w', 't', 'rpm', 'e1', 'runs', '1.jsonl')
+    const lines = fs.readFileSync(file, 'utf8').split('\n')
+    lines[0] = JSON.stringify({ ...JSON.parse(lines[0]), pr: PR })
+    fs.writeFileSync(file, lines.join('\n'))
+    w.rpm.stop()
+    await w.boot()
+  }
+  return w.rest()
+}
+
+test('hold: R1 holds with a notification on the executor filter; verdicts do not lift it, Continue sends the findings on', async () => {
+  const w = world('hold-continue', { checks: [], reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }], executor: [{ edit: true, replies: [['F1', 'fixed']] }] })
+  await held(w, { pr: false })
+  assert.deepEqual(w.notes.at(-1), { sessionId: 'e1', kind: 'called', text: 'Review waits for you · R1: 1 finding', open: { filter: 'executor' } })
+  assert.deepEqual(w.ops('send'), [], 'nothing went to the executor')
+  await w.rpm.verdict('e1', 'F1', 'must', 'needed')
+  await w.rpm.note('e1', 'mind the tests')
+  await later()
+  assert.equal(w.state().status.why, 'review-held')
+  await w.rpm.command('e1', 'resume')
+  // R2 (verify) holds again; Continue then marks.
+  let s = await w.until((x) => x.status.phase === 'called' && x.status.review === 2, 'the hold after R2')
+  assert.equal(s.status.items.length, 0)
+  assert.equal(w.notes.at(-1).text, 'Review waits for you · R2: clean')
+  await w.rpm.command('e1', 'resume')
+  s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.match(w.ops('send')[0].text, /^The task \(from the user\):/)
+  assert.deepEqual(w.errors, [])
+})
+
+test('publish: refused with no PR; inline on the PR head; the result journaled, the hold kept', async () => {
+  const w = world('publish-inline', { checks: [], reviewer: [{ findings: [['major', 'one'], ['minor', 'two']] }] })
+  await held(w, { pr: false })
+  await assert.rejects(w.rpm.publish('e1', 1), /no pull request/)
+  assert.ok(!w.kinds().includes('publish'), 'a refusal journals nothing')
+
+  const v = world('publish-inline-pr', { checks: [], reviewer: [{ findings: [['major', 'one'], ['minor', 'two']] }] })
+  await held(v)
+  assert.deepEqual(v.state().pr, PR)
+  await v.rpm.verdict('e1', 'F1', 'must')
+  v.emptyDiff = true // nothing edited on top of the PR's head
+  await v.rpm.publish('e1', 1)
+  const posts = v.ops('publishReview')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].review.commitId, 'c0ffee')
+  assert.deepEqual(posts[0].review.comments.map((c) => [c.path, c.line]), [['src/a.ts', 1]], 'only the must finding, inline, without the repo prefix')
+  const j = v.state().journal
+  const pub = j.find((e) => e.kind === 'publish')
+  assert.equal(pub.by, 'you')
+  assert.deepEqual(pub.findings, ['F1'])
+  const res = j.find((e) => e.kind === 'published')
+  assert.equal(res.key, pub.key)
+  assert.equal(res.inline, 1)
+  assert.equal(res.inBody, 0)
+  assert.match(res.url, /pullrequestreview-1/)
+  assert.ok(pub.seq < res.seq, 'the intent before the result')
+  assert.equal(v.state().status.why, 'review-held', 'a publish is no answer')
+  assert.deepEqual(v.state().publish, { pending: false, findings: 1, url: res.url, inline: 1, inBody: 0 })
+  // `open` widens the set; a second publish is allowed.
+  await v.rpm.publish('e1', 1, { findings: 'open' })
+  assert.deepEqual(v.state().journal.filter((e) => e.kind === 'publish').at(-1).findings, ['F1', 'F2'])
+  await assert.rejects(v.rpm.publish('e1', 2), /live run/)
+  assert.deepEqual(v.errors, [])
+})
+
+test('publish: a local tree goes into the body; a 422 retries once in the body; a closed PR is a failed result', async () => {
+  const w = world('publish-local', { checks: [], reviewer: [{ findings: [['major', 'one']] }] })
+  await held(w)
+  await w.rpm.verdict('e1', 'F1', 'must')
+  // The diff on top of HEAD is not empty: edits not pushed.
+  await w.rpm.publish('e1', 1)
+  let post = w.ops('publishReview').at(-1).review
+  assert.deepEqual(post.comments, [])
+  assert.match(post.body, /\(local, not pushed\)/)
+
+  w.emptyDiff = true
+  w.posts.push({ error: 'gh: Unprocessable Entity (HTTP 422)', unprocessable: true })
+  await w.rpm.publish('e1', 1)
+  const two = w.ops('publishReview').slice(-2).map((c) => c.review)
+  assert.equal(two[0].comments.length, 1)
+  assert.equal(two[1].comments.length, 0)
+  assert.doesNotMatch(two[1].body, /not pushed/)
+  let res = w.state().journal.filter((e) => e.kind === 'published').at(-1)
+  assert.deepEqual([res.inline, res.inBody, res.error], [0, 1, undefined])
+
+  w.prHead = { state: 'MERGED', headOid: 'c0ffee' }
+  const before = w.ops('publishReview').length
+  await w.rpm.publish('e1', 1)
+  res = w.state().journal.filter((e) => e.kind === 'published').at(-1)
+  assert.match(res.error, /merged/)
+  assert.equal(w.ops('publishReview').length, before, 'nothing posted to a merged PR')
+})
+
+test('publish cut by a restart: never posted again, the result is unknown, and a new publish is allowed after', async () => {
+  const w = world('publish-crash', { checks: [], reviewer: [{ findings: [['major', 'one']] }] })
+  await held(w)
+  await w.rpm.verdict('e1', 'F1', 'must')
+  w.posts.push('hang')
+  void w.rpm.publish('e1', 1)
+  await w.until((s) => s.publish?.pending, 'the publish pending')
+  await poll(() => w.ops('publishReview').length === 1, 'the post under way')
+  await assert.rejects(w.rpm.publish('e1', 1), /earlier publish has no result/)
+  w.rpm.stop()
+  await w.boot()
+  const s = await w.rest()
+  const res = s.journal.filter((e) => e.kind === 'published')
+  assert.equal(res.length, 1)
+  assert.equal(res[0].unknown, true)
+  assert.match(res[0].comment, /check the PR before publishing again/)
+  assert.equal(w.ops('publishReview').length, 1, 'not re-posted on its own')
+  assert.equal(s.status.why, 'review-held')
+  await w.boot()
+  assert.equal(w.state().journal.filter((e) => e.kind === 'published').length, 1, 'a second boot writes nothing more')
+  await w.rpm.publish('e1', 1)
+  assert.equal(w.ops('publishReview').length, 2)
+})
+
+test('afterReview is a setting: checked, and switching to continue lifts the hold', async () => {
+  const w = world('hold-switch', { checks: [], reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }], executor: [{ edit: true, replies: [['F1', 'fixed']] }] })
+  await held(w, { pr: false })
+  await assert.rejects(w.rpm.setConfig('e1', { afterReview: 'later' }), /afterReview must be/)
+  await w.rpm.setConfig('e1', { afterReview: 'continue' })
+  assert.equal(w.phase(await w.until((s) => s.status.phase === 'passed', 'the mark')), 'passed')
+  assert.equal(w.ops('send').length, 1)
 })

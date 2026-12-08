@@ -4,7 +4,7 @@
 // folded Settings. Standard components and metrics only — no dots, no header
 // badges, no coloured rails.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Entry, RpmCommand, RpmConfig, RpmFinding, RpmState, RunSummary, Severity, VerdictTo } from '../core'
+import { findingsMarkdown, type Entry, type RpmCommand, type RpmConfig, type RpmFinding, type RpmState, type RunSummary, type Severity, type VerdictTo } from '../core'
 import { FindingText } from './FindingPopup'
 import { useRpmHost, useRpmHostOptional, type ReviewFocus } from './host'
 import {
@@ -19,6 +19,7 @@ import {
   historyMove,
   inFilter,
   markFiles,
+  publishLine,
   sortFindings,
   statusLine,
   where,
@@ -210,7 +211,7 @@ function RunView({
   // A focus for another run waits for that run (the effect below).
   const mine = focus && (focus.run === undefined || focus.run === state.run) ? focus : undefined
   const [filter, setFilter] = useState<Filter>(
-    mine?.filter ?? (mine?.finding ? 'all' : state.counts.you > 0 ? 'you' : 'all')
+    mine?.filter ?? (mine?.finding ? 'all' : state.counts.you > 0 ? 'you' : held(state) ? 'executor' : 'all')
   )
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'severity', desc: true })
   const [open, setOpen] = useState<string | undefined>(mine?.finding)
@@ -223,6 +224,15 @@ function RunView({
     if (you > 0 && prevYou.current === 0) setFilter('you')
     prevYou.current = you
   }, [you])
+  // A hold came (requirements-rpm-review-entry §9.2): show what it holds, the findings for the executor.
+  const isHeld = held(state)
+  const prevHeld = useRef(isHeld)
+  useEffect(() => {
+    if (isHeld && !prevHeld.current && you === 0) setFilter('executor')
+    prevHeld.current = isHeld
+    // `you` is read as it is then: a call for you wins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHeld])
 
   // A link asked for a row or a filter (t2v3 D): shown once the run it names is here.
   const tableRef = useRef<HTMLTableElement>(null)
@@ -455,6 +465,7 @@ function StatusBar({
           </Menu>
         )}
       </div>
+      {(line.held || state.publish) && <HeldBar executor={executor} state={state} held={!!line.held} act={act} />}
       {output && <CheckOutput journal={state.journal} />}
       {note !== null && (
         <div className="rpm-acts rpm-note">
@@ -478,6 +489,59 @@ function StatusBar({
         </div>
       )}
     </>
+  )
+}
+
+const held = (s: RpmState): boolean => s.status.phase === 'called' && s.status.why === 'review-held'
+
+/** A hold after a review (requirements-rpm-review-entry §9.2): copy the findings as markdown, publish
+ *  them to the run's PR, and the last publish's result. Continue and Stop are the status line's buttons. */
+function HeldBar({
+  executor,
+  state,
+  held,
+  act
+}: {
+  executor: string
+  state: RpmState
+  held: boolean
+  act: (p: Promise<unknown>) => Promise<boolean>
+}) {
+  const { api, confirm } = useRpmHost()
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null)
+  const pub = state.publish
+  const pr = state.pr
+  const must = state.findings.filter((f) => f.state === 'must').length
+  const copy = (): void => {
+    navigator.clipboard.writeText(findingsMarkdown(state)).then(
+      () => setCopied('ok'),
+      () => setCopied('failed')
+    )
+  }
+  const publish = async (): Promise<void> => {
+    if (!pr) return
+    const what = must ? `${must} ${must === 1 ? 'finding' : 'findings'} you require to be fixed (must)` : 'a review saying no findings are required to be fixed'
+    const again = pub?.url ? `\n\nAn earlier publish is at ${pub.url}; this posts another review.` : ''
+    const ok = await confirm(`Post ${what} to pull request #${pr.number} (${pr.owner}/${pr.name}) as a GitHub review comment, under your account?${again}`, {
+      title: 'Publish to PR',
+      confirmText: 'Publish'
+    })
+    if (ok) await act(api.rpmPublish(executor, state.run))
+  }
+  return (
+    <div className="rpm-acts">
+      {held && (
+        <button type="button" className="btn btn-xs" onClick={copy}>
+          {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Copy failed' : 'Copy as markdown'}
+        </button>
+      )}
+      {held && pr && state.live && (
+        <button type="button" className="btn btn-xs" disabled={pub?.pending} onClick={() => void publish()}>
+          Publish to PR…
+        </button>
+      )}
+      {pub && <span className="dim">{publishLine(pub)}</span>}
+    </div>
   )
 }
 

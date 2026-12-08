@@ -59,6 +59,8 @@ export interface StatusLine {
   output?: boolean
   /** "marked N files" (t2v3 B, Passed). */
   marked?: number
+  /** A hold after a review (requirements-rpm-review-entry §9.2): Copy as markdown, and Publish when the run has a PR. */
+  held?: true
   buttons: StatusButton[]
 }
 
@@ -113,6 +115,16 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
           return { text: 'Waiting for you · reviewer failed', buttons: go }
         case 'check-error':
           return { text: 'Waiting for you · check could not run', output: true, buttons: skip }
+        case 'review-held': {
+          const r = `Review R${st.review ?? '?'}`
+          const red = st.lastCheck && !st.lastCheck.ok
+          return {
+            text: st.items.length ? `${r} ready · ${plural(st.items.length, 'finding')} for the executor` : `${r} clean`,
+            ...(red && { output: true }),
+            held: true,
+            buttons: go
+          }
+        }
       }
     }
   }
@@ -193,7 +205,13 @@ export function entryLine(e: Entry, review?: number, agentName: (id: string) => 
     case 'command':
       return e.cmd
     case 'call':
-      return `you are called · ${e.why}`
+      return e.why === 'review-held' ? 'held after the review' : `you are called · ${e.why}`
+    case 'publish':
+      return `publish to the PR · ${e.findings.length ? e.findings.join(' ') : 'no findings'}`
+    case 'published':
+      if (e.unknown) return 'publish result unknown'
+      if (e.error) return `publish failed · ${e.error}`
+      return `published · ${e.inline} inline, ${e.inBody} in the body${e.url ? ` · ${e.url}` : ''}`
     case 'mark':
       return `passed · marked ${plural(e.mark.repos.reduce((n, r) => n + r.files.length, 0), 'file')}`
     case 'end':
@@ -257,4 +275,12 @@ export function sortFindings(list: RpmFinding[], key: SortKey, desc: boolean): R
 /** The marked files as `<repo>/<path>` — what "marked N files" opens in Diff (t2v3 D). */
 export function markFiles(mark: ReviewMark): string[] {
   return mark.repos.flatMap((r) => r.files.map((f) => `${r.repo}/${f.path}`))
+}
+
+/** The last publish, as the held bar shows it. */
+export function publishLine(p: NonNullable<RpmState['publish']>): string {
+  if (p.pending) return 'publishing…'
+  if (p.unknown) return 'gurt restarted while publishing — check the PR before publishing again'
+  if (p.error) return `publish failed · ${p.error}`
+  return `published${p.url ? ` · ${p.url}` : ''}`
 }

@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, FileChange, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CheckRun, FileChange, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -137,13 +137,27 @@ export interface CheckPort {
 }
 
 export interface NotifyPort {
-  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' } }): void
+  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' | 'executor' } }): void
 }
 
 /** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */
 export interface ForgePort {
   /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). Never throws. */
   refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string }>
+  /** The PR's state (`OPEN`, `CLOSED`, `MERGED`) and head commit now, re-read before publishing (§8.2).
+   *  Never throws. */
+  prHead(ws: string, task: string, pr: PrRef): Promise<{ state: string; headOid: string } | { error: string }>
+  /** Post a GitHub review with event COMMENT (§8.2). `unprocessable`: GitHub refused it with HTTP 422 (a
+   *  comment on a line outside the PR's diff). Never throws. */
+  publishReview(ws: string, task: string, pr: PrRef, review: PublishBody): Promise<{ url?: string } | { error: string; unprocessable?: true }>
+}
+
+/** A GitHub review as `publishReview` posts it (§8.2). */
+export interface PublishBody {
+  /** The PR's head commit now: the commit the inline comments' lines belong to. */
+  commitId: string
+  body: string
+  comments: PublishComment[]
 }
 
 export interface StorePort {

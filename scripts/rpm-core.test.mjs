@@ -612,3 +612,201 @@ test('fold: a journal written before the review entry (turnId, no origin, bare b
   s.step({ do: 'review', full: true, verify: [] })
   s.mark()
 })
+
+// --- phase 4: hold after review (requirements-rpm-review-entry §5.3) ------------------------------
+
+const HOLD = { ...CFG, afterReview: 'hold' }
+
+test('hold: every review holds once, findings or clean; Continue sends them on, and a clean one marks', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 1)
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  // A clean review holds too, once.
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 2)
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.mark()
+})
+
+test('hold: not lifted by a verdict, a severity, a note or a user turn; lifted by resume, stop and the switch to continue', () => {
+  const held = () => {
+    const s = sim({ config: HOLD })
+    s.step({ do: 'check' })
+    s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a'), major('b')] })
+    s.call('review-held')
+    return s
+  }
+  const s = held()
+  s.you({ kind: 'verdict', id: 'F1', to: 'must' })
+  s.you({ kind: 'severity', id: 'F2', to: 'minor' })
+  s.you({ kind: 'note', text: 'look at the tests too' })
+  s.userTurn({}, { change: false })
+  s.you({ kind: 'config', patch: { reviews: 5 } })
+  assert.equal(s.fold().called, 'review-held')
+  assert.equal(s.fold().lastYou, s.j.length - 1, 'your entries still count as yours (the counters reset)')
+  s.expect({ do: 'wait', why: 'called' })
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1', 'F2'] }, { replies: { F1: 'fixed', F2: 'fixed' }, change: true })
+
+  const t = held()
+  t.you({ kind: 'command', cmd: 'stop' })
+  assert.equal(t.fold().called, undefined)
+
+  const u = held()
+  u.you({ kind: 'config', patch: { afterReview: 'continue' } })
+  assert.equal(u.fold().called, undefined)
+  u.step({ do: 'executor', items: ['F1', 'F2'] }, { replies: { F1: 'fixed', F2: 'fixed' }, change: true })
+})
+
+test('hold: a review that leaves something with you calls for that first, then holds', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'contested' }, change: false })
+  s.step({ do: 'review', full: false, verify: ['F1'] }, { verify: { F1: false } })
+  s.call('findings')
+  s.you({ kind: 'verdict', id: 'F1', to: 'reject' })
+  s.call('review-held')
+})
+
+test('hold: switched on mid-run, it holds the reviews to come, not the one the run went on from', () => {
+  const s = sim()
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.you({ kind: 'config', patch: { afterReview: 'hold' } })
+  assert.equal(s.fold().heldAt, 1)
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  s.call('review-held')
+})
+
+test('hold on a review entry with a red check: the first review comes first, then Continue fixes the check (3в)', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, config: HOLD })
+  s.step({ do: 'check' }, { ok: false })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'fix-check' }, { change: true })
+  // A turn entry with hold keeps rule 3 as it is.
+  const t = sim({ config: HOLD })
+  t.step({ do: 'check' }, { ok: false })
+  t.step({ do: 'fix-check' }, { change: true })
+})
+
+test('hold: the status lists what waits for the executor, and names the review', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a'), nit('b')] })
+  s.call('review-held')
+  const st = m.view(s.fold(), s.j).status
+  assert.equal(st.phase, 'called')
+  assert.equal(st.why, 'review-held')
+  assert.deepEqual(st.items, ['F1', 'F2'], 'below the threshold too: Continue sends all of it')
+  assert.equal(st.review, 1)
+  assert.equal(m.heldText(s.fold()), 'R1: 2 findings')
+  const line = m.chatLines.call(s.fold(), s.j.at(-1))
+  assert.equal(line.more, 'held · 2 findings')
+  assert.equal(line.from, 'reviewer')
+  assert.equal(line.review, 1)
+})
+
+test('publish / published: neither lifts a call nor changes a finding; a publish without a result is pending', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'publish', key: 'k1', pr: 'https://github.com/o/app/pull/7', findings: ['F1'] })
+  let run = s.fold()
+  assert.equal(run.called, 'review-held')
+  assert.deepEqual(run.publishing, ['k1'])
+  assert.deepEqual(m.view(run, s.j).publish, { pending: true, findings: 1 })
+  s.j.push({ seq: s.j.length + 1, at: 'x', by: 'rpm', kind: 'published', key: 'k1', url: 'https://github.com/o/app/pull/7#r1', inline: 1, inBody: 0 })
+  run = s.fold()
+  assert.equal(run.publishing, undefined)
+  assert.equal(stateOf(s, 'F1'), 'open')
+  assert.deepEqual(m.view(run, s.j).publish, { pending: false, findings: 1, url: 'https://github.com/o/app/pull/7#r1', inline: 1, inBody: 0 })
+})
+
+// --- phase 4: markdown and the published review --------------------------------------------------
+
+function heldRun() {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, {
+    findings: [
+      { severity: 'major', file: 'app/src/store.ts', line: 17, claim: 'Two saves race', scenario: 'save twice within 50 ms' },
+      { severity: 'major', claim: 'No test for the fix', scenario: 'revert keeps the suite green' },
+      { severity: 'minor', file: 'lib/x.ts', line: 3, claim: 'Other repo', scenario: 'call x()' },
+      nit('a nit')
+    ]
+  })
+  s.call('review-held')
+  s.you({ kind: 'verdict', id: 'F1', to: 'must' }, 'This one blocks the release.')
+  s.you({ kind: 'verdict', id: 'F3', to: 'must' })
+  s.you({ kind: 'verdict', id: 'F4', to: 'reject' })
+  return s
+}
+
+test('findingsMarkdown: the open findings with where, state, scenario and the latest comments; all on request', () => {
+  const s = heldRun()
+  const state = m.view(s.fold(), s.j)
+  assert.equal(m.findingsMarkdown(state), [
+    '# Review findings · run 1 · R1',
+    '',
+    '## F1 · major — Two saves race',
+    '',
+    '`app/src/store.ts:17` · state: must',
+    '',
+    'Scenario: save twice within 50 ms',
+    '',
+    'User: This one blocks the release.',
+    '',
+    '## F2 · major — No test for the fix',
+    '',
+    'state: open',
+    '',
+    'Scenario: revert keeps the suite green',
+    '',
+    '## F3 · minor — Other repo',
+    '',
+    '`lib/x.ts:3` · state: must',
+    '',
+    'Scenario: call x()',
+    ''
+  ].join('\n'))
+  assert.match(m.findingsMarkdown(state, { findings: 'all' }), /## F4 · nit — a nit\n\nstate: rejected\n/)
+  const clean = { ...state, findings: [] }
+  assert.match(m.findingsMarkdown(clean), /No findings are open\.\n$/)
+})
+
+test('publishText: must by default; inline only for the PR repo\'s lines on the PR head; local and body put all in the body', () => {
+  const s = heldRun()
+  const run = s.fold()
+  assert.deepEqual(m.publishable(run), ['F1', 'F3'])
+  assert.deepEqual(m.publishable(run, 'open'), ['F1', 'F2', 'F3'])
+  const pr = { repo: 'app' }
+  const inline = m.publishText(run, ['F1', 'F2', 'F3'], pr, 'inline')
+  assert.deepEqual(inline.comments.map((c) => [c.path, c.line, c.side]), [['src/store.ts', 17, 'RIGHT']])
+  assert.match(inline.comments[0].body, /^\*\*F1 · major — Two saves race\*\*\n\nScenario: save twice within 50 ms\n\nUser: This one blocks the release\.$/)
+  assert.match(inline.body, /^\*\*Review by gurt\*\* · R1 — 3 findings 1 inline, on the lines they are about\./)
+  assert.match(inline.body, /### F2 · major — No test for the fix/)
+  assert.match(inline.body, /### F3 · minor — Other repo\n\n`lib\/x\.ts:3`\n/)
+  assert.doesNotMatch(inline.body, /### F1/)
+  const local = m.publishText(run, ['F1'], pr, 'local')
+  assert.deepEqual(local.comments, [])
+  assert.match(local.body, /`app\/src\/store\.ts:17` \(local, not pushed\)/)
+  assert.match(local.body, /local and not pushed/)
+  const body = m.publishText(run, ['F1'], pr, 'body')
+  assert.deepEqual(body.comments, [])
+  assert.doesNotMatch(body.body, /not pushed/)
+  assert.match(m.publishText(run, [], pr, 'inline').body, /no findings are open/)
+})

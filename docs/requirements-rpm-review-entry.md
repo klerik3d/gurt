@@ -1,6 +1,6 @@
 # Requirements: RPM review entry — reviewing a ready branch or PR
 
-Status: **phase 1 built**, phases 4, 2, 3 planned (§16) · Target: gurt Electron app (this repo)
+Status: **phases 1 and 4 built**, phases 2, 3 planned (§16) · Target: gurt Electron app (this repo)
 
 This document is a work order for an implementing agent. Read
 `architecture.md` first, then the RPM sources under `src/rpm/` (the review
@@ -1220,3 +1220,75 @@ and keeps the intent. One subsection per phase.
 - **Masking.** Nothing was added, as §14 decided. The goal reaches the agents
   only inside the reviewer prompt and the executor messages, which are masked
   at their sessions' ACP seam.
+
+### Phase 4: hold after review, copy, publish, continue
+
+- **Rule 4½** is as §5.3. The fold sets `heldAt` from a `review-held` call.
+  It also sets it when `afterReview` is switched to `hold` mid-run: the hold
+  then applies to the reviews still to come, not to the review the run has
+  already moved on from.
+- **The red check on a review entry (§5.1).** Rule 3 is skipped while the run
+  is manual, holds, and has not held any review yet (`heldAt` < 1, at most R1
+  made). Rule 6 then reviews the red tree and rule 4½ holds. After Continue,
+  rule 3в goes on as usual. A turn entry that holds keeps rule 3 as it is.
+- **What lifts the hold.** As §5.3, `resume`, `stop`, or a `config` patch back
+  to `continue`. Your other entries still reset `sinceYou` and `lastYou`, and
+  they keep `called`. A `publish` is not an answer: it neither lifts a call
+  nor resets the counters.
+- **Status and words.** For a hold, `RunStatus.called` carries `review`, the
+  R<n> it holds, and `items` lists every finding that waits for the executor,
+  including those below the threshold: Continue sends all of them. The
+  notification reads "Review waits for you · R1: 2 findings" or "· R1: clean".
+  It opens the Review tab on the `executor` filter. The chat line reads
+  "reviewer R1 · held · 2 findings". The scope slot (`CALL_TONE`) shows a hold
+  as yellow.
+- **The publish set.** `publishable(run, 'must' | 'open')`: `must` by default,
+  `open` for every finding that is not final. `Rpm.publish(executor, run,
+  { findings })` and the IPC `rpmPublish` (operator exposure `none`) take only
+  ids and the choice. Main builds the texts (`publishText`). The UI's
+  Publish uses the default. The `open` choice is there for a dialog, which
+  has not been built yet.
+- **Inline or body.** Before posting, the PR is re-read through
+  `ForgePort.prHead` (`get_pull_request`), which returns its state and
+  `headRefOid`. Comments go inline only when all three hold:
+  - the PR repo's HEAD equals `headRefOid`;
+  - the tree now is the last review's tree;
+  - the diff against HEAD is empty.
+
+  Otherwise everything goes into the body, marked "(local, not pushed)". A
+  422 (`unprocessable`, matched on "422" in the tool's error text) is retried
+  once with everything in the body.
+- **A PR that is not open.** This is a failed result, not a refusal: the
+  `publish` intent is already journaled when the re-read finds the PR closed
+  or merged, so its `published` carries the error. The refusals (a throw,
+  nothing journaled) cover:
+  - no PR;
+  - no forge port;
+  - an earlier publish with no result yet;
+  - a run that is not the live one.
+- **The post runs outside `serial`.** The `publish` entry is appended inside
+  it, and so is the `published` entry, which goes to that run's journal even
+  if the run ended in the meantime. Recovery writes `published { unknown }`
+  for every key the last run's fold still lists in `publishing`. It never
+  re-posts.
+- **github MCP.** It has `get_pull_request` (read, in both modes) and
+  `create_pull_request_review` (full mode only). Both take an optional `repo`
+  (`owner/name` or `host/owner/name`). The review's JSON goes to `gh api
+  --input` through a 0600 temp file, because the runner has no stdin. The
+  tool checks the number, the repo and the commit id before it resolves any
+  credential. `get_pull_request` came forward from phase 2, because
+  publishing needs the head commit.
+- **UI.**
+  - In the Review tab, a hold shows a bar under the status line: **Copy as
+    markdown** (`findingsMarkdown`, the open findings) and **Publish to PR…**
+    (only with `run.pr`, behind a confirm that names the PR and the count).
+    The bar also shows the last publish's result. Continue and Stop are the
+    status line's buttons.
+  - `rpm/ui` writes the clipboard with `navigator.clipboard`. The boundary
+    rules cover imports only, so `RpmHost.copy` was not needed.
+  - The draft form shows an **After review** chip row (go on / hold) under
+    the Start switch while *review* is picked. It writes `afterReview` as a
+    config patch.
+  - The *proposal* to seed `hold` when a PR is entered waits for phase 2.
+- **Not reachable yet.** Nothing writes `start.pr` before phase 2, so Publish
+  stays hidden in the app. The engine tests give the journal a PR on disk.

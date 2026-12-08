@@ -251,9 +251,9 @@ test('review tone per RunStatus', () => {
 test('a call is red when something broke, yellow when it waits for your word', () => {
   for (const why of ['check-red', 'check-error', 'reviewer-failed', 'executor-failed'])
     assert.equal(reviewTone(called(why)), 'red', why)
-  for (const why of ['findings', 'idle-executor', 'budget', 'check-unchanged', 'executor-blocked'])
+  for (const why of ['findings', 'idle-executor', 'budget', 'check-unchanged', 'executor-blocked', 'review-held'])
     assert.equal(reviewTone(called(why)), 'yellow', why)
-  assert.equal(Object.keys(CALL_TONE).length, 9, 'every CallReason has a tone')
+  assert.equal(Object.keys(CALL_TONE).length, 10, 'every CallReason has a tone')
 })
 
 test('review slot: present only when an executor of the scope has RPM on', () => {

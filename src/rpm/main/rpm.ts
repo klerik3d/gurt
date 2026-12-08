@@ -241,6 +241,12 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         if (cmd === 'skip-check' && !canSkipCheck(run)) throw new Error('There is no running or failed check to skip.')
         return { by: 'you', kind: 'command', cmd }
       }),
+    publish(executor, run, opts) {
+      const which = opts?.findings ?? 'must'
+      if (which !== 'must' && which !== 'open') return Promise.reject(new Error('findings must be "must" or "open".'))
+      if (!Number.isInteger(run)) return Promise.reject(new Error('run must be a run number.'))
+      return engine.publish(executor, run, which)
+    },
 
     tools: createTools(ports, journals),
     owns: (id) => ports.sessions.info(id)?.role === 'reviewer' || liveFor(id),
@@ -289,6 +295,9 @@ function checkPatch(patch: Partial<RpmConfig>): void {
         break
       case 'reviews':
         if (!REVIEWS.includes(v as number)) throw new Error(`reviews must be one of ${REVIEWS.join(', ')}.`)
+        break
+      case 'afterReview':
+        if (v !== 'continue' && v !== 'hold') throw new Error('afterReview must be "continue" or "hold".')
         break
       case 'reviewer': {
         const r = v as RpmConfig['reviewer']

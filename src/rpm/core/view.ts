@@ -2,7 +2,7 @@
 // journal. `status` follows §3.2; the history per finding comes from the fold
 // (`RunState.history`), `chat` is not filled yet.
 import { ownerOf, tracked } from './machine'
-import { CHECK_RED_LIMIT, type Entry, type EntryOf, type RpmFinding, type RpmState, type RunState, type RunStatus } from './model'
+import { CHECK_RED_LIMIT, type Entry, type EntryOf, type PublishState, type RpmFinding, type RpmState, type RunState, type RunStatus } from './model'
 
 export function view(run: RunState, journal: readonly Entry[]): RpmState {
   const findings: RpmFinding[] = run.findings.map((f) => ({
@@ -27,7 +27,27 @@ export function view(run: RunState, journal: readonly Entry[]): RpmState {
     findings,
     counts,
     journal: [...journal],
-    ...(mark && { mark })
+    ...(mark && { mark }),
+    ...(run.pr && { pr: run.pr }),
+    ...publishState(journal)
+  }
+}
+
+/** The last `publish` and its `published`, if any. */
+function publishState(journal: readonly Entry[]): { publish?: PublishState } {
+  const p = [...journal].reverse().find((e): e is EntryOf<'publish'> => e.kind === 'publish')
+  if (!p) return {}
+  const r = journal.find((e): e is EntryOf<'published'> => e.kind === 'published' && e.key === p.key)
+  if (!r) return { publish: { pending: true, findings: p.findings.length } }
+  return {
+    publish: {
+      pending: false,
+      findings: p.findings.length,
+      ...(r.url && { url: r.url }),
+      ...(r.error && { error: r.error }),
+      ...(r.unknown && { unknown: true as const }),
+      ...(!r.error && !r.unknown && { inline: r.inline, inBody: r.inBody })
+    }
   }
 }
 
@@ -66,11 +86,19 @@ function phase(run: RunState, journal: readonly Entry[], findings: RpmFinding[])
   }
   if (run.called) {
     const live = findings.filter((f) => f.tracked)
+    // A hold (requirements-rpm-review-entry §5.3) lists what waits for the executor, below the threshold
+    // too: Continue sends all of it. Empty after a clean review.
     const items =
       run.called === 'findings' ? live.filter((f) => f.owner === 'you')
       : run.called === 'budget' || run.called === 'idle-executor' ? live.filter((f) => f.owner !== 'none')
+      : run.called === 'review-held' ? findings.filter((f) => f.owner === 'executor')
       : []
-    return { phase: 'called', why: run.called, items: items.map((f) => f.id) }
+    return {
+      phase: 'called',
+      why: run.called,
+      items: items.map((f) => f.id),
+      ...(run.called === 'review-held' && run.lastReview && { review: run.lastReview.n })
+    }
   }
   if (run.paused) return { phase: 'paused' }
   // At a boundary the engine writes the next step at once, so this is brief.

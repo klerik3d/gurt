@@ -99,7 +99,17 @@ const CALL_MORE: Record<Exclude<CallReason, 'findings'>, (run: RunState) => stri
   'executor-failed': () => 'executor failed',
   'executor-blocked': () => 'executor blocked',
   'reviewer-failed': () => 'reviewer failed',
-  'check-error': () => 'check could not run'
+  'check-error': () => 'check could not run',
+  // The line already says «reviewer R2»: «held · 3 findings» / «held · clean».
+  'review-held': (run) => `held · ${heldText(run).replace(/^R\d+: /, '')}`
+}
+
+/** «R2: 3 findings» / «R2: clean» — a hold after a review (requirements-rpm-review-entry §5.3). `run` = the
+ *  fold before or with the call: the same review, the same findings. */
+export function heldText(run: RunState): string {
+  const n = run.findings.filter((f) => ownerOf(f.state) === 'executor').length
+  const r = `R${run.lastReview?.n ?? run.reviews}`
+  return n ? `${r}: ${n} finding${n === 1 ? '' : 's'}` : `${r}: clean`
 }
 
 const CALL_FROM: Record<Exclude<CallReason, 'findings'>, Line['from']> = {
@@ -110,7 +120,8 @@ const CALL_FROM: Record<Exclude<CallReason, 'findings'>, Line['from']> = {
   'executor-failed': 'executor',
   'executor-blocked': 'executor',
   'reviewer-failed': 'reviewer',
-  'check-error': 'check'
+  'check-error': 'check',
+  'review-held': 'reviewer'
 }
 
 /**
@@ -130,7 +141,15 @@ function call(run: RunState, e: EntryOf<'call'>): Line {
       kind: 'handoff'
     }
   }
-  return { ...head(run, e.seq), from: CALL_FROM[e.why], to: 'you', items: [], more: CALL_MORE[e.why](run), kind: 'handoff' }
+  return {
+    ...head(run, e.seq),
+    from: CALL_FROM[e.why],
+    ...(e.why === 'review-held' && run.lastReview && { review: run.lastReview.n }),
+    to: 'you',
+    items: [],
+    more: CALL_MORE[e.why](run),
+    kind: 'handoff'
+  }
 }
 
 /** `note` — `<text> queued`. */

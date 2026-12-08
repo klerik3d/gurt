@@ -19,7 +19,7 @@ export interface ReviewFocus {
 export type RpmApi = Pick<
   GurtApi,
   | 'rpmRuns' | 'rpmState' | 'rpmConfig' | 'rpmSetConfig' | 'rpmVerdict' | 'rpmSeverity' | 'rpmNote' | 'rpmCommand'
-  | 'rpmEntry' | 'rpmSetEntry'
+  | 'rpmEntry' | 'rpmSetEntry' | 'rpmPublish'
 > & {
   onRpm(cb: (event: GurtEvents['rpm']) => void): () => void
 }

@@ -20,8 +20,11 @@ import {
   chatLines,
   executorMessage,
   fold,
+  heldText,
   next,
   ownerOf,
+  publishText,
+  publishable,
   reviewerPrompt,
   tracked,
   type Brief,
@@ -117,6 +120,20 @@ export class Engine {
     for (const e of this.journals.loaded()) {
       const executor = e.id
       await this.guarded(executor, 'recover', async () => {
+        // A publish cut by the restart (requirements-rpm-review-entry §10): never posted again on its own —
+        // a review post is not idempotent. Its result is unknown, and the user is told to look first.
+        const rec = this.journals.last(executor)
+        for (const key of rec ? (fold(rec.entries).publishing ?? []) : []) {
+          await this.journals.append(executor, rec!, {
+            by: 'rpm',
+            kind: 'published',
+            key,
+            inline: 0,
+            inBody: 0,
+            unknown: true,
+            comment: 'gurt restarted while publishing — check the PR before publishing again'
+          })
+        }
         // A stop that was journaled but not carried out (a crash in between): carry it out now.
         const last = this.journals.live(executor)?.rec.entries.at(-1)
         if (last?.kind === 'command' && last.cmd === 'stop') return this.stopLocked(executor)
@@ -246,6 +263,63 @@ export class Engine {
     if (!rid) return state
     const plan = this.ports.sessions.info(rid)?.planHoldUntil
     return { ...state, status: { ...st, session: st.session || rid, ...(plan && { waitingPlan: plan }) } }
+  }
+
+  /**
+   * Publish findings to the run's PR as a GitHub review (requirements-rpm-review-entry §8.2). The intent
+   * is journaled first (`publish`, by you), then the post runs outside `serial` and its result is
+   * journaled (`published`). Refused — a throw, nothing journaled — with no PR, no forge, an earlier
+   * publish still without a result, or a run that is not the live one. A failed post is a result, not a throw.
+   */
+  async publish(executor: string, n: number, which: 'must' | 'open'): Promise<void> {
+    const forge = this.ports.forge
+    const job = await this.journals.serial(executor, async () => {
+      const live = this.journals.live(executor)
+      if (!live || live.rec.n !== n) throw new Error(this.journals.last(executor) ? 'Only the live run can be published.' : 'There is no review run for this session.')
+      const run = live.state
+      if (!run.pr) throw new Error('This run has no pull request to publish to.')
+      if (!forge) throw new Error('Publishing to a pull request is not available here.')
+      if (run.publishing?.length) throw new Error('An earlier publish has no result yet.')
+      const f = this.ports.sessions.info(executor)
+      if (!f) throw new Error('No such session.')
+      const ids = publishable(run, which)
+      const key = randomUUID()
+      await this.append(executor, live, { by: 'you', kind: 'publish', key, pr: run.pr.url, findings: ids })
+      return { key, ids, rec: live.rec, run: fold(live.rec.entries), pr: run.pr, f }
+    })
+    const { key, ids, rec, run, pr, f } = job
+    let result: NewEntry
+    try {
+      result = { by: 'rpm', kind: 'published', key, ...(await this.post(f, run, pr, ids)) }
+    } catch (err) {
+      result = { by: 'rpm', kind: 'published', key, inline: 0, inBody: 0, error: errText(err) }
+    }
+    await this.journals.serial(executor, async () => {
+      // The run may have ended meanwhile (Stop): the result still belongs to its journal.
+      if (fold(rec.entries).publishing?.includes(key)) await this.journals.append(executor, rec, result)
+    })
+  }
+
+  /** The post itself: inline when the reviewed tree is the PR's head, else in the body; a 422 retries once in the body. */
+  private async post(f: SessionFacts, run: RunState, pr: NonNullable<RunState['pr']>, ids: string[]): Promise<{ url?: string; inline: number; inBody: number; error?: string }> {
+    const forge = this.ports.forge!
+    const head = await forge.prHead(f.ws, f.task, pr)
+    if ('error' in head) return { inline: 0, inBody: 0, error: `The pull request could not be read: ${head.error}` }
+    if (head.state !== 'OPEN') return { inline: 0, inBody: 0, error: `The pull request is ${head.state.toLowerCase()}: nothing is posted to it.` }
+    // The comments' lines are the PR's lines only when what was reviewed is the PR's head, unchanged:
+    // the tree now is the last review's, the repo's HEAD is the PR's head, and nothing is edited on top.
+    const trees = await this.ports.git.trees(f.ws, f.task, run.base.map((b) => b.repo))
+    const t = trees.find((x) => x.repo === pr.repo)
+    let pushed = !!t && t.head === head.headOid && run.lastReview?.tree === treeId(trees)
+    if (pushed && t) pushed = (await this.ports.git.diff(f.ws, f.task, pr.repo, t.head, 0)).files.length === 0
+    let text = publishText(run, ids, pr, pushed ? 'inline' : 'local')
+    let r = await forge.publishReview(f.ws, f.task, pr, { commitId: head.headOid, ...text })
+    if ('error' in r && r.unprocessable && text.comments.length) {
+      text = publishText(run, ids, pr, 'body')
+      r = await forge.publishReview(f.ws, f.task, pr, { commitId: head.headOid, ...text })
+    }
+    const counts = { inline: text.comments.length, inBody: ids.length - text.comments.length }
+    return 'error' in r ? { inline: 0, inBody: 0, error: r.error } : { ...counts, ...(r.url && { url: r.url }) }
   }
 
   // --- subscriptions -------------------------------------------------------------------------
@@ -459,7 +533,8 @@ export class Engine {
       sessionId: executor,
       kind: 'called',
       text: calledText(before, why, yours.length),
-      open: { filter: 'you', ...(yours.length === 1 && yours[0] && { finding: yours[0].id }) }
+      // A hold opens on what it holds: the findings for the executor (requirements-rpm-review-entry §9.2).
+      open: why === 'review-held' ? { filter: 'executor' } : { filter: 'you', ...(yours.length === 1 && yours[0] && { finding: yours[0].id }) }
     })
   }
 
@@ -966,7 +1041,8 @@ function calledText(run: RunState, why: CallReason, yours: number): string {
     'executor-failed': 'executor failed',
     'executor-blocked': 'executor blocked',
     'reviewer-failed': 'reviewer failed',
-    'check-error': 'check could not run'
+    'check-error': 'check could not run',
+    'review-held': heldText(run)
   }
   return `Review waits for you · ${tail[why]}`
 }

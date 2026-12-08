@@ -56,6 +56,10 @@ export interface Rpm {
    *  is nothing to catch up. */
   catchUpPending(executor: string): boolean
   catchUp(executor: string): Promise<void>
+  /** Publish findings of the live run `run` to its pull request as a GitHub review (requirements-rpm-review-entry
+   *  §8.2): the `must` ones by default, every one not final with `findings: 'open'`. Resolves once the result is
+   *  journaled (`published`, with the url or the error); throws only when refused. */
+  publish(executor: string, run: number, opts?: { findings?: 'must' | 'open' }): Promise<void>
 
   // for other parts of the app
   /** §5: the model tools' handlers. */
