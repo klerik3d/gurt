@@ -154,17 +154,31 @@ test('a queued draft on a held account waits, says why, and starts once the hold
   assert.doesNotMatch(snap.startError ?? '', /limit/, 'it left the queue through the start, not the gate')
 })
 
-test('the threshold is the configured one', async () => {
-  live('a1', 70)
-  await kernel.setLimitSettings({ thresholdPercent: 60 })
+test("the threshold is each client's own, 90 by default", async () => {
+  const agents = {
+    a1: { kind: 'claude-code', label: 'one', credentialId: 'c1' },
+    a2: { kind: 'claude-code', label: 'two', credentialId: 'c1' },
+    a3: { kind: 'claude-code', label: 'three', credentialId: 'c2' }
+  }
+  // 92% is past the default 90 — a1 names no threshold of its own.
+  live('a1', 92)
   const d = kernel.sessions.createSession(ref, ['alpha'], 'a1', 'hi', 'queue', [], true, {}, 'executor', undefined, undefined, Object.fromEntries(['alpha'].map((r) => [r, 'write'])))
   await tick()
-  assert.equal(kernel.sessions.snapshot(d.id).info.state, 'queued')
-  // Raising it re-decides at once.
-  await kernel.setLimitSettings({ thresholdPercent: 95 })
+  assert.equal(kernel.sessions.snapshot(d.id).info.state, 'queued', 'held at the default threshold')
+
+  // a2 shares a1's account (and so its 92%), but stops only at 95: not held.
+  kernel.sessions.loadAgentKinds({ ...agents, a2: { ...agents.a2, holdAtPercent: 95 } })
+  const e = kernel.sessions.createSession(ref, ['beta'], 'a2', 'hi', 'queue', [], true, {}, 'executor', undefined, undefined, Object.fromEntries(['beta'].map((r) => [r, 'write'])))
+  const eSnap = await settle(e.id)
+  assert.doesNotMatch(eSnap.startError ?? '', /limit/, 'its own higher threshold let it past the gate')
+  assert.equal(kernel.sessions.snapshot(d.id).info.state, 'queued', "a2's threshold does not lift a1's hold")
+
+  // Raising a1's own threshold re-decides at once.
+  kernel.sessions.loadAgentKinds({ ...agents, a1: { ...agents.a1, holdAtPercent: 95 } })
   const snap = await settle(d.id)
   assert.notEqual(snap.info.state, 'queued')
-  assert.equal(JSON.parse(fs.readFileSync(path.join(GURT_ROOT, 'limits.json'), 'utf8')).thresholdPercent, 95)
+  kernel.sessions.loadAgentKinds(agents)
+  live('a1', 0)
 })
 
 test('"Run now" on a held account queues instead of starting into the refusal', async () => {

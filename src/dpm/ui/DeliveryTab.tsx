@@ -35,7 +35,7 @@ export function DeliveryTab({ session }: { session: string }) {
 }
 
 function DeliveryTabOf({ me }: { me: DpmSession }) {
-  const { api } = useDpmHost()
+  const { api, CatchUp } = useDpmHost()
   const { loaded, config, error: cfgError, reload } = useDpmConfig(me.id)
   const deliveries = useDeliveries(me.ws, me.task, me.writeRepos)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -59,6 +59,7 @@ function DeliveryTabOf({ me }: { me: DpmSession }) {
   return (
     <div className="ns-body rpm-tab dpm-tab">
       {err && <div className="error dpm-error">{err}</div>}
+      {CatchUp && <CatchUp session={me.id} />}
       {off && !open.length ? (
         <>
           {/* Off, with nothing open: the switch first, then what it would do. */}

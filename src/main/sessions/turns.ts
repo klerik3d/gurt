@@ -25,7 +25,7 @@ import type { PiiMask } from '../pii'
 import type { SettledTurn } from '../../rpm/main'
 import { chatLineSummary, type RpmChatLine } from '../../rpm/core'
 import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
-import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, roleSettlesTurns, turnOriginOf } from './pure'
+import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, isChange, roleSettlesTurns, turnOriginOf } from './pure'
 import { contractToolFor, nudgePromptFor, postTurnDecision } from './turnContract'
 import type {
   Connection,
@@ -499,6 +499,8 @@ export async function settleTurn(mgr: TurnsCtx, s: Session, turn: TurnTrack, out
     tools: turn.tools
   }
   s.lastSettled = settled
+  // In the same record: a change a review or delivery switched on later still has to take (catch-up).
+  if (isChange(settled)) s.lastChanged = settled
   // `limited` is no boundary: its "continue" carries this turn on. Written in
   // the same record as `lastSettled`.
   // TODO(rpm): a second turn cut while an earlier cut turn's "continue" still

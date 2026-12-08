@@ -180,6 +180,38 @@ export class Engine {
     return this.guarded(executor, 'boundary', () => this.decide(executor))
   }
 
+  /**
+   * Catch-up: the executor's last turn with changes, when the review is on now but was off as it settled — the
+   * turn a run would have opened on had the review been on then. Turns without changes after it (a question) do
+   * not hide it. Undefined when there is none: a run is live, no turn changed code, or a run already took it.
+   */
+  catchUpTurn(executor: string): SettledTurn | undefined {
+    if (!this.journals.config(executor).enabled || this.journals.live(executor)) return undefined
+    const f = this.ports.sessions.info(executor)
+    if (f?.role !== 'executor' || f.state !== 'started' || !f.writeRepos.length) return undefined
+    const t = lastChange(this.ports.sessions, executor)
+    if (!t) return undefined
+    const taken = this.journals
+      .runs(executor)
+      .some((r) => r.entries.some((e) => (e.kind === 'start' || e.kind === 'turn') && e.turnId === t.turnId))
+    return taken ? undefined : t
+  }
+
+  /**
+   * Run (catch-up): open the run that turn would have opened — the same `start`, the same steps after it. It
+   * reviews from the first turn after the previous run (or from the session's first turn): every change nobody
+   * has reviewed, as the reviewer's task is every message typed since. Throws when there is nothing to catch up.
+   */
+  catchUp(executor: string): Promise<void> {
+    return this.journals.serial(executor, async () => {
+      const t = this.catchUpTurn(executor)
+      const f = this.ports.sessions.info(executor)
+      if (!t || !f) throw new Error('Nothing to review: no change of this session is waiting for a review.')
+      const after = this.prevRunEnd(executor, Number.POSITIVE_INFINITY)
+      await this.startRun(executor, f, t, this.ports.sessions.firstCheckpointAfter?.(executor, after))
+    })
+  }
+
   /** After one of your entries: the note's chat line, stop, then the boundary. */
   async afterYou(executor: string, entry: Entry): Promise<void> {
     if (entry.kind === 'note') {
@@ -687,11 +719,12 @@ export class Engine {
     return ran ? { ran } : {}
   }
 
-  /** §6.1: open a run on an executor turn with changes. */
-  private async startRun(executor: string, f: SessionFacts, t: SettledTurn): Promise<void> {
+  /** §6.1: open a run on an executor turn with changes. `from`: where a catch-up run reviews from (`catchUp`),
+   *  before the turn's own checkpoint. */
+  private async startRun(executor: string, f: SessionFacts, t: SettledTurn, from?: { repo: string; commit: string }[]): Promise<void> {
     const repos = f.writeRepos
     if (!repos.length) return // TODO(rpm): an executor without write repos has nothing to review.
-    const cp = this.ports.sessions.checkpointBefore(executor, t.turnId) ?? []
+    const cp = [...(from ?? []), ...(this.ports.sessions.checkpointBefore(executor, t.turnId) ?? [])]
     // DPM's fix after a conflict (requirements-delivery.md §5.4): the run reviews the whole PR diff, from `onto`.
     const override = t.key ? this.journals.override(executor, t.key) : undefined
     const prevMark = [...this.journals.runs(executor)].reverse().flatMap((r) => r.entries.filter((x): x is EntryOf<'mark'> => x.kind === 'mark'))[0]?.mark
@@ -783,6 +816,12 @@ export class Engine {
   private effect(p: Promise<void>): void {
     p.catch((err: unknown) => this.warn(`rpm: effect: ${errText(err)}`))
   }
+}
+
+/** The executor's last turn with changes not of RPM's: the port's own record, else its last settled turn. */
+function lastChange(s: RpmPorts['sessions'], id: string): SettledTurn | undefined {
+  const t = s.lastChanged ? s.lastChanged(id) : s.lastSettled(id)
+  return t && t.origin !== 'rpm' && t.outcome === 'changes' ? t : undefined
 }
 
 /** For each finding the last reply of the turn counts (§5.1). */

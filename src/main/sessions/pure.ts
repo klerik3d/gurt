@@ -27,6 +27,9 @@ export const adapterExitCode = (code: number | null, signal: NodeJS.Signals | nu
 
 /** The `<n>` of a settled turn's `<sessionId>:<n>` — where a restored session's
  *  turn counter resumes, so an id is never handed out twice. */
+/** A settled turn that changed code and was not RPM's own step: what opens a run, or gives a turn source. */
+export const isChange = (t: { origin: string; outcome: string }): boolean => t.outcome === 'changes' && t.origin !== 'rpm'
+
 export const turnSeqOf = (turnId: string | undefined): number => {
   const n = Number(turnId?.slice(turnId.lastIndexOf(':') + 1))
   return Number.isInteger(n) && n > 0 ? n : 0

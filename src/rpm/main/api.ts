@@ -47,6 +47,11 @@ export interface Rpm {
   severity(executor: string, id: string, to: Severity, comment?: string): Promise<void>
   note(executor: string, text: string): Promise<void>
   command(executor: string, cmd: RpmCommand): Promise<void>
+  /** Catch-up: the review is on now, and the executor's last turn changed code while it was off — no run took it.
+   *  `catchUp` opens the run that turn would have opened (from the first unreviewed turn); it throws when there
+   *  is nothing to catch up. */
+  catchUpPending(executor: string): boolean
+  catchUp(executor: string): Promise<void>
 
   // for other parts of the app
   /** §5: the model tools' handlers. */

@@ -15,7 +15,7 @@ import {
   type RepoConfig,
   type Tree
 } from '../shared/types'
-import type { BootProgress, SessionDraftPatch } from '../shared/api'
+import type { BootProgress, CatchUpState, SessionDraftPatch } from '../shared/api'
 import { NOTIFICATION_DEFAULTS } from '../shared/notifications'
 import { sanitizeSkillSelection } from '../shared/skills'
 import { onMcpFailures, resolveMcpServers, stopMcpServers } from './mcp/manager'
@@ -34,7 +34,7 @@ import { createAdminSurface, type AdminSurface } from './adminSurface'
 import { createNotifications, type Notifications } from './notifications'
 import { createUsageLedger, type UsageLedger } from './usage'
 import { createPlanUsage, type PlanUsageStore } from './planUsage'
-import { LIMIT_DEFAULTS, normalizeLimitSettings, planHold, type LimitSettings } from '../shared/planUsage'
+import { planHold } from '../shared/planUsage'
 import { listCredentials } from './credentials'
 import { resolveOAuthAccess } from './oauth'
 import { createPiiMask, type PiiManager } from './pii'
@@ -43,6 +43,7 @@ import { createProactive, type ProactiveManager } from './proactive'
 import { createWatchers, type WatcherManager } from './watchers'
 import type { PollerClock } from './watchPoller'
 import { createRpm, type Rpm } from '../rpm/main'
+import { catchUpRun, catchUpState, type CatchUpDeps } from './catchUp'
 import { createCheckPort, createGitPort, createNotifyPort, createSessionsPort, createStorePort } from './rpmPorts'
 import { createDpm, type Dpm } from '../dpm/main'
 import {
@@ -101,6 +102,10 @@ export interface Kernel {
   /** DPM — the delivery process manager (docs/requirements-delivery.md §12):
    *  loaded, recovered and started after RPM. */
   dpm: Dpm
+  /** Catch-up (catchUp.ts): what Run would start for this session; undefined when nothing waits. */
+  catchUpState(sessionId: string): CatchUpState | undefined
+  /** Run: the review (or delivery) switched on after the session's change settled, started as if it had been on. */
+  catchUpRun(sessionId: string): Promise<void>
   /** store.buildTree + session overlay. */
   tree(): Promise<Tree>
   deleteTask(ws: string, task: string): Promise<void>
@@ -117,9 +122,6 @@ export interface Kernel {
    *  the scheduler's in-memory cache and re-runs it (a raised/cleared cap may
    *  free something the queue was holding back). */
   setTaskMaxConcurrentSessions(ws: string, task: string, max: number | undefined): Promise<void>
-  /** Persist the plan-limit policy and apply it at once: a changed threshold
-   *  can hold or release what is queued, so the scheduler re-runs. */
-  setLimitSettings(settings: LimitSettings): Promise<void>
   /** sessions.editDraft behind a repo check — the UI constrains the choice, IPC must too. */
   editDraft(sessionId: string, patch: SessionDraftPatch): Promise<void>
   /** Settings → Repos' shape for a repo: `check` trimmed (empty = none), and
@@ -221,7 +223,6 @@ export function createKernel(options: KernelOptions = {}): Kernel {
 
   /** The plan-limit policy, in memory for the same reason as the task caps:
    *  the scheduler asks synchronously. Loaded at boot, before its first pass. */
-  let limitSettings: LimitSettings = LIMIT_DEFAULTS
 
   const sessions: SessionManager = new SessionManager(
     {
@@ -267,7 +268,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       defaultEnvForWorkspace: async (ws) => defaultEnvName(await store.getWorkspace(ws)),
       // `planUsage` is built further down; this closure reads it at call time,
       // and the first call is the boot restore's scheduler pass.
-      planHold: (agents) => planHold(planUsage.peek(agents), limitSettings.thresholdPercent, Date.now()),
+      planHold: (agents, thresholdPercent) => planHold(planUsage.peek(agents), thresholdPercent, Date.now()),
       // Cross-task `create_session`: the target task materializes (with its
       // `task.json` marker) before the draft's first persist can mkdir into it.
       // `createTask` validates the agent-supplied name; an existing task is
@@ -452,6 +453,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     store: createDpmStorePort()
   })
   dpm.onChange((e) => bus.emit('dpm', e))
+  const catchUpDeps: CatchUpDeps = { rpm, dpm, idle: (id) => sessions.isIdle(id) }
 
   // Usage ledger: files every finished turn against the agent instance that
   // served it. Wired here, next to notifications, for the same reason — both
@@ -534,9 +536,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     // reason and stays not-ready.
     await pii.load().catch((e: unknown) => log.error('internal.fail', { site: 'pii-load', err: e }))
     sessions.loadAgentConfigs(await store.getAgentConfigs())
-    // Before the scheduler's first pass: the resumed
-    // queue must not start what the limit policy holds.
-    limitSettings = await store.getLimitSettings()
+    // Before the scheduler's first pass: the resumed queue must not start what
+    // a client's limits (plan threshold, session cap) hold.
     sessions.loadAgentKinds(await store.getAgents())
     progress(8, 'reading workspaces')
     const t = await store.buildTree()
@@ -631,6 +632,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     watchers,
     rpm,
     dpm,
+    catchUpState: (sessionId) => catchUpState(catchUpDeps, sessionId),
+    catchUpRun: (sessionId) => catchUpRun(catchUpDeps, sessionId),
 
     async tree(): Promise<Tree> {
       const t = await store.buildTree()
@@ -769,13 +772,6 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       const { check, review: _review, ...rest } = repo as RepoConfig & { review?: unknown }
       const cmd = typeof check === 'string' ? check.trim() : ''
       return { ...rest, ...(cmd ? { check: cmd } : {}) }
-    },
-
-    async setLimitSettings(settings: LimitSettings): Promise<void> {
-      const next = normalizeLimitSettings(settings, limitSettings)
-      await store.setLimitSettings(next)
-      limitSettings = next
-      sessions.schedule()
     },
 
     async setTaskMaxConcurrentSessions(ws: string, task: string, max: number | undefined): Promise<void> {

@@ -56,6 +56,9 @@ export interface DpmHost {
   /** T14: the app's confirm dialog, for Stop and Adopt. */
   confirm: (text: string, opts: { title: string; confirmText: string; danger?: boolean }) => Promise<boolean>
   InfoDot: ComponentType<{ text: string }>
+  /** A slot at the top of the Delivery tab: the app's Run bar for a delivery switched on after the session's change
+   *  (`Dpm.catchUp`). It shows itself only when there is something to run; none = nothing shown. */
+  CatchUp?: ComponentType<{ session: string }> | undefined
 }
 
 const HostContext = createContext<DpmHost | null>(null)

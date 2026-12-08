@@ -179,6 +179,16 @@ test('checkpointBefore gives the commit snapshotted before the user message of t
   assert.equal(port.checkpointBefore('e1', rpmTurn.turnId), undefined, 'an RPM turn has no user message')
 })
 
+test('firstCheckpointAfter gives the snapshot before the first turn after a turn (catch-up base)', () => {
+  const first = settled.find((x) => x.sessionId === 'e1' && x.origin === 'user')
+  assert.deepEqual(port.firstCheckpointAfter('e1'), port.checkpointBefore('e1', first.turnId), 'none named: the first turn')
+  assert.deepEqual(port.firstCheckpointAfter('e1', 'e1:0'), port.checkpointBefore('e1', first.turnId))
+  // After the last turn that opened with a message there is none.
+  const lastSeq = Math.max(...settled.filter((x) => x.sessionId === 'e1').map((x) => Number(x.turnId.split(':')[1])))
+  assert.equal(port.firstCheckpointAfter('e1', `e1:${lastSeq}`), undefined)
+  assert.equal(port.firstCheckpointAfter('nope'), undefined)
+})
+
 test('info and chatLine', () => {
   assert.deepEqual(port.info('e1'), {
     id: 'e1', ws, task, title: 'e1', role: 'executor', agent: 'a1', writeRepos: ['alpha'], state: 'started'

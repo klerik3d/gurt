@@ -5,6 +5,7 @@ import {
   sessionRole,
   type AcpHttpMcpServer,
   type AgentConfig,
+  type AgentInstance,
   type InterruptedSession,
   type AgentConfigCache,
   type AgentDraftSummary,
@@ -41,7 +42,7 @@ import {
 import { agentDef } from '../../shared/agents'
 import type { SessionDraftPatch } from '../../shared/api'
 import { taskKey } from '../../shared/keys'
-import type { PlanHold } from '../../shared/planUsage'
+import { cleanSessionCap, holdThreshold, type PlanHold } from '../../shared/planUsage'
 import type { Bus } from '../bus'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
 import {
@@ -152,6 +153,12 @@ export class SessionManager {
   /** Per agent-instance id, the credential it runs on — the account a plan
    *  limit is pooled over. Kept beside `agentKinds`, from the same file. */
   private agentAccounts = new Map<string, string>()
+  /** Per agent-instance id, its plan-hold threshold (`holdThreshold`). Every
+   *  known client has an entry — the default when it names none. */
+  private agentThresholds = new Map<string, number>()
+  /** Per agent-instance id, its cap on concurrently running sessions
+   *  (`AgentInstance.maxConcurrentSessions`). Absent = unlimited. */
+  private agentCaps = new Map<string, number>()
   /** The one re-check armed for the earliest limit hold to lift. */
   private limitTimer: NodeJS.Timeout | undefined
   /** The watcher manager, once it registers (`setWatcherHooks`). */
@@ -230,14 +237,20 @@ export class SessionManager {
 
   /** Refresh the agent-instance→kind lookup — called once at boot and again
    *  whenever agents.json is saved, so it never goes stale. */
-  loadAgentKinds(agents: Record<string, { kind: string; credentialId?: string | undefined }>): void {
+  loadAgentKinds(agents: Record<string, Pick<AgentInstance, 'kind' | 'credentialId' | 'maxConcurrentSessions' | 'holdAtPercent'>>): void {
     this.agentKinds.clear()
     this.agentAccounts.clear()
+    this.agentThresholds.clear()
+    this.agentCaps.clear()
     for (const [id, a] of Object.entries(agents)) {
       this.agentKinds.set(id, a.kind)
       if (a.credentialId) this.agentAccounts.set(id, a.credentialId)
+      this.agentThresholds.set(id, holdThreshold(a))
+      const cap = cleanSessionCap(a.maxConcurrentSessions)
+      if (cap) this.agentCaps.set(id, cap)
     }
-    // A re-pointed credential can move a session onto (or off) a held account.
+    // A re-pointed credential can move a session onto (or off) a held account;
+    // a changed threshold or cap can hold or release what is queued.
     this.schedule()
   }
 
@@ -271,6 +284,13 @@ export class SessionManager {
     return t && structuredClone(t)
   }
 
+  /** The last settled turn with `changes` that was not RPM's own (catch-up: the change a review or a delivery
+   *  switched on later takes, whatever turns without changes came after it). */
+  lastChanged(sessionId: string): SettledTurn | undefined {
+    const t = this.sessions.get(sessionId)?.lastChanged
+    return t && structuredClone(t)
+  }
+
   // --- RPM's actions (t3v2 §4.1 SessionsPort; adapter: rpmPorts/sessions.ts) ---
 
   rpmFacts(sessionId: string): SessionFacts | undefined { return rpm.facts(SessionManager.rpmCtx(this), sessionId) }
@@ -282,6 +302,12 @@ export class SessionManager {
   createReviewer(r: Parameters<typeof rpm.createReviewer>[1]): Promise<string> { return rpm.createReviewer(SessionManager.rpmCtx(this), r) }
   userPrompts(sessionId: string, afterTurnId?: string): string[] { return rpm.userPrompts(SessionManager.rpmCtx(this), sessionId, afterTurnId) }
   checkpointBefore(sessionId: string, turnId: string): { repo: string; commit: string }[] | undefined { return rpm.checkpointBefore(SessionManager.rpmCtx(this), sessionId, turnId) }
+  /** Started, with nothing running, starting or waiting (`dpm.stirring`): catch-up's precondition. */
+  isIdle(sessionId: string): boolean {
+    const s = this.sessions.get(sessionId)
+    return !!s && s.info.state === 'started' && !dpm.stirring(s)
+  }
+  firstCheckpointAfter(sessionId: string, afterTurnId?: string): { repo: string; commit: string }[] | undefined { return rpm.firstCheckpointAfter(SessionManager.rpmCtx(this), sessionId, afterTurnId) }
   /** Keep the executor's write clones its own while RPM's run lives, even with its container down. */
   holdClones(sessionId: string): void { return queue.holdClones(SessionManager.queueCtx(this), sessionId) }
   releaseClones(sessionId: string): void { return queue.releaseClones(SessionManager.queueCtx(this), sessionId) }
@@ -532,6 +558,7 @@ export class SessionManager {
   private isActive(s: Session): boolean { return queue.isActive(s) }
   private holdsClone(s: Session): boolean { return queue.holdsClone(SessionManager.queueCtx(this), s) }
   private activeSessionCount(ws: string, task: string): number { return queue.activeSessionCount(SessionManager.queueCtx(this), ws, task) }
+  private activeAgentCount(agent: string): number { return queue.activeAgentCount(SessionManager.queueCtx(this), agent) }
   loadTaskCaps(entries: { ws: string; task: string; max?: number | undefined }[]): void { return queue.loadTaskCaps(SessionManager.queueCtx(this), entries) }
   setTaskCap(ws: string, task: string, max: number | undefined): void { return queue.setTaskCap(SessionManager.queueCtx(this), ws, task, max) }
   repoHolderFor(ws: string, task: string, repo: string): SessionInfo | undefined { return queue.repoHolderFor(SessionManager.queueCtx(this), ws, task, repo) }
@@ -1107,6 +1134,7 @@ export class SessionManager {
   private static wakeCtx(m: SessionManager): wake.WakeCtx {
     return cachedCtx(m, 'wake', () => ({
       get agentAccounts() { return m.agentAccounts },
+      get agentThresholds() { return m.agentThresholds },
       get bootAt() { return m.bootAt },
       get bus() { return m.bus },
       drainPending: (s) => m.drainPending(s),
@@ -1133,6 +1161,8 @@ export class SessionManager {
   private static queueCtx(m: SessionManager): queue.QueueCtx {
     return cachedCtx(m, 'queue', () => ({
       activeSessionCount: (ws, task) => m.activeSessionCount(ws, task),
+      activeAgentCount: (agent) => m.activeAgentCount(agent),
+      get agentCaps() { return m.agentCaps },
       armLimitTimer: (holds, instants) => m.armLimitTimer(holds, instants),
       get bus() { return m.bus },
       get cloneHolds() { return m.cloneHolds },

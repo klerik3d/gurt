@@ -54,7 +54,7 @@ await bundle({
   outfile
 })
 
-const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, normalizeLimitSettings, LIMIT_DEFAULTS, SessionManager, isOauthToken, tightest, createPlanUsage, createBus } = await import(
+const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, cleanHoldPercent, cleanSessionCap, holdThreshold, LIMIT_DEFAULT_PERCENT, SessionManager, isOauthToken, tightest, createPlanUsage, createBus } = await import(
   pathToFileURL(outfile).href
 )
 
@@ -558,11 +558,19 @@ test('pooled over an account: the freshest read speaks for every instance on it'
   assert.ok(planHold([fresh, { agent: 'a1', windows: [], rejectedUntil: iso(NOW + 1000) }], 95, NOW))
 })
 
-test('limit settings are coerced and clamped', () => {
-  assert.deepEqual(normalizeLimitSettings(null), LIMIT_DEFAULTS)
-  assert.equal(normalizeLimitSettings({ thresholdPercent: 12 }).thresholdPercent, 50)
-  assert.equal(normalizeLimitSettings({ thresholdPercent: 250 }).thresholdPercent, 100)
-  assert.equal(normalizeLimitSettings({ thresholdPercent: '90' }, { thresholdPercent: 80 }).thresholdPercent, 80)
+test("a client's limits are coerced and clamped; the threshold defaults to 90", () => {
+  assert.equal(LIMIT_DEFAULT_PERCENT, 90)
+  assert.equal(holdThreshold(undefined), 90)
+  assert.equal(holdThreshold({}), 90)
+  assert.equal(holdThreshold({ holdAtPercent: 97 }), 97)
+  assert.equal(cleanHoldPercent(12), 50)
+  assert.equal(cleanHoldPercent(250), 100)
+  assert.equal(cleanHoldPercent('90'), undefined)
+  assert.equal(cleanHoldPercent(Number.NaN), undefined)
+  assert.equal(cleanSessionCap(3.9), 3)
+  assert.equal(cleanSessionCap(0), undefined)
+  assert.equal(cleanSessionCap(-2), undefined)
+  assert.equal(cleanSessionCap('4'), undefined)
 })
 
 test('a live event says whether it was refused and whether overage absorbs a full window', () => {

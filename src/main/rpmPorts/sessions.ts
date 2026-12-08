@@ -23,8 +23,10 @@ export function createSessionsPort(sessions: SessionManager, deps: SessionsPortD
     list: () => sessions.allSessions().map((s) => s.id),
     userPrompts: (id, afterTurnId) => sessions.userPrompts(id, afterTurnId),
     checkpointBefore: (id, turnId) => sessions.checkpointBefore(id, turnId),
+    firstCheckpointAfter: (id, afterTurnId) => sessions.firstCheckpointAfter(id, afterTurnId),
     onSettled: (fn: (t: SettledTurn) => void) => deps.bus.on('session.settled', (e) => fn(e.turn)),
     lastSettled: (id) => sessions.lastSettled(id),
+    lastChanged: (id) => sessions.lastChanged(id),
     onDeleted: (fn) =>
       deps.bus.on('session.deleted', ({ sessionId }) => {
         const t = alive.get(sessionId)

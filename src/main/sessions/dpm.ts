@@ -85,7 +85,7 @@ export function writers(mgr: Pick<DpmCtx, 'sessions'>, ws: string, task: string,
  *  its settle, the drain around it, a rewind), with prompts queued, or
  *  interrupted by a restart and not resumed yet. A queued draft is not: it
  *  cannot start while DPM holds the clone. */
-const stirring = (s: Session): boolean =>
+export const stirring = (s: Session): boolean =>
   s.info.state === 'starting' || !!s.startInFlight || s.busy || !!s.promptRunning || !!s.nudgePending || s.draining ||
   s.pending.length > 0 || !!s.recovering
 

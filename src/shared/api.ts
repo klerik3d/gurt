@@ -36,7 +36,7 @@ import type { McpDef, McpProbeResult, McpRegistryEntry } from './mcp'
 import type { PiiAnalyzerStatus, PiiSettings, PiiStatus, PiiTable, PiiTestResult } from './pii'
 import type { SkillEntry } from './skills'
 import type { TurnRecord } from './usage'
-import type { LimitSettings, PlanUsage } from './planUsage'
+import type { PlanUsage } from './planUsage'
 import type { NotificationPrefs, NotificationRecord } from './notifications'
 import type { HotkeyMap } from './hotkeys'
 import type { Appearance, ColorScheme } from './appearance'
@@ -498,10 +498,6 @@ export interface GurtApi {
    *  this is the same cancel, addressed by "the one the welcome screen
    *  started". A no-op when nothing is pending. */
   firstRunCancelSignIn(): Promise<void>
-  /** Plan-limit policy (Settings → Clients): the usage threshold at which an
-   *  account gets no new work until its window resets. */
-  getLimitSettings(): Promise<LimitSettings>
-  setLimitSettings(settings: LimitSettings): Promise<void>
   /** Docker cleanup (Settings → Docker cleanup). */
   getGcSettings(): Promise<GcSettings>
   setGcSettings(settings: GcSettings): Promise<void>
@@ -609,6 +605,20 @@ export interface GurtApi {
   /** `by`: move by that many places from where the item is when main writes the queue (`to` is then ignored). */
   dpmQueueMove(ws: string, repo: string, item: string, to: number, by?: number): Promise<void>
   dpmQueuePause(ws: string, repo: string, paused: boolean): Promise<void>
+
+  /** Catch-up (src/main/catchUp.ts): what Run would start for an executor whose review or delivery was switched
+   *  on after its change settled; undefined when nothing waits. Re-read on `rpm`, `dpm` and `session-changed`. */
+  catchUpState(sessionId: string): Promise<CatchUpState | undefined>
+  /** Run: start that review (or delivery) as if it had been on when the change settled. */
+  catchUpRun(sessionId: string): Promise<void>
+}
+
+/** What the Run bar of a session offers (`catchUpState`). */
+export interface CatchUpState {
+  /** A review run opens on the change. */
+  review: boolean
+  /** A delivery takes the change — after the review's mark when `review` is set. */
+  delivery: boolean
 }
 
 /**
@@ -769,8 +779,6 @@ const METHODS = {
   firstRunStart: 'none',
   firstRunSignIn: 'none', //    the same, plus a host browser window
   firstRunCancelSignIn: 'none', // controls that flow
-  getLimitSettings: 'none', //  host policy, like the Docker cleanup below
-  setLimitSettings: 'none', //  a user gesture: it decides what gets to run
   getGcSettings: 'none', //   host resource policy, not an operator's
   archiveTask: 'none',
   archiveSession: 'none',
@@ -826,6 +834,8 @@ const METHODS = {
   rpmNote: 'none',
   rpmCommand: 'none',
   // DPM (docs/requirements-delivery.md §12): the same split as RPM's.
+  catchUpState: 'none', // the session pane's Run bar; an operator has no use for it
+  catchUpRun: 'none', //  starts a review or a delivery: the user's gesture, like rpmSetConfig
   dpmConfig: 'read',
   dpmSetConfig: 'none',
   dpmUnits: 'read',

@@ -13,7 +13,7 @@ import {
   type Tree
 } from '../../../shared/types'
 import {
-  LIMIT_DEFAULTS,
+  holdThreshold,
   STALE_AFTER_MS,
   formatResetAt,
   planHold,
@@ -66,19 +66,6 @@ function usePlanUsage(): Record<string, PlanUsage> {
     return window.gurt.onUsageChanged(load)
   }, [])
   return plan
-}
-
-/** The configured hold threshold. Read once per mount: it changes in
- *  Settings, which is a different view, and the dashboard remounts on return. */
-function useLimitThreshold(): number {
-  const [threshold, setThreshold] = useState(LIMIT_DEFAULTS.thresholdPercent)
-  useEffect(() => {
-    window.gurt
-      .getLimitSettings()
-      .then((s) => setThreshold(s.thresholdPercent))
-      .catch(logErr('getLimitSettings'))
-  }, [])
-  return threshold
 }
 
 /** What the board files a session under: its status. */
@@ -271,14 +258,14 @@ export function Dashboard({
   const agents = useAgents()
   const { turns: usage } = useUsage()
   const plan = usePlanUsage()
-  const threshold = useLimitThreshold()
   const now = useNow()
-  /** The same hold the scheduler applies: pooled over every agent instance
-   *  on this one's credential (main/sessions.ts `limitHold`). */
+  /** The same hold the scheduler applies: usage pooled over every agent
+   *  instance on this one's credential, at this client's own threshold
+   *  (main/sessions/wake.ts `limitHold`). */
   const holdOf = (id: string): PlanHold | undefined => {
     const account = agents[id]?.credentialId
     const peers = account ? Object.keys(agents).filter((a) => agents[a]?.credentialId === account) : [id]
-    return planHold(peers.flatMap((a) => plan[a] ?? []), threshold, now)
+    return planHold(peers.flatMap((a) => plan[a] ?? []), holdThreshold(agents[id]), now)
   }
   const [showAllAgents, setShowAllAgents] = usePreference('allDashboardAgents', false, z.boolean())
   const [meterLayout, setMeterLayout] = usePreference<MeterLayout>('dashboardMeterLayout', 'touching', z.enum(['touching', 'overlay']))

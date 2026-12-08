@@ -394,6 +394,12 @@ button:disabled {
 .input-num {
   width: 80px;
 }
+/* A short input with its unit beside it ("[90] % used"). */
+.fld-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .input.mono {
   font-family: var(--mono);
   font-size: var(--fs-12);
@@ -5335,6 +5341,25 @@ button.chip-x {
 .rpm-run-off {
   margin-top: 18px;
   opacity: var(--op-disabled);
+}
+/* The Run bar (CatchUpBar): review / delivery switched on after the change. */
+.catchup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border2);
+  border-radius: var(--r-md);
+  font-size: var(--fs-13);
+}
+.catchup-text {
+  flex: 1;
+  min-width: 0;
+}
+.catchup-error {
+  flex-basis: 100%;
 }
 .rpm-off {
   display: flex;

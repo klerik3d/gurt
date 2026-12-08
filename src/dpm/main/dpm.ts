@@ -145,6 +145,8 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
     stop: () => engine.stop(),
 
     config: (session) => journals.config(session),
+    catchUpPending: (session) => engine.catchUpPending(session),
+    catchUp: (session) => engine.catchUp(session),
     async setConfig(session, patch) {
       checkPatch(patch)
       const f = ports.sessions.info(session)
