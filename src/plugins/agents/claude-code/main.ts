@@ -33,7 +33,8 @@ const labelOf = (id: string): string => LABELS[id] ?? id.replace(/_/g, ' ')
 // pins (0.108.1 → SDK 0.3.326 → CLI 2.1.326), read out of that binary: its
 // prod OAuth config (`CLAUDE_AI_AUTHORIZE_URL`, `TOKEN_URL`, `CLIENT_ID`), the
 // authorize-URL builder (`code=true`, then client_id, response_type,
-// redirect_uri, scope, code_challenge, code_challenge_method, state), the code
+// redirect_uri, scope, code_challenge, code_challenge_method, state — a
+// 32-byte base64url state, 43 chars; claude.ai refuses a 16-byte one), the code
 // exchange (JSON, `state` included) and the refresh grant (JSON, `scope`
 // included). gurt's older config (claude.ai/oauth/authorize,
 // console.anthropic.com token endpoint, three scopes, port 54545) is what

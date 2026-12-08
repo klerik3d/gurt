@@ -251,7 +251,9 @@ export async function authorizeGrant(
 ): Promise<TokenSet> {
   const verifier = randomBytes(32).toString('base64url')
   const challenge = createHash('sha256').update(verifier).digest('base64url')
-  const state = randomBytes(16).toString('base64url')
+  // 32 bytes (43 base64url chars), as the Claude Code CLI sends: claude.ai
+  // rejects a 16-byte state with "Invalid request format".
+  const state = randomBytes(32).toString('base64url')
   const redirectPath = cfg.redirectPath ?? '/callback'
 
   // `register` may replace the client id once the redirect is known.
