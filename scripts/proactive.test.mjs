@@ -364,6 +364,9 @@ test('labels follow the agent; rename; auto run', async () => {
       await assert.rejects(kernel.proactive.runNow(ws, 'triage'), /being renamed/, 'manual run refused')
       kernel.proactive.tick()
       assert.equal(view().activeRun, undefined, 'the clock starts nothing')
+      // Not due any more: the real 30 s clock may tick once the rename is
+      // through, and a run it started would refuse the rename back.
+      view().state.lastRunAt = new Date().toISOString()
       release()
       return hold(...a)
     }

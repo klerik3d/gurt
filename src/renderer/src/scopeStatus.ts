@@ -17,7 +17,8 @@ export interface Slot {
 
 /** A scope's strip. An absent slot is not drawn but keeps its width. */
 export interface ScopeStatus {
-  sessions: Slot
+  /** Absent while the scope has no session of its own (reviewers aside). */
+  sessions?: Slot | undefined
   /** Absent unless an executor of the scope has RPM on. */
   review?: Slot | undefined
   delivery?: Slot | undefined
@@ -111,14 +112,14 @@ const SLOT_WORDS: Record<Tone, string> = {
   faint: 'nothing to report'
 }
 
-/** Slot 1: always present. Reviewers are left out — they are the review
- *  slot's. The tooltip names each session with something to say, most urgent
+/** Slot 1: present once the scope has a session; no agent, no icon.
+ *  Reviewers are left out — they are the review slot's. The tooltip names each session with something to say, most urgent
  *  first, and counts the quiet ones. */
-export function sessionsSlot(inputs: SessionInput[]): Slot {
+export function sessionsSlot(inputs: SessionInput[]): Slot | undefined {
   const rows = inputs
     .filter((input) => sessionRole(input.info) !== 'reviewer')
     .map((input) => ({ title: input.info.title, ...sessionState(input) }))
-  if (!rows.length) return { tone: 'faint', title: 'Sessions — none yet' }
+  if (!rows.length) return undefined
   const tone = rows.reduce<Tone>((acc, row) => moreUrgent(acc, row.tone), 'faint')
   const loud = rows
     .filter((row) => row.tone !== 'faint')

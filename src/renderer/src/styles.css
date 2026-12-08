@@ -10,6 +10,9 @@
    colorScheme.ts). The terminal and code editor take their colours from JS —
    keep TerminalSidebar.tsx's TERMINAL_THEME in step. */
 :root {
+  /* The narrowest a main pane (chat, watcher, delivery, settings…) lays out
+     at; squeezed further, the pane scrolls sideways instead of crushing. */
+  --main-min: 560px;
   color-scheme: dark;
   --app: #100f0d;
   --surface: #1a1917;
@@ -944,8 +947,15 @@ textarea.input {
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   /* Same fix as .settings: a full-bleed opaque child (.chat, .session-pane,
-     .task-pane) would otherwise square off this border's rounded corners. */
-  overflow: hidden;
+     .task-pane) would otherwise square off this border's rounded corners.
+     Any non-visible overflow clips; sideways it scrolls below --main-min. */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+/* Two classes deep, so a pane's own single-class `min-width: 0` further down
+   (.files-pane, .dash…) does not undo it. */
+.app .main > * {
+  min-width: var(--main-min);
 }
 
 /* 3x3 layout: the logo owns the whole center column as a faint watermark: the
@@ -1913,6 +1923,15 @@ textarea.input {
   margin-bottom: 6px;
   font-size: var(--fs-11);
   color: var(--faint);
+}
+.composer-note-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-note .btn {
+  flex: none;
 }
 .composer-note .info-pop {
   top: auto;
@@ -2886,8 +2905,12 @@ textarea.input {
   border-radius: var(--r-md);
   /* .set-content scrolls (overflow-y: auto), which promotes it to its own
      compositor layer — without clipping here that layer paints a square
-     corner over this border's curve. */
-  overflow: hidden;
+     corner over this border's curve. Sideways it scrolls below --main-min. */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.settings > .set-content {
+  min-width: var(--main-min);
 }
 .set-nav {
   width: 216px;
@@ -4899,6 +4922,22 @@ button { user-select: none; }
 .pa-head-status {
   font-size: var(--fs-12);
   margin-left: 8px;
+  /* One line: the status gives way before the title and the buttons do. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-head .chat-title {
+  flex: 0 1 auto;
+  min-width: 4em;
+}
+.chat-head > .btn,
+.chat-head > .icon-sq,
+.chat-head > .dot {
+  flex: none;
+  white-space: nowrap;
 }
 /* A setting read as a phrase: "Run every [60] min · at most [10] …". */
 .pa-phrase {

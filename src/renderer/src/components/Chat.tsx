@@ -122,6 +122,8 @@ function useEntryTimes(sessionId: string, raw: ChatEntry[] | undefined): ChatEnt
 /** One compact line above the composer, its explanation behind an "i". */
 export interface ComposerNote {
   text: string
+  /** The full wording behind a shortened `text`, on hover. */
+  title?: string
   hint: string
   /** Buttons at the end of the line (a watcher's Wake now / Cancel / Resume). */
   actions?: { label: string; title?: string; disabled?: boolean; onClick: () => void }[]
@@ -1426,7 +1428,9 @@ function Composer({
       {note && (
         <div className="composer-note">
           <InfoDot text={note.hint} />
-          <span>{note.text}</span>
+          <span className="composer-note-text" title={note.title ?? note.text}>
+            {note.text}
+          </span>
           {note.actions?.map((a) => (
             <button key={a.label} className="btn btn-sm" title={a.title} disabled={a.disabled} onClick={a.onClick}>
               {a.label}

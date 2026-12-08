@@ -17,6 +17,8 @@ for (const ws of ['one', 'two'])
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'task.json'), '{}')
   }
+fs.mkdirSync(path.join(root, 'one', 'feat%2Fx'), { recursive: true })
+fs.writeFileSync(path.join(root, 'one', 'feat%2Fx', 'task.json'), '{}')
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 
 function fixture(loader) {
@@ -66,6 +68,16 @@ test('switching scopes and repeated opens reuse the same live shell and screen o
   assert.equal(manager.snapshot(a.id).info.cols, 100)
   manager.dispose()
   assert.ok(ptys.every((p) => p.killed))
+})
+
+test('a scope name with "/" opens a shell in its encoded directory', async () => {
+  const { manager, ptys } = fixture()
+  const t = await manager.ensure('one', 'feat/x')
+  assert.equal(t.task, 'feat/x')
+  assert.equal(ptys[0].options.cwd, path.join(root, 'one', 'feat%2Fx'))
+  await assert.rejects(manager.ensure('one/two', 'alpha'), /Invalid terminal scope/)
+  await assert.rejects(manager.ensure('one', '..'), /Invalid terminal scope/)
+  manager.dispose()
 })
 
 test('multiple terminals, shell exit and explicit close have separate lifetimes', async () => {

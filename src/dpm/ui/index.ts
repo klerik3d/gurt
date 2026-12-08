@@ -9,4 +9,4 @@ export { ApproveRow, ExecutorApprove, ScopeApprovals, type ActiveFile } from './
 export { DpmChatLine } from './ChatLine'
 export { approveState, configProblems, configSummary, effectiveHints, INFO as SETTINGS_INFO } from './labels'
 export { DeliveryBadge, DeliveryCard, DeliveryPane, DeliverySection, DeliverySidebar, useScopeBadges, selectionIn, type DeliverySelection } from './DeliveryViews'
-export { commandsFor, entryText, repoQueues, scopeBadge, statusMark, type ScopeBadge } from './deliveryLabels'
+export { busyRepoQueues, commandsFor, entryText, repoQueues, scopeBadge, statusMark, type ScopeBadge } from './deliveryLabels'

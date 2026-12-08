@@ -12,7 +12,7 @@
 import { useState, type CSSProperties } from 'react'
 import type { DeliveryView, UnitView } from '../core'
 import { ApproveRow } from './Approve'
-import { commandsFor, entryText, entryTime, entryTone, openByScope, repoQueues, scopeBadge, statusMark, type CommandOffer, type RepoQueue, type ScopeBadge, type StatusMark } from './deliveryLabels'
+import { busyRepoQueues, commandsFor, entryText, entryTime, entryTone, openByScope, scopeBadge, statusMark, type CommandOffer, type RepoQueue, type ScopeBadge, type StatusMark } from './deliveryLabels'
 import { useDpmHost } from './host'
 import { approveState } from './labels'
 import { errorText, queueWritten, useDeliveries, useDpmQueue } from './useDpm'
@@ -254,9 +254,8 @@ export function DeliverySidebar({
   selected: DeliverySelection | null
   onSelect: (s: DeliverySelection) => void
 }) {
-  const { workspaceRepos } = useDpmHost()
   const { loaded, queue, error } = useDpmQueue(ws)
-  const repos = repoQueues(queue, ws ? workspaceRepos(ws) : [])
+  const repos = busyRepoQueues(queue)
   const selected = selectionIn(selectedAny, ws)
   const row = (u: UnitView, pos?: number) => {
     const mark = statusMark(u.status, u)
@@ -330,12 +329,12 @@ export function DeliveryPane({
   selected: DeliverySelection | null
   onSelect: (s: DeliverySelection) => void
 }) {
-  const { api, workspaceRepos } = useDpmHost()
+  const { api } = useDpmHost()
   const { loaded, queue, error } = useDpmQueue(ws)
   const [actError, setActError] = useState('')
   const selected = selectionIn(selectedAny, ws)
   const [busy, setBusy] = useState(false)
-  const repos = repoQueues(queue, workspaceRepos(ws))
+  const repos = busyRepoQueues(queue)
   // A queue write re-reads every queue view of the window (the sidebar, the badges, this pane), even when main
   // emits nothing for it (review F8); a refused one too, since the queue may have moved under it.
   const act = (run: () => Promise<void>): void => {
@@ -452,7 +451,6 @@ export function RepoQueueView({
           {r.paused ? 'Resume queue' : 'Pause queue'}
         </button>
       </div>
-      {r.queued.length === 0 && <div className="tp-dashed">the queue is empty — a delivery with auto-merge enters when it is ready</div>}
       {r.queued.map((q, i) => (
         <div key={q.item} className="queue-row dpm-queue-row">
           <span className="queue-pos mono">{i + 1}.</span>

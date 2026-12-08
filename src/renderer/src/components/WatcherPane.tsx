@@ -58,7 +58,7 @@ export function WatcherPane({
   name: string
   snapshots: Record<string, SessionSnapshot>
   /** The watcher's session in the ordinary session view. */
-  renderSession: (sessionId: string, composerNote: ComposerNote) => ReactNode
+  renderSession: (sessionId: string, composerNote: ComposerNote | undefined) => ReactNode
   onDeleted: () => void
   /** The copy's name, to open it. */
   onDuplicated: (name: string) => void
@@ -96,6 +96,7 @@ export function WatcherPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configKey])
   const [prompt, setPrompt] = useState(snapshot?.info.startPrompt ?? '')
+  const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
 
   if (!view) return <div className="placeholder">watcher not found</div>
@@ -182,51 +183,50 @@ export function WatcherPane({
     return phrase.text
   }
 
-  /** The row above the composer (§5.3): the wakeup or the watch, Wake now /
-   *  Check now / Cancel, Resume. */
-  const composerNote: ComposerNote = {
-    text: w?.end
-      ? `finished · ${w.end.outcome} — ${w.end.summary}`
-      : !config.wakeups
-        ? `⏸ ${stateLine()}`
-        : watch
-          ? `👁 ${stateLine()}`
-          : wake
-            ? `⏰ ${stateLine()}`
-            : stateLine(),
-    hint: 'A typed message wakes the watcher early and leaves a pending wakeup or watch in place. Esc or Cancel withdraws it; Pause stops every unattended turn and every poll.',
-    actions: !active
-      ? []
-      : !config.wakeups
-        ? [{ label: 'Resume', onClick: () => update({ wakeups: true }) }]
-        : [
-            {
-              label: 'Wake now',
-              title: "wake it now instead of at the wakeup's time",
-              disabled: !!w?.final,
-              onClick: () => guard(window.gurt.watcherWakeNow(ws, name))
-            },
-            ...(watch && !watch.fired
-              ? [
-                  {
-                    label: 'Check now',
-                    title: 'poll the command now, without waking the agent',
-                    onClick: () => guard(window.gurt.watcherCheckNow(ws, name))
-                  }
-                ]
-              : []),
-            ...(wake || watch
-              ? [
-                  {
-                    label: 'Cancel',
-                    title: watch ? 'withdraw the watch' : 'withdraw the pending wakeup',
-                    onClick: () => guard(window.gurt.watcherCancelWake(ws, name))
-                  }
-                ]
-              : [])
-          ]
-  }
+  /** The row above the composer (§5.3): Wake now / Check now / Cancel, Resume —
+   *  only while there is something to do; the state itself is in the header. */
+  const actions: NonNullable<ComposerNote['actions']> = !active
+    ? []
+    : !config.wakeups
+      ? [{ label: 'Resume', onClick: () => update({ wakeups: true }) }]
+      : [
+          {
+            label: 'Wake now',
+            title: "wake it now instead of at the wakeup's time",
+            disabled: !!w?.final,
+            onClick: () => guard(window.gurt.watcherWakeNow(ws, name))
+          },
+          ...(watch && !watch.fired
+            ? [
+                {
+                  label: 'Check now',
+                  title: 'poll the command now, without waking the agent',
+                  onClick: () => guard(window.gurt.watcherCheckNow(ws, name))
+                }
+              ]
+            : []),
+          ...(wake || watch
+            ? [
+                {
+                  label: 'Cancel',
+                  title: watch ? 'withdraw the watch' : 'withdraw the pending wakeup',
+                  onClick: () => guard(window.gurt.watcherCancelWake(ws, name))
+                }
+              ]
+            : [])
+        ]
+  const composerNote: ComposerNote | undefined = actions.length
+    ? {
+        text: phrase.text,
+        title: stateLine(),
+        hint: 'A typed message wakes the watcher early and leaves a pending wakeup or watch in place. Esc or Cancel withdraws it; Pause stops every unattended turn and every poll.',
+        actions
+      }
+    : undefined
 
+  const headTitle = [stateLine(), w ? `wakeups ${w.wakeups}/${config.maxWakeups} · deadline ${clockText(w.deadlineAt, now)}` : '']
+    .filter(Boolean)
+    .join('\n')
   const head = (
     <div className="chat-head">
       <span className="chat-title">
@@ -234,12 +234,9 @@ export function WatcherPane({
       </span>
       {config.label && <LabelTag label={config.label} />}
       <Dot tone={WATCHER_TONE[phrase.tone]} pulse={phrase.status === 'working'} hollow={phrase.tone === 'hollow'} />
-      <span className="dim pa-head-status">{stateLine()}</span>
-      {w && (
-        <span className="dim pa-head-status">
-          wakeups {w.wakeups}/{config.maxWakeups} · deadline {clockText(w.deadlineAt, now)}
-        </span>
-      )}
+      <span className="dim pa-head-status" title={headTitle}>
+        {phrase.text}
+      </span>
       <span className="spacer" />
       {draft && !w?.end && (
         <button className="btn btn-sm btn-primary" disabled={!snapshot} onClick={run(() => approve(false))}>
@@ -259,6 +256,16 @@ export function WatcherPane({
       {w?.end && (
         <button className="btn btn-sm btn-primary" onClick={run(() => approve(true))}>
           Re-arm
+        </button>
+      )}
+      {!draft && (
+        <button
+          className={`icon-sq bordered${limitsOpen ? ' active' : ''}`}
+          title="limits: wakeups, deadline, delay between looks"
+          aria-pressed={limitsOpen}
+          onClick={() => setLimitsOpen((o) => !o)}
+        >
+          <Icon name="sliders" size={13} />
         </button>
       )}
       <button className="icon-sq bordered" title="duplicate: a new unstarted watcher with the same settings and start prompt" onClick={run(duplicate)}>
@@ -339,7 +346,7 @@ export function WatcherPane({
   return (
     <div className="task-pane">
       {head}
-      {settings}
+      {limitsOpen && settings}
       <div className="wp-session">{sessionId && renderSession(sessionId, composerNote)}</div>
     </div>
   )

@@ -44,9 +44,6 @@ export interface DpmHost {
   openDiff: (ws: string, task: string, repo: string, path: string, target: DiffTarget) => void
   /** A PR's web page, in the browser. */
   openUrl: (url: string) => void
-  /** T14: the repos of a workspace (`workspace.json`), so the Delivery mode lists each one's queue before any
-   *  delivery opens there (review F5). */
-  workspaceRepos: (ws: string) => string[]
   /** T14: the scope's own pane (its Delivery section), from the Delivery mode. */
   openScope: (ws: string, task: string) => void
   /** T14: the app's confirm dialog, for Stop and Adopt. */
