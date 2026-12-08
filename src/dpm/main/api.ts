@@ -21,6 +21,11 @@ export interface Dpm {
 
   /** Works for a draft too. */
   config(session: string): DpmConfig
+  /** Catch-up: Deliver is on now, and the session's last change (its last mark with RPM on, else its last turn
+   *  with changes) was never taken — it came while Deliver was off. `catchUp` takes it as that source and decides;
+   *  it throws when there is nothing to catch up. */
+  catchUpPending(session: string): boolean
+  catchUp(session: string): Promise<void>
   /** Refuses `autoMerge` without a mark (§3). */
   setConfig(session: string, patch: DpmConfigPatch): Promise<void>
   /** One per repo with any delivery. */

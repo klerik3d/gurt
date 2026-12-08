@@ -6,7 +6,7 @@ import {
   type PersistedSession
 } from '../../shared/types'
 import { createLogger } from '../log'
-import { LIMIT_CONTINUE_PROMPT, turnSeqOf } from './pure'
+import { LIMIT_CONTINUE_PROMPT, isChange, turnSeqOf } from './pure'
 import type { NewLogRecord, RestoredSession, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
@@ -86,6 +86,8 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       turns: 0,
       ranOrigin: r.ranOrigin,
       lastSettled: r.lastSettled,
+      // Written before this field existed: the last settled turn is the best guess.
+      lastChanged: r.lastChanged ?? (r.lastSettled && isChange(r.lastSettled) ? r.lastSettled : undefined),
       turnSeq: Math.max(r.turnSeq ?? 0, turnSeqOf(r.lastSettled?.turnId)),
       carry: r.carry,
       rpmTaken: r.rpmTaken,
@@ -130,6 +132,7 @@ export function recordsFor(mgr: PersistenceCtx, ws: string, task: string): Persi
       proposal: s.proposal,
       ...(s.ranOrigin ? { ranOrigin: s.ranOrigin } : {}),
       ...(s.lastSettled ? { lastSettled: structuredClone(s.lastSettled) } : {}),
+      ...(s.lastChanged ? { lastChanged: structuredClone(s.lastChanged) } : {}),
       ...(s.turnSeq ? { turnSeq: s.turnSeq } : {}),
       ...(s.carry ? { carry: structuredClone(s.carry) } : {}),
       ...(s.rpmTaken?.length ? { rpmTaken: [...s.rpmTaken] } : {}),

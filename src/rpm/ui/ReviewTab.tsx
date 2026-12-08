@@ -97,7 +97,7 @@ export function ReviewTabView({
   focus?: ReviewFocus | undefined
   onFocused?: (() => void) | undefined
 }) {
-  const { api } = useRpmHost()
+  const { api, CatchUp } = useRpmHost()
   const [error, setError] = useState('')
 
   const act = (p: Promise<unknown>): Promise<boolean> =>
@@ -118,6 +118,7 @@ export function ReviewTabView({
   return (
     <div className="ns-body rpm-tab">
       {err && <div className="error rpm-error">{err}</div>}
+      {CatchUp && <CatchUp executor={executor} />}
       {data.state ? (
         data.config && !data.config.enabled && !data.state.live ? (
           <>

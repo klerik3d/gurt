@@ -468,9 +468,9 @@ proactive run:
   `read-only` (no `git_push` / `create_pull_request`); `reviewOf`; title
   `review <round> — <executor title>`; §4.3's prompt. Persisted before it is
   enqueued.
-- **Exempt from the scope's `maxConcurrentSessions` cap** — in
-  `startNowOrQueue`, `scheduleSync`'s cap check and `holdersBlockingQueue`'s
-  task half: the idle executor's container counts against the cap, so at cap
+- **Exempt from the scope's and the client's `maxConcurrentSessions` cap** — in
+  `startNowOrQueue`, `scheduleSync`'s cap checks and `holdersBlockingQueue`'s
+  cap half: the idle executor's container counts against the cap, so at cap
   1 the reviewer would queue forever, and a queued reviewer would trigger the
   queue handoff on the executor. It still counts as active for other sessions.
 - Subject to its account's plan hold: it queues `agent-limited`, read through

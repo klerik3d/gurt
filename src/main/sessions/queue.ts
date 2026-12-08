@@ -41,6 +41,10 @@ const log = createLogger('sessions')
  *  operations it calls back into. */
 export interface QueueCtx {
   activeSessionCount(ws: string, task: string): number
+  /** Sessions of this client (agent instance) currently active, everywhere. */
+  activeAgentCount(agent: string): number
+  /** Per-client cap on concurrently running sessions, by agent-instance id. */
+  readonly agentCaps: Map<string, number>
   armLimitTimer(holds: PlanHold[], instants?: number[]): void
   readonly bus: Bus
   readonly cloneHolds: Map<string, CloneHold>
@@ -125,12 +129,29 @@ export function pendingBlocked(mgr: QueueCtx, s: Session): string | undefined {
 export function queuedWaiting(mgr: QueueCtx, s: Session): string | undefined {
   const hold = mgr.limitHold(s)
   if (hold) return mgr.holdText(hold)
+  const cap = capWait(mgr, s)
+  if (cap) return cap
   const dpm = dpmHoldConflict(mgr, s)
   if (dpm) return dpmHoldText(dpm)
   const rpm = holdConflict(mgr, s)
   if (rpm) return holdText(rpm)
   const earlier = mgr.earlierQueueItem(s)
   return earlier ? `waiting behind session "${earlier.info.title}"` : undefined
+}
+
+/** The concurrency cap a queued session is waiting under, worded — its
+ *  scope's or its client's, whichever is full first. Undefined when neither
+ *  is, or when the session is exempt (`capExempt`). */
+export function capWait(mgr: QueueCtx, s: Session): string | undefined {
+  if (capExempt(s)) return undefined
+  const taskCap = mgr.taskCaps.get(taskKey(s.ref.workspace, s.ref.task))
+  if (taskCap !== undefined && mgr.activeSessionCount(s.ref.workspace, s.ref.task) >= taskCap)
+    return `scope runs ${taskCap} session${taskCap === 1 ? '' : 's'} at once — waits for a free slot`
+  const agent = s.info.agent
+  const agentCap = agent ? mgr.agentCaps.get(agent) : undefined
+  if (agent && agentCap !== undefined && mgr.activeAgentCount(agent) >= agentCap)
+    return `client runs ${agentCap} session${agentCap === 1 ? '' : 's'} at once — waits for a free slot`
+  return undefined
 }
 
 export function scheduleSync(mgr: QueueCtx): void {
@@ -148,6 +169,8 @@ export function scheduleSync(mgr: QueueCtx): void {
   // each start counts against the cap for the rest of this same pass rather
   // than only against `activeSessionCount`'s (pre-pass) snapshot.
   const startedThisPass = new Map<string, number>()
+  // And per client, across tasks: the client's cap spans every scope.
+  const startedByAgent = new Map<string, number>()
   const still = new Set<string>()
   const holds: PlanHold[] = []
   for (const s of queued) {
@@ -176,9 +199,20 @@ export function scheduleSync(mgr: QueueCtx): void {
         continue
       }
     }
+    const agent = s.info.agent
+    const agentCap = agent ? mgr.agentCaps.get(agent) : undefined
+    if (agent && agentCap !== undefined && !capExempt(s)) {
+      const running = mgr.activeAgentCount(agent) + (startedByAgent.get(agent) ?? 0)
+      if (running >= agentCap) {
+        still.add(s.info.id)
+        mgr.noteQueued(s, 'client-at-cap', agent)
+        continue
+      }
+    }
     // An exempt start still counts for the sessions behind it in this pass.
     const start = (): void => {
       if (cap !== undefined) startedThisPass.set(tkey, (startedThisPass.get(tkey) ?? 0) + 1)
+      if (agent && agentCap !== undefined) startedByAgent.set(agent, (startedByAgent.get(agent) ?? 0) + 1)
       mgr.queuedReasons.delete(s.info.id)
       void mgr.startSession(s.info.id, 'scheduler')
     }
@@ -335,8 +369,9 @@ export const dpmHoldText = (c: Holder): string => `delivery holds ${c.repo} for 
 /** The wait on an RPM hold, as the others see it (t4v1 task 6). */
 export const holdText = (c: Holder): string => `review of "${c.holder.info.title}" holds ${c.repo}`
 
-/** A reviewer never waits for its scope's `maxConcurrentSessions` (t3v2 §6.4):
- *  the executor it reviews may hold the only slot. It still counts as active. */
+/** A reviewer never waits for a `maxConcurrentSessions` cap — its scope's
+ *  (t3v2 §6.4) or its client's: the executor it reviews may hold the only
+ *  slot. It still counts as active. */
 export const capExempt = (s: Session): boolean => sessionRole(s.info) === 'reviewer'
 
 /** Take RPM's hold on an executor's write clones. Idempotent. */
@@ -359,6 +394,14 @@ export function activeSessionCount(mgr: QueueCtx, ws: string, task: string): num
   let n = 0
   for (const o of mgr.sessions.values())
     if (o.ref.workspace === ws && o.ref.task === task && mgr.isActive(o)) n++
+  return n
+}
+
+/** Sessions of this client (agent instance) currently active, across every
+ *  workspace and scope — what the client's `maxConcurrentSessions` counts. */
+export function activeAgentCount(mgr: QueueCtx, agent: string): number {
+  let n = 0
+  for (const o of mgr.sessions.values()) if (o.info.agent === agent && mgr.isActive(o)) n++
   return n
 }
 
@@ -400,7 +443,8 @@ export function repoHolderFor(mgr: QueueCtx, ws: string, task: string, repo: str
 
 /**
  * Sessions whose live container is the only thing keeping a queued session
- * off its clone *or* off its task's `maxConcurrentSessions` slot, and which
+ * off its clone *or* off a `maxConcurrentSessions` slot (its task's or its
+ * client's), and which
  * are not themselves working — the environments nobody is claiming right
  * now. The queue handoff (kernel.ts) stops these immediately rather than
  * letting them sit out the idle grace period, which is what turns "waiting
@@ -410,8 +454,8 @@ export function repoHolderFor(mgr: QueueCtx, ws: string, task: string, repo: str
  * listed: the queue waits for it exactly as before. Empty queue → empty list,
  * so with nothing waiting the plain idle policy applies untouched.
  *
- * The task-cap half is deliberately loose, same as the repo half: any idle
- * running session of a capped task with something queued is listed, whether
+ * The cap half is deliberately loose, same as the repo half: any idle
+ * running session of a capped task or client with something queued is listed, whether
  * or not stopping it actually clears *this* queued item's way (it may be
  * blocked by something else too) — an idle container was
  * headed down on its own regardless, so reaping it a little early never
@@ -425,6 +469,7 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
     for (const c of mgr.claims(s)) wantedRepos.set(c.key, c.exclusive || wantedRepos.get(c.key) === true)
   }
   const wantedTasks = new Set<string>()
+  const wantedAgents = new Set<string>()
   for (const s of mgr.sessions.values()) {
     if (s.info.state !== 'queued') {
       // A started session with a prompt waiting on a clone somebody else is
@@ -438,8 +483,9 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
     want(s)
     const tkey = taskKey(s.ref.workspace, s.ref.task)
     if (mgr.taskCaps.has(tkey) && !capExempt(s)) wantedTasks.add(tkey)
+    if (s.info.agent && mgr.agentCaps.has(s.info.agent) && !capExempt(s)) wantedAgents.add(s.info.agent)
   }
-  if (!wantedRepos.size && !wantedTasks.size) return []
+  if (!wantedRepos.size && !wantedTasks.size && !wantedAgents.size) return []
   const out: string[] = []
   for (const o of mgr.sessions.values()) {
     // A queued holder is the scheduler's business, not the reaper's: it owns
@@ -454,22 +500,23 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
     const blocks = mgr.claims(o).some(
       (c) => wantedRepos.has(c.key) && (c.exclusive || wantedRepos.get(c.key) === true)
     )
-    if (blocks || wantedTasks.has(tkey)) out.push(o.info.id)
+    if (blocks || wantedTasks.has(tkey) || (o.info.agent !== undefined && wantedAgents.has(o.info.agent)))
+      out.push(o.info.id)
   }
   return out
 }
 
 /**
- * Run now — bypass the queue and start immediately, unless the task's
- * `maxConcurrentSessions` cap is already met: a user-initiated "run now" must
- * not blow through the same limit enqueuing exists to protect, so it falls
- * back to the queue exactly like a session the scheduler itself held back.
+ * Run now — bypass the queue and start immediately, unless a
+ * `maxConcurrentSessions` cap (the task's or the client's) is already met: a
+ * user-initiated "run now" must not blow through the same limit enqueuing
+ * exists to protect, so it falls back to the queue exactly like a session the
+ * scheduler itself held back.
  */
 export function startNowOrQueue(mgr: QueueCtx, sessionId: string): void {
   const s = mgr.sessions.get(sessionId)
   if (!s) return
-  const cap = mgr.taskCaps.get(taskKey(s.ref.workspace, s.ref.task))
-  if (cap !== undefined && !capExempt(s) && mgr.activeSessionCount(s.ref.workspace, s.ref.task) >= cap) {
+  if (capWait(mgr, s)) {
     mgr.enqueue(sessionId)
     return
   }

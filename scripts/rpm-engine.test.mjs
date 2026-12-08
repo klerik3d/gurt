@@ -974,3 +974,87 @@ test('F11 · a DPM turn RPM already handled is not replayed: one that opened not
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(w.rpm.runs('e1').length, 1, 'no run replayed for it after the run ended')
 })
+
+// --- catch-up: the review switched on after the turn (Run) ------------------------------------------
+
+test('catch-up · review switched on after the turn: nothing starts on the switch; Run opens the run the turn would have opened', async () => {
+  const w = world('catchup', { reviewer: [{}] })
+  const asked = []
+  w.ports.sessions.firstCheckpointAfter = (id, after) => {
+    asked.push([id, after])
+    return [{ repo: 'app', commit: 'first0' }]
+  }
+  await w.boot()
+  w.userTurn() // review off: no run
+  await later()
+  assert.equal(w.rpm.state('e1'), undefined)
+  assert.equal(w.rpm.catchUpPending('e1'), false, 'off: nothing to catch up')
+
+  await w.rpm.setConfig('e1', CFG)
+  await later()
+  assert.equal(w.rpm.state('e1'), undefined, 'the switch starts nothing: the settings come first')
+  assert.equal(w.rpm.catchUpPending('e1'), true)
+
+  await w.rpm.catchUp('e1')
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  // The same run a live turn opens (run а's journal without findings), from the first unreviewed turn.
+  assert.deepEqual(w.kinds(), ['start', 'step:check', 'check', 'step:review', 'review', 'mark'])
+  assert.equal(s.journal[0].turnId, 'e1:1')
+  assert.equal(s.journal[0].base[0].commit, 'first0')
+  assert.deepEqual(asked, [['e1', undefined]], 'no earlier run: from the session’s first turn')
+  assert.equal(w.rpm.catchUpPending('e1'), false, 'the run took the turn')
+  await assert.rejects(w.rpm.catchUp('e1'), /Nothing to review/)
+  assert.deepEqual(w.errors, [])
+})
+
+test('catch-up · a turn the review took live, a turn without changes and a turn of RPM are never offered', async () => {
+  const w = world('catchup-none', { reviewer: [{}] })
+  await started(w) // on before the turn: the live run takes it
+  await w.rest()
+  assert.equal(w.rpm.catchUpPending('e1'), false)
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome: 'no_changes', tools: [] })
+  await later()
+  assert.equal(w.rpm.catchUpPending('e1'), false, 'no changes: a live turn opens no run either')
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'rpm', key: 'x', outcome: 'changes', tools: [] })
+  await later()
+  assert.equal(w.rpm.catchUpPending('e1'), false, 'a late RPM turn opens nothing')
+})
+
+test('catch-up · after an earlier run, Run reviews from the first turn after that run', async () => {
+  const w = world('catchup-after', { reviewer: [{}, {}] })
+  const asked = []
+  w.ports.sessions.firstCheckpointAfter = (id, after) => {
+    asked.push(after)
+    return [{ repo: 'app', commit: 'since1' }]
+  }
+  await started(w)
+  await w.rest() // run 1 on e1:1
+  await w.rpm.setConfig('e1', { enabled: false })
+  w.userTurn() // e1:2 while off
+  await later()
+  await w.rpm.setConfig('e1', { enabled: true })
+  assert.equal(w.rpm.catchUpPending('e1'), true)
+  await w.rpm.catchUp('e1')
+  const s = await w.until((x) => x.run === 2 && x.status.phase === 'passed', 'run 2 passed')
+  assert.equal(s.journal[0].turnId, 'e1:2')
+  assert.equal(s.journal[0].base[0].commit, 'since1')
+  assert.deepEqual(asked, ['e1:1'], 'from the turn after run 1')
+})
+
+test('catch-up · a later turn without changes does not hide the unreviewed change (review F1)', async () => {
+  const w = world('catchup-question', { reviewer: [{}] })
+  let changed
+  w.ports.sessions.lastChanged = () => changed
+  await w.boot()
+  w.userTurn() // e1:1, the code, review off
+  changed = w.last.e1
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome: 'no_changes', tools: [] }) // a question
+  await later()
+  await w.rpm.setConfig('e1', CFG)
+  assert.equal(w.rpm.catchUpPending('e1'), true, 'the change before the question still waits')
+  await w.rpm.catchUp('e1')
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(s.journal[0].turnId, 'e1:1')
+})

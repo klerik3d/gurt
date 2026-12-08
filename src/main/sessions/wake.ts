@@ -1,4 +1,4 @@
-import { formatResetAt, type PlanHold } from '../../shared/planUsage'
+import { LIMIT_DEFAULT_PERCENT, formatResetAt, type PlanHold } from '../../shared/planUsage'
 import { sessionRole, type ChatEntry, type ChatEntryBase, type EnvRef } from '../../shared/types'
 import {
   deadlineText,
@@ -27,6 +27,8 @@ const log = createLogger('sessions')
  *  operations it calls back into. */
 export interface WakeCtx {
   readonly agentAccounts: Map<string, string>
+  /** Each client's plan-hold threshold (`holdThreshold`). */
+  readonly agentThresholds: Map<string, number>
   readonly bootAt: number
   readonly bus: Bus
   drainPending(s: Session): Promise<void>
@@ -51,7 +53,8 @@ export interface WakeCtx {
  * Why this session may not send anything to its agent right now, if it may
  * not: its own limit hit (`limitedUntil`, which survives a restart) or its
  * account's — every agent instance on the same credential draws from the
- * same plan, so a hold read through one of them holds them all.
+ * same plan, so a read through one of them counts for them all. Whether that
+ * pooled usage holds *this* session is its own client's threshold.
  */
 export function limitHold(mgr: WakeCtx, s: Session): PlanHold | undefined {
   const now = Date.now()
@@ -64,7 +67,7 @@ export function limitHold(mgr: WakeCtx, s: Session): PlanHold | undefined {
   const peers = account
     ? [...mgr.agentAccounts].filter(([, c]) => c === account).map(([id]) => id)
     : [agent]
-  const shared = mgr.events.planHold(peers)
+  const shared = mgr.events.planHold(peers, mgr.agentThresholds.get(agent) ?? LIMIT_DEFAULT_PERCENT)
   if (!own || !shared) return own ?? shared
   // Both hold: the later end is the real one.
   if (!shared.until) return shared

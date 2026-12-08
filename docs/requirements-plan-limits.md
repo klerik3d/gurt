@@ -5,22 +5,26 @@ Status: implemented · Target: gurt Electron MVP (this repo)
 Follow-up to `docs/requirements-dashboard.md`, which reads each account's plan
 windows. This document makes those numbers *decide* things: an account at its
 limit gets no new work, and a session a limit cut off picks up again by itself.
-Key code: `src/shared/planUsage.ts` (`planHold`, `LimitSettings`),
+Key code: `src/shared/planUsage.ts` (`planHold`, `holdThreshold`),
 `src/main/planUsage.ts` (live-event and poll parsing, `peek`),
-`src/main/sessions.ts` (`limitHold`, `withLimit`, `onLimited`), `src/main/kernel.ts`
-(the `planHold` hook, `setLimitSettings`).
+`src/main/sessions/wake.ts` (`limitHold`), `src/main/sessions.ts` (`withLimit`,
+`onLimited`), `src/main/kernel.ts` (the `planHold` hook).
 
 ## 1. When an account is held
 
-- **Per account, not per agent.** A plan is pooled over its credential, so every
-  agent instance on the same `credentialId` shares one hold. Whichever of them
-  read the plan last speaks for all of them.
+- **Usage per account, threshold per client.** A plan is pooled over its
+  credential, so every agent instance on the same `credentialId` sees the same
+  usage. Whichever of them read the plan last speaks for all of them. Whether
+  that usage holds a client is the client's own threshold, so two clients on
+  one account may stop at different points.
 - **Simple metrics.** Every window counts the same, model-scoped weeks included.
   If that turns out to hold sessions back needlessly, it gets refined then.
-- **Threshold.** A window at or past `thresholdPercent` holds the account
-  (Settings → Clients, one global value, default 95, range 50–100;
-  `~/.gurt/limits.json`). Below 100 on purpose: a long task started at 99% is
-  cut off mid-way, and Codex's numbers come from a poll that runs every 3 minutes.
+- **Threshold.** A window at or past the client's `holdAtPercent` holds the
+  client (Settings → Clients → the client's card, "Hold new work at"; range
+  50–100; unset = 90, `LIMIT_DEFAULT_PERCENT`; stored on the client in
+  `agents.json`). Below 100 on purpose: a long task started at 99% is cut off
+  mid-way, and Codex's numbers come from a poll that runs every 3 minutes.
+  The former global setting (`~/.gurt/limits.json`) is no longer read.
 - **Until the reset, with a check on top.**
   - A window whose `resetsAt` has passed stops counting, even before a fresh
     read comes in.
@@ -39,7 +43,7 @@ Key code: `src/shared/planUsage.ts` (`planHold`, `LimitSettings`),
 - **Launch.** The draft pane has a single **Run**, and it goes through the queue.
   It starts at once when nothing is in the way, and otherwise waits instead of
   failing. `run()` on main falls back to the queue on a held account, the same
-  way it already does for a task at its concurrency cap.
+  way it already does for a task or client at its concurrency cap.
 - **Queue.** A held item is skipped and keeps its place. It claims neither its
   clone nor a slot under its task's cap, so items on other accounts move on.
   The pane says why it is waiting (`SessionSnapshot.waiting`).

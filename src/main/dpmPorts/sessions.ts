@@ -20,6 +20,7 @@ export function createDpmSessionsPort(sessions: SessionManager, deps: DpmSession
     writers: (ws, task, repo) => sessions.writers(ws, task, repo),
     onSettled: (fn) => deps.bus.on('session.settled', (e) => fn(e.turn)),
     lastSettled: (id) => sessions.lastSettled(id),
+    lastChanged: (id) => sessions.lastChanged(id),
     onDeleted: (fn) => deps.bus.on('session.deleted', ({ sessionId }) => fn(sessionId)),
     onCopied: (fn) => deps.bus.on('session.copied', ({ from, to }) => fn(from, to)),
     proposal(id, repo): RepoProposalTexts | undefined {
@@ -31,6 +32,7 @@ export function createDpmSessionsPort(sessions: SessionManager, deps: DpmSession
       }
     },
     checkpointBefore: (id, turnId) => sessions.checkpointBefore(id, turnId),
+    firstCheckpointAfter: (id, afterTurnId) => sessions.firstCheckpointAfter(id, afterTurnId),
     userPrompts: (id) => sessions.userPrompts(id),
     quiet: (ws, task, repo) => sessions.quiet(ws, task, repo),
     onQuiet: (fn) => sessions.onQuiet(fn),

@@ -14,6 +14,9 @@ import { requestReviewJump } from '../reviewJump'
 import { AgentIcon, InfoDot } from './icons'
 import { AgentMark } from './tags'
 import { OptionBlock, PickRow } from './ConfigTab'
+import { CatchUpBar } from './CatchUpBar'
+
+const ReviewCatchUp = ({ executor }: { executor: string }) => <CatchUpBar session={executor} />
 
 /** A kind can review when its adapter hands gurt's MCP server on — that is
  *  where `submit_review` lives (`AgentManifest.acpMcp`). A kind with no plugin
@@ -94,7 +97,9 @@ export function ReviewHost({
       InfoDot,
       ReviewerFields,
       // Under a passed review: DPM's Approve of the executor's undelivered diff (docs/requirements-delivery.md §12).
-      Passed: ExecutorApprove
+      Passed: ExecutorApprove,
+      // Review switched on after the change settled: Run, once the settings are done.
+      CatchUp: ReviewCatchUp
     }),
     [openScopeFile, openScopeDiff, tree, ws, task, onSelect, agents, deniedKey, info.id, info.reviewerOf?.executor]
   )

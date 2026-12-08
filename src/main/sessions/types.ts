@@ -214,6 +214,8 @@ export interface Session {
   turnSeq: number
   /** The last classified turn; persisted. */
   lastSettled?: SettledTurn | undefined
+  /** The last settled turn with `changes` not of RPM's (catch-up's change); persisted. */
+  lastChanged?: SettledTurn | undefined
   /** A turn a limit cut (settled `limited`, which is no boundary, t3v2 §4.1,
    *  §12): its "continue" (`PendingPrompt.continues`) carries it on with its
    *  origin, key and accepted calls, and settles as that step. Persisted with
@@ -374,10 +376,10 @@ export interface SessionEvents {
   /** Workspace's default env (`defaultEnvName`) — where a drafted session with
    *  no repo to follow runs (`resolveDraftEnv`). */
   defaultEnvForWorkspace: (ws: string) => Promise<string>
-  /** Is the plan these agent instances share at its limit (`planHold` over
-   *  their cached usage, at the configured threshold)? Synchronous: the
-   *  scheduler asks on every pass. */
-  planHold: (agents: readonly string[]) => PlanHold | undefined
+  /** Is the plan these agent instances share at `thresholdPercent` (`planHold`
+   *  over their cached usage)? The threshold is the asking client's own.
+   *  Synchronous: the scheduler asks on every pass. */
+  planHold: (agents: readonly string[], thresholdPercent: number) => PlanHold | undefined
   /** Make sure the task exists (create it if missing) — a draft may not land in
    *  a task directory without its `task.json` marker, so a cross-task
    *  `create_session` materializes its target first. */

@@ -69,6 +69,9 @@ export interface RpmHost {
    *  passed: what the app shows there (DPM's Approve, docs/requirements-
    *  delivery.md §12 UI). rpm/ui knows nothing of it; none = nothing shown. */
   Passed?: ComponentType<{ executor: string }> | undefined
+  /** A slot at the top of the Review tab: the app's Run bar for a review switched on after the executor's change
+   *  settled (`Rpm.catchUp`). It shows itself only when there is something to run; none = nothing shown. */
+  CatchUp?: ComponentType<{ executor: string }> | undefined
 }
 
 const HostContext = createContext<RpmHost | null>(null)

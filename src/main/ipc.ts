@@ -592,8 +592,6 @@ export function registerIpc(): void {
       await machinePrepare((line) => kernel.bus.emit('provision.log', { key, line }))
     },
     machineStartDocker: async () => startDockerApp(),
-    getLimitSettings: () => store.getLimitSettings(),
-    setLimitSettings: (settings) => kernel.setLimitSettings(settings),
     getGcSettings: () => store.getGcSettings(),
     setGcSettings: async (settings) =>
       store.setGcSettings(normalizeGcSettings(settings, await store.getGcSettings())),
@@ -620,6 +618,9 @@ export function registerIpc(): void {
     rpmSeverity: async (executor, id, to, comment) => { await kernel.ready; return kernel.rpm.severity(executor, id, to, comment) },
     rpmNote: async (executor, text) => { await kernel.ready; return kernel.rpm.note(executor, text) },
     rpmCommand: async (executor, cmd) => { await kernel.ready; return kernel.rpm.command(executor, cmd) },
+    // Catch-up (src/main/catchUp.ts): Run after a review or delivery was switched on late.
+    catchUpState: async (sessionId) => { await kernel.ready; return kernel.catchUpState(sessionId) },
+    catchUpRun: async (sessionId) => { await kernel.ready; return kernel.catchUpRun(sessionId) },
     // DPM (docs/requirements-delivery.md §12): the same, once its journals are loaded and recovered.
     dpmConfig: async (session) => { await kernel.ready; return kernel.dpm.config(session) },
     dpmSetConfig: async (session, patch) => { await kernel.ready; return kernel.dpm.setConfig(session, patch) },

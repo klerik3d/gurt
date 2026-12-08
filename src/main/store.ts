@@ -38,7 +38,7 @@ import {
   type SkillEntry
 } from '../shared/skills'
 import { normalizeGcSettings, type GcSettings } from '../shared/gc'
-import { normalizeLimitSettings, type LimitSettings } from '../shared/planUsage'
+import { cleanHoldPercent, cleanSessionCap } from '../shared/planUsage'
 import type { PiiPatternCache, PiiSettings } from '../shared/pii'
 import { normalizeRemoteSettings, type RemoteSettings } from '../shared/remote'
 import type { TurnRecord } from '../shared/usage'
@@ -263,6 +263,8 @@ export const STORED_AGENT = z.looseObject({
   secretEnv: z.string().optional().catch(undefined),
   env: z.record(z.string(), z.string()).optional().catch(undefined),
   config: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  maxConcurrentSessions: z.number().optional().catch(undefined),
+  holdAtPercent: z.number().optional().catch(undefined),
   secret: z.string().optional().catch(undefined),
   oauthToken: z.string().optional().catch(undefined),
   enabled: z.boolean().optional().catch(undefined)
@@ -384,6 +386,8 @@ export function liftAgent(id: string, raw: unknown): { data: StoredAgent; instan
   const a = parsed.data
   const kind = a.kind ?? (agentDef(id) ? id : undefined)
   if (!kind) return undefined
+  const cap = cleanSessionCap(a.maxConcurrentSessions)
+  const holdAt = cleanHoldPercent(a.holdAtPercent)
   return {
     data: a,
     instance: {
@@ -392,7 +396,9 @@ export function liftAgent(id: string, raw: unknown): { data: StoredAgent; instan
       ...(a.credentialId ? { credentialId: a.credentialId } : {}),
       ...(a.secretEnv ? { secretEnv: a.secretEnv } : {}),
       ...(a.env ? { env: a.env } : {}),
-      ...(a.config ? { config: a.config } : {})
+      ...(a.config ? { config: a.config } : {}),
+      ...(cap ? { maxConcurrentSessions: cap } : {}),
+      ...(holdAt !== undefined ? { holdAtPercent: holdAt } : {})
     }
   }
 }
@@ -412,8 +418,26 @@ export async function getAgents(): Promise<AgentsFile> {
 
 export async function setAgents(agents: AgentsFile): Promise<void> {
   for (const agent of Object.values(agents)) clientConfigFile(agent.kind, agent.config)
-  await writeJson(agentsFile(), agents)
+  await writeJson(agentsFile(), cleanAgentLimits(agents))
   await journal('agents: registry replaced', 'setAgents', 'agents')
+}
+
+/** The registry as written: a client's limits coerced the way `liftAgent`
+ *  reads them back, and dropped when they say "default" — so the file holds
+ *  only what the user actually set. */
+export function cleanAgentLimits(agents: AgentsFile): AgentsFile {
+  const out: AgentsFile = {}
+  for (const [id, a] of Object.entries(agents)) {
+    const { maxConcurrentSessions, holdAtPercent, ...rest } = a
+    const cap = cleanSessionCap(maxConcurrentSessions)
+    const holdAt = cleanHoldPercent(holdAtPercent)
+    out[id] = {
+      ...rest,
+      ...(cap ? { maxConcurrentSessions: cap } : {}),
+      ...(holdAt !== undefined ? { holdAtPercent: holdAt } : {})
+    }
+  }
+  return out
 }
 
 /** Per-key promise chain (keyedChain.ts) for read-modify-write cycles on one
@@ -639,17 +663,6 @@ export async function getBaseImage(): Promise<string> {
 export async function setBaseImage(image: string | undefined): Promise<void> {
   const v = image?.trim()
   await writeJson(imagesFile(), v && v !== DEFAULT_BASE_IMAGE ? { baseImage: v } : {})
-}
-
-const limitsFile = () => path.join(gurtRoot, 'limits.json')
-
-/** Plan-limit policy (Settings → Clients); a missing file is the defaults. */
-export async function getLimitSettings(): Promise<LimitSettings> {
-  return normalizeLimitSettings(await readJson<unknown>(limitsFile(), {}))
-}
-
-export async function setLimitSettings(settings: LimitSettings): Promise<void> {
-  await writeJson(limitsFile(), settings)
 }
 
 const remoteFile = () => path.join(gurtRoot, 'remote.json')

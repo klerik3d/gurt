@@ -14,15 +14,19 @@ import {
   emptyQueue,
   listConfigs,
   listDeliveries,
+  listMissed,
   listUnits,
   readConfig,
   readJournal,
+  readMissed,
   readQueue,
   readWaiting,
   removeConfig,
   writeConfig,
+  writeMissed,
   writeQueue,
-  writeWaiting
+  writeWaiting,
+  type Missed
 } from './disk'
 import type { Clock } from './api'
 import type { DpmPorts } from './ports'
@@ -56,6 +60,8 @@ export interface ScopeRec {
   units: Map<string, UnitRec>
   /** Repo → the sources of a delivery waiting to open (T9: the default branch could not be read yet). */
   waiting: Map<string, Source[]>
+  /** Session id → its change that came while it did not deliver, until Run takes it (catch-up). */
+  missed: Map<string, Missed>
 }
 
 export interface UnitKey {
@@ -68,6 +74,8 @@ const scopeKey = (ws: string, task: string): string => `${ws}\0${task}`
 export const unitKey = (u: UnitKey): string => `unit\0${u.ws}\0${u.task}\0${u.repo}`
 export const queueKey = (ws: string): string => `queue\0${ws}`
 export const configKey = (session: string): string => `config\0${session}`
+/** The queue of a session's catch-up record (`Journals.setMissed`). */
+export const missedKey = (session: string): string => `missed\0${session}`
 
 /** A config with every field: the stored fields over the defaults. */
 export function fullConfig(c: Partial<DpmConfig> | undefined): DpmConfig {
@@ -149,7 +157,16 @@ export class Journals {
       }
       if (deliveries.length) units.set(repo, { ws, task, repo, deliveries })
     }
-    return { ws, task, configs, units, waiting }
+    const missed = new Map<string, Missed>()
+    for (const id of listMissed(dir)) {
+      try {
+        const m = readMissed(dir, id, this.warn)
+        if (m) missed.set(id, m)
+      } catch (e) {
+        this.warn(`dpm: catch-up ${id}: ${String(e)}`)
+      }
+    }
+    return { ws, task, configs, units, waiting, missed }
   }
 
   private readUnit(dir: string, repo: string): DeliveryRec[] {
@@ -224,6 +241,24 @@ export class Journals {
     await writeWaiting(this.dir(u.ws, u.task), u.repo, sources)
     if (sources.length) scope.waiting.set(u.repo, sources.map((s) => ({ ...s })))
     else scope.waiting.delete(u.repo)
+  }
+
+  /** The session's change that came while it did not deliver, until Run takes it (catch-up). */
+  missed(session: string): Missed | undefined {
+    const home = this.configHome(session)
+    const m = home ? this.scope(home.ws, home.task).missed.get(session) : undefined
+    return m && { id: m.id, repos: [...m.repos] }
+  }
+
+  /** Durable, then in memory (call inside `serial(missedKey(session))`); undefined or no repos drops it. */
+  async setMissed(session: string, m: Missed | undefined): Promise<void> {
+    const home = this.configHome(session)
+    if (!home) return
+    const scope = this.scope(home.ws, home.task)
+    if (!m?.repos.length && !scope.missed.has(session)) return
+    await writeMissed(this.dir(home.ws, home.task), session, m)
+    if (m?.repos.length) scope.missed.set(session, { id: m.id, repos: [...m.repos] })
+    else scope.missed.delete(session)
   }
 
   /** Remember what was last read of the clone (the views use it until the next read). */

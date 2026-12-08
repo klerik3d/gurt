@@ -7,6 +7,7 @@ import { DpmHostProvider, type DpmHost, type DpmSession } from '../../../dpm/ui'
 import { sessionRole, writeRepos, type DiffTarget, type SessionInfo, type Tree } from '../../../shared/types'
 import { InfoDot } from './icons'
 import { confirmDialog } from '../dialog'
+import { CatchUpBar } from './CatchUpBar'
 
 const asSession = (ws: string, task: string, s: SessionInfo): DpmSession => ({
   id: s.id,
@@ -52,7 +53,9 @@ export function DeliveryHost({
       },
       openScope,
       confirm: (text, opts) => confirmDialog(text, opts),
-      InfoDot
+      InfoDot,
+      // Delivery switched on after the change: Run, once the settings are done.
+      CatchUp: CatchUpBar
     }
   }, [tree, openDiff, openScope])
   return <DpmHostProvider host={host}>{children}</DpmHostProvider>

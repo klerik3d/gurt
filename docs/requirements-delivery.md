@@ -137,6 +137,41 @@ A **source** comes from an executor session that writes the repo:
 Each source carries the session's latest proposal for this repo (commit text,
 optional PR text; `proposalForRepo`) and `baseTree = tree(base)`.
 
+**Catch-up (Run).** A switch turned on after the change came hears no event:
+Deliver switched on after the session's last turn settled (or after its last
+mark, with RPM on). Nothing starts on the switch itself. Instead the Delivery
+tab (and the Review tab) shows a **Run** bar, so you can finish the settings
+first (`src/main/catchUp.ts`, `CatchUpBar`). Run hands DPM the source the event
+would have given (`Dpm.catchUp`), and from there the delivery is the ordinary
+one:
+
+- with RPM on: the last mark, taken as `rpmChanged` takes it (not while a
+  review run is live — it brings its own mark);
+- with RPM off: the session's last turn with `changes` (`lastChanged`, so a
+  question answered after it does not hide it), as one turn source
+  `turn:<its id>`. Its base is the checkpoint before the first turn after the
+  session's last turn source in the unit, or before its first turn
+  (`firstCheckpointAfter`). That is every change of the session not delivered,
+  as a chain of turn sources would have carried it.
+
+A change that no delivery could record (the session did not deliver, and no
+other writer's delivery was open) is remembered durably as **missed**:
+`<scope>/dpm/catchup/<session>.json`, `{ id, repos }`, the source id and the
+repos that have not taken it. Recovery (§12) never replays a missed change, so
+a restart after switching Deliver on starts nothing before Run. Recovery also
+notes a change that came while DPM was down and that nothing delivers.
+
+The bar is offered only while the session is started and idle, Deliver is on,
+and the missed change is the session's current one (its last mark with RPM on,
+else its last turn with changes) with a repo still outstanding. With the
+review waiting as well, Run starts the review only (`Rpm.catchUp`), and DPM
+takes its mark as usual. Each outstanding repo is tried on its own and leaves
+the record once it went through, whether it recorded a source or found nothing
+to record. A repo that failed stays, and Run is offered again for it. A turn
+that settles with Deliver on before Run carries the missed change in the repos
+it was missed in: its source starts where Run's would, and those repos leave
+the record.
+
 **Approved** is a mark DPM owns: `approve {head, tree}`, by you, in the open
 delivery's journal. It approves the **whole undelivered diff** (tip → working
 tree), and the UI shows exactly that diff. Approval is allowed only while the
