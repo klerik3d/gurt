@@ -77,7 +77,7 @@ import type { ReviewMark, SettledTurn } from '../../rpm/core'
 import type { Clock } from './api'
 import { checkTask, parseQueueItem, queueItem, repoQueue, withRepoQueue } from './disk'
 import { factsOf, headsQueue, queueWorkOf, quietOf } from './facts'
-import { configKey, fullConfig, queueKey, unitKey, type DeliveryRec, type Journals, type UnitKey } from './journals'
+import { configKey, fullConfig, missedKey, queueKey, unitKey, type DeliveryRec, type Journals, type UnitKey } from './journals'
 import type { DpmPorts, ForgeError, SessionFacts } from './ports'
 
 type Live = { rec: DeliveryRec; state: DeliveryState }
@@ -268,13 +268,21 @@ export class Engine {
       if (!f) continue
       const t = this.ports.sessions.lastSettled(id)
       const mark = this.ports.rpm.marks(id).at(-1)
+      const markId = mark && `mark:${mark.executor}:${mark.run}`
+      // A change missed while Deliver was off waits for Run, even with Deliver on now (catch-up): no replay.
+      const m = this.journals.missed(id)
+      const awaitsRun = (sourceId: string, repo: string): boolean => m?.id === sourceId && m.repos.includes(repo)
       for (const repo of f.writeRepos) {
         const u = { ws: f.ws, task: f.task, repo }
         await this.guarded(u, 'recover sources', async () => {
-          if (t && this.isTurnSource(t)) await this.turnSource(u, f, t)
-          if (mark) await this.markSource(u, f, mark)
+          if (t && this.isTurnSource(t) && !awaitsRun(`turn:${t.turnId}`, repo)) await this.turnSource(u, f, t)
+          if (mark && markId && !awaitsRun(markId, repo)) await this.markSource(u, f, mark)
         })
       }
+      // What came while DPM was down and nothing delivers it: remembered for Run, as live (a crash before the note).
+      const change = this.lastChange(id)
+      if (change && !this.ports.rpm.enabled(id)) await this.noteMissed(f, `turn:${change.turnId}`).catch((err: unknown) => this.warn(`dpm: missed change ${id}: ${errText(err)}`))
+      if (markId && this.ports.rpm.enabled(id)) await this.noteMissed(f, markId).catch((err: unknown) => this.warn(`dpm: missed change ${id}: ${errText(err)}`))
     }
     for (const scope of this.journals.loaded()) {
       for (const rec of this.journals.units(scope.ws, scope.task)) {
@@ -501,20 +509,28 @@ export class Engine {
     if (t.outcome === 'limited') return // not a boundary: the turn continues by itself
     const f = this.executor(t.sessionId)
     if (!f) return
+    // Catch-up: a turn change of this session missed while Deliver was off, not taken by Run yet. A live turn
+    // source of a repo it was missed in carries it: it starts where Run's would, and the repo leaves the record.
+    const missed = this.journals.missed(f.id)
+    const carries = (repo: string): boolean => !!missed?.id.startsWith('turn:') && missed.repos.includes(repo) && this.journals.config(f.id).deliver
     for (const repo of f.writeRepos) {
       const u = { ws: f.ws, task: f.task, repo }
+      const carry = this.isTurnSource(t) && carries(repo)
       // §4.1: the tree when the turn settles — read now, not behind the unit's queue (a step's git or network
       // work), where another writer's later edits would land in this source.
-      const read = this.isTurnSource(t) ? this.readTurn(u, f, t) : undefined
+      const read = this.isTurnSource(t) ? this.readTurn(u, f, t, carry ? this.catchUpBase(u, f.id) : undefined) : undefined
       read?.catch(() => undefined) // awaited (and its failure logged) inside the queue
       void this.guarded(u, 'turn', async () => {
         // §5.4: the fix's turn settled — the answer first, then its source (if it is one).
         await this.answer(u, t)
         const r = await read
         if (r) await this.addSource(u, f.id, r)
+        if (carry && missed) await this.takeMissed(f.id, missed.id, repo)
         await this.decide(u)
       })
     }
+    // Not taken because nothing delivers it: remembered for Run (catch-up).
+    if (this.isTurnSource(t)) this.missed(f, `turn:${t.turnId}`)
   }
 
   /** Any change of an executor's RPM journal: a mark is a source; `live` may have changed (quiet, §2). */
@@ -531,6 +547,8 @@ export class Engine {
         await this.decide(u)
       })
     }
+    // A mark nothing delivers: remembered for Run (catch-up).
+    if (mark) this.missed(f, `mark:${mark.executor}:${mark.run}`)
   }
 
   private async deleted(id: string): Promise<void> {
@@ -560,10 +578,11 @@ export class Engine {
   // --- sources (§4.1, §4.3; inside serial) ----------------------------------------------------------
 
   /** A turn source from the clone as it is now, or undefined when the turn is none (§4.1). Runs outside the queue. */
-  private async readTurn(u: UnitKey, f: SessionFacts, t: SettledTurn): Promise<Source | undefined> {
+  private async readTurn(u: UnitKey, f: SessionFacts, t: SettledTurn, baseFrom?: string): Promise<Source | undefined> {
     const id = `turn:${t.turnId}`
     if (!this.mayRecord(u, f.id) || this.recorded(u, id)) return undefined
-    const base = this.ports.sessions.checkpointBefore(f.id, t.turnId)?.find((c) => c.repo === u.repo)?.commit
+    // `baseFrom`: a catch-up source starts at the first change not delivered (`catchUp`).
+    const base = baseFrom ?? this.ports.sessions.checkpointBefore(f.id, t.turnId)?.find((c) => c.repo === u.repo)?.commit
     if (!base) {
       this.warn(`dpm: ${name(u)}: turn ${t.turnId} has no checkpoint of ${u.repo}: not a source`)
       return undefined
@@ -634,6 +653,133 @@ export class Engine {
     })
     if (!fix?.onto) return undefined
     return (await this.ports.git.mergeBase(u.ws, u.task, u.repo, fix.onto.commit, head)) === fix.onto.commit ? { ...fix.onto } : undefined
+  }
+
+  // --- catch-up (Run after turning Deliver on) --------------------------------------------------
+
+  /** The source this session's last change would have given, had Deliver been on then: the last mark with RPM on,
+   *  else the last turn with changes — turns without changes after it (a question) do not hide it. */
+  private catchUpSource(session: string): { f: SessionFacts; id: string; mark?: ReviewMark; turn?: SettledTurn } | undefined {
+    const f = this.executor(session)
+    if (!f || f.state !== 'started' || !f.writeRepos.length || !this.journals.config(session).deliver) return undefined
+    if (this.ports.rpm.enabled(session)) {
+      if (this.ports.rpm.live(session)) return undefined
+      const mark = this.ports.rpm.marks(session).at(-1)
+      return mark && { f, id: `mark:${mark.executor}:${mark.run}`, mark }
+    }
+    const t = this.lastChange(session)
+    return t && { f, id: `turn:${t.turnId}`, turn: t }
+  }
+
+  /**
+   * Catch-up: Deliver is on now, and this session's last change came while it was off — remembered then
+   * (`noteMissed`, durable) and still not taken in every repo it was missed in. Only such a change is offered:
+   * recovery never takes it (§12 replays only what came while DPM was down), so nothing starts before Run.
+   */
+  catchUpPending(session: string): boolean {
+    const c = this.catchUpSource(session)
+    return !!c && this.outstanding(c.f, c.id).length > 0
+  }
+
+  /** The repos of the session's missed change `id` that have not taken it yet (recorded, or waiting to open). */
+  private outstanding(f: SessionFacts, id: string): string[] {
+    const m = this.journals.missed(f.id)
+    if (m?.id !== id) return []
+    return m.repos.filter((repo) => {
+      if (!f.writeRepos.includes(repo)) return false
+      const u = { ws: f.ws, task: f.task, repo }
+      return !this.recorded(u, id) && !(this.opening.get(unitKey(u))?.sources ?? this.journals.waiting(u)).some((s) => s.id === id)
+    })
+  }
+
+  /**
+   * Run (catch-up): take that change as the source it would have been — a mark as `rpmChanged` takes it, a turn
+   * as `settled` does — then decide as at any boundary. A turn source starts at the first turn after the session's
+   * last turn source in the unit (or its first turn): every change of it not delivered, as a chain of turn sources
+   * would have carried it. Each outstanding repo is tried on its own and leaves the missed record once it went
+   * through (recorded, or nothing to record); one that failed stays, and Run is offered again for it. The first
+   * failure is thrown after all were tried. Throws when there is nothing to catch up.
+   */
+  async catchUp(session: string): Promise<void> {
+    const c = this.catchUpSource(session)
+    const repos = c ? this.outstanding(c.f, c.id) : []
+    if (!c || !repos.length) throw new Error('Nothing to deliver: no change of this session is waiting for a delivery.')
+    const { f } = c
+    let failed: unknown
+    for (const repo of repos) {
+      const u = { ws: f.ws, task: f.task, repo }
+      try {
+        await this.journals.serial(unitKey(u), async () => {
+          if (c.mark) await this.markSource(u, f, c.mark)
+          else if (c.turn) {
+            const s = await this.readTurn(u, f, c.turn, this.catchUpBase(u, session))
+            if (s) await this.addSource(u, session, s)
+          }
+          await this.decide(u)
+        })
+        await this.takeMissed(session, c.id, repo)
+      } catch (err) {
+        this.warn(`dpm: catch-up ${name(u)}: ${errText(err)}`)
+        failed ??= err
+      }
+    }
+    if (failed !== undefined) throw failed instanceof Error ? failed : new Error(errText(failed))
+  }
+
+  /**
+   * A change of a session the engine did not take because no delivery could record it (the session did not
+   * deliver, and no other writer's delivery was open): remembered durably for Run, with the repos it was missed
+   * in. A later missed turn replaces an earlier one (its source starts at the first undelivered turn anyway) and
+   * keeps the earlier one's repos. Nothing is written when every repo took it live.
+   */
+  private async noteMissed(f: SessionFacts, id: string): Promise<void> {
+    const repos = f.writeRepos.filter((repo) => {
+      const u = { ws: f.ws, task: f.task, repo }
+      return !this.mayRecord(u, f.id) && !this.recorded(u, id)
+    })
+    if (!repos.length) return
+    await this.journals.serial(missedKey(f.id), async () => {
+      const was = this.journals.missed(f.id)
+      const sameKind = was && was.id !== id && was.id.split(':')[0] === id.split(':')[0]
+      const all = [...new Set([...(sameKind ? was.repos : []), ...repos])].filter((r) => f.writeRepos.includes(r))
+      await this.journals.setMissed(f.id, { id, repos: all })
+    })
+  }
+
+  /** `noteMissed`, its failure logged (from an event handler). */
+  private missed(f: SessionFacts, id: string): void {
+    this.noteMissed(f, id).catch((err: unknown) => this.warn(`dpm: missed change ${f.id}: ${errText(err)}`))
+  }
+
+  /** One repo took the missed change `id` (Run, or a later live turn that carried it): it leaves the record. */
+  private async takeMissed(session: string, id: string, repo: string): Promise<void> {
+    await this.journals.serial(missedKey(session), async () => {
+      const m = this.journals.missed(session)
+      if (m?.id !== id || !m.repos.includes(repo)) return
+      await this.journals.setMissed(session, { id, repos: m.repos.filter((r) => r !== repo) })
+    })
+  }
+
+  /** Where a catch-up turn source of the session starts in the unit: before the first turn after its last turn
+   *  source there, or before its first turn; undefined = the turn's own checkpoint. */
+  private catchUpBase(u: UnitKey, session: string): string | undefined {
+    const after = this.lastTurnSource(u, session)
+    return this.ports.sessions.firstCheckpointAfter?.(session, after)?.find((x) => x.repo === u.repo)?.commit
+  }
+
+  /** The session's last turn with changes not of RPM's: the port's record, else its last settled turn. */
+  private lastChange(session: string): SettledTurn | undefined {
+    const s = this.ports.sessions
+    const t = s.lastChanged ? s.lastChanged(session) : s.lastSettled(session)
+    return t && t.origin !== 'rpm' && t.outcome === 'changes' ? t : undefined
+  }
+
+  /** The turn of the session's last turn source in the unit, in any delivery; undefined when it has none. */
+  private lastTurnSource(u: UnitKey, session: string): string | undefined {
+    let last: string | undefined
+    for (const d of this.journals.unit(u)?.deliveries ?? [])
+      for (const e of d.entries) if (e.kind === 'source' && e.source.session === session && e.source.kind === 'turn') last = e.source.id.slice('turn:'.length)
+    return last
   }
 
   /** Recovery: a turn that settled while DPM was down; its tree can only be read now. */

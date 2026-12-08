@@ -1084,8 +1084,9 @@ built like the Proactive mode.
   example as placeholder) and the Config tab: agent, model, env, read-only
   repos, MCP servers (its sources), skills, network. Role locked to
   `watcher`, repo modes locked to `read`.
-- **The composer row** of §5.3: only while it has an action (Wake now,
-  Check now, Cancel, Resume), one line with the short phrase; nothing above
+- **The composer row** of §5.3: only while it has an action that can be
+  pressed (Wake now, Check now, Cancel, Resume — a lone disabled Wake now
+  during the final wake does not count), one line with the short phrase; nothing above
   the composer of a finished watcher.
 
 ## 13. Cost

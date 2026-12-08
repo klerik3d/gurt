@@ -23,10 +23,13 @@ const scopeKey = (ws: string, task: string) => JSON.stringify([ws, task])
 
 // A scope name may hold "/" (a branch-style name such as `feat/x`); on disk it
 // is one path segment all the same, so check the segment, not the raw name.
+// A name shaped like a path step (`..`, `../x`, `a/./b`) is still refused, but
+// ".." inside a part (`notes..draft`, a name from before the branch rules) is
+// just characters in that one segment.
 function checkName(name: string, scope = false): void {
   if (typeof name !== 'string') throw new Error('Invalid terminal scope')
   if (scope) {
-    if (name.includes('..')) throw new Error('Invalid terminal scope')
+    if (name.split('/').some((part) => part === '.' || part === '..')) throw new Error('Invalid terminal scope')
     name = scopeDirName(name)
   }
   if (!name.trim() || name === '.' || name === '..' || /[/\\\0]/.test(name))

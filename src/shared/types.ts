@@ -119,6 +119,17 @@ export interface AgentInstance {
   env?: Record<string, string>
   /** Native client JSON settings, materialized in the session container at launch. */
   config?: Record<string, unknown>
+  /** Cap on this client's sessions the scheduler runs at once, across every
+   *  workspace and scope — on top of each scope's own
+   *  `TaskFile.maxConcurrentSessions`. Absent = unlimited. For a provider that
+   *  rate-limits parallel work. */
+  maxConcurrentSessions?: number
+  /** Plan-limit threshold (percent, 50–100): no new work starts on this client
+   *  once any window of its account is this full. Absent = the default
+   *  (`LIMIT_DEFAULT_PERCENT`, 90). The account's usage is pooled; the
+   *  threshold is the client's own, so two clients on one account may stop at
+   *  different points. */
+  holdAtPercent?: number
 }
 
 /** agents.json — registry of agent instances, keyed by a stable instance id. */
@@ -1255,6 +1266,9 @@ export interface PersistedSession {
   /** An executor's or reviewer's last classified turn (t3v2 §4.1) — written
    *  before `session.settled` is emitted, so RPM can replay a turn it missed. */
   lastSettled?: SettledTurn | undefined
+  /** The last settled turn with `changes` that was not RPM's own — what a review or a delivery switched on
+   *  later still has to take (catch-up), even when turns without changes followed it. */
+  lastChanged?: SettledTurn | undefined
   /** Logical turns started (executor, reviewer): where `turnId` numbering
    *  resumes after a restart, so an id is never handed out twice. */
   turnSeq?: number | undefined

@@ -2,6 +2,7 @@
 //
 //   <store.dir(ws, task)>/                 the scope's `dpm/` (renamed and archived with the scope)
 //     sessions/<sessionId>.json            DpmConfig — durable write (temp file, fsync, rename, fsync dir)
+//     catchup/<sessionId>.json             Missed — a change that came while Deliver was off, until Run takes it
 //     units/<repo>/<n>.jsonl               delivery n's journal: one Entry per line; append + fsync per entry
 //   <store.wsDir(ws)>/dpm-queue.json       DpmQueueFile — durable write
 //
@@ -41,6 +42,8 @@ export const unitDir = (dir: string, repo: string): string => path.join(unitsDir
 export const deliveryFile = (dir: string, repo: string, n: number): string => path.join(unitDir(dir, repo), `${n}.jsonl`)
 /** The sources of a delivery waiting to open (T9): no `start` entry yet, so they cannot be journaled. */
 export const waitingFile = (dir: string, repo: string): string => path.join(unitDir(dir, repo), 'waiting.json')
+/** A change of a session that came while it did not deliver (catch-up): it waits for Run, never for recovery. */
+export const catchupFile = (dir: string, session: string): string => path.join(dir, 'catchup', `${checkSegment('session', session)}.json`)
 export const QUEUE_FILE = 'dpm-queue.json'
 export const queueFile = (wsDir: string): string => path.join(wsDir, QUEUE_FILE)
 
@@ -193,6 +196,50 @@ export async function writeConfig(dir: string, session: string, config: DpmConfi
 
 export async function removeConfig(dir: string, session: string): Promise<void> {
   const file = configFile(dir, session)
+  await fs.promises.rm(file, { force: true })
+  await syncDir(path.dirname(file)).catch(() => undefined)
+}
+
+// --- changes missed while Deliver was off (catch-up) -----------------------------------------
+
+/** The source id of the change, and the repos that have not taken it yet. */
+export interface Missed {
+  id: string
+  repos: string[]
+}
+
+/** Sessions with a catch-up file, by id. */
+export function listMissed(dir: string): string[] {
+  return readdir(path.join(dir, 'catchup'))
+    .map((d) => (d.isFile() ? /^(.+)\.json$/.exec(d.name)?.[1] : undefined))
+    .filter((id): id is string => id !== undefined && !id.startsWith('.'))
+    .sort()
+}
+
+export function readMissed(dir: string, session: string, warn: (msg: string) => void): Missed | undefined {
+  const file = catchupFile(dir, session)
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch {
+    return undefined
+  }
+  try {
+    const v = JSON.parse(text) as { id?: unknown; repos?: unknown }
+    if (typeof v.id !== 'string' || !Array.isArray(v.repos)) throw new Error('not a catch-up record')
+    const repos = v.repos.filter((r): r is string => typeof r === 'string')
+    return repos.length ? { id: v.id, repos } : undefined
+  } catch {
+    warn(`dpm: ${file}: unreadable, the missed change is forgotten`)
+    return undefined
+  }
+}
+
+/** Durable; undefined (or no repos) removes the file. */
+export async function writeMissed(dir: string, session: string, m: Missed | undefined): Promise<void> {
+  const file = catchupFile(dir, session)
+  if (m?.repos.length) return writeJsonDurable(file, m)
+  if (!fs.existsSync(file)) return
   await fs.promises.rm(file, { force: true })
   await syncDir(path.dirname(file)).catch(() => undefined)
 }

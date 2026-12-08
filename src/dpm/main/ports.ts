@@ -58,11 +58,17 @@ export interface SessionsPort {
   writers(ws: string, task: string, repo: string): string[]
   onSettled(fn: (t: SettledTurn) => void): () => void
   lastSettled(id: string): SettledTurn | undefined
+  /** The last settled turn with `changes` not of RPM's, whatever came after it: what a delivery switched on later
+   *  takes (`Dpm.catchUp`). Optional: without it only `lastSettled` counts. */
+  lastChanged?(id: string): SettledTurn | undefined
   onDeleted(fn: (id: string) => void): () => void
   /** A draft was copied (Duplicate/Recreate): DPM copies the config. */
   onCopied(fn: (from: string, to: string) => void): () => void
   proposal(id: string, repo: string): RepoProposalTexts | undefined
   checkpointBefore(id: string, turnId: string): { repo: string; commit: string }[] | undefined
+  /** The snapshot before the first turn after `afterTurnId` (or the session's first turn). A turn source taken
+   *  after the fact (`Dpm.catchUp`) starts there. Optional: without it the source starts at `checkpointBefore`. */
+  firstCheckpointAfter?(id: string, afterTurnId?: string): { repo: string; commit: string }[] | undefined
   /** What the user typed to this session: the draft's brief. */
   userPrompts(id: string): string[]
   /** §2: no writer of the clone is starting, mid-turn or has queued prompts. RPM's `live` is combined by the engine. */

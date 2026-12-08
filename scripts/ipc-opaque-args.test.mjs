@@ -92,7 +92,6 @@ const SAFE_ARGS = new Set([
   'setArchiveSettings',
   'runArchivePolicy',
   'syncArchiveRead',
-  'getLimitSettings',
   'gcRunNow',
   'getWelcomeMode',
   'setWelcomeMode',
@@ -194,11 +193,14 @@ const SAFE_ARGS = new Set([
   // DPM: a session id, scope/repo names, a delivery number, a queue item
   // (`<task>#<n>`), a position, a flag, a settings patch of booleans and a
   // count. Approval and command comments are opaque.
+  'catchUpState',
+  'catchUpRun',
   'dpmConfig',
   'dpmSetConfig',
   'dpmUnits',
   'dpmState',
   'dpmQueue',
+  'dpmOverview',
   'dpmQueueMove',
   'dpmQueuePause',
   'envBuildImage',
@@ -248,7 +250,6 @@ const SAFE_ARGS = new Set([
   'setHotkeys',
   'setGcSettings',
   // A single number, the threshold percent.
-  'setLimitSettings',
   // No args, and a pattern-source id from a fixed registry.
   'getPiiStatus',
   'refreshPiiSource',

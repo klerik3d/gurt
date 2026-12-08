@@ -106,32 +106,40 @@ export function windowElapsedPercent(window: PlanWindow, now: number, kind: stri
 // Deliberately simple metrics: every window counts the same, model-scoped
 // weeks included. A window a session's model does not draw from can hold it
 // back needlessly; that is the price of not modelling which model eats which
-// pool, and the threshold below is the knob.
+// pool, and each client's threshold below is the knob.
 
-/** Global plan-limit policy (Settings → Clients). */
-export interface LimitSettings {
-  /** No new work starts on an account once any of its windows is at least
-   *  this full. Below 100 on purpose: a long task started at 99% is cut off
-   *  mid-way, and Codex's numbers arrive by poll, minutes late. */
-  thresholdPercent: number
-}
+// --- per-client limits (Settings → Clients) --------------------------------
+//
+// Both knobs live on the client (`AgentInstance`), not globally: one account
+// may be worth spending to the last percent, another is shared with people
+// and should keep a margin; one client's provider takes ten parallel
+// sessions, another rate-limits past two.
 
-export const LIMIT_DEFAULTS: LimitSettings = { thresholdPercent: 95 }
+/** The hold threshold a client has when it names none. Below 100 on purpose:
+ *  a long task started at 99% is cut off mid-way, and Codex's numbers arrive
+ *  by poll, minutes late. */
+export const LIMIT_DEFAULT_PERCENT = 90
 export const LIMIT_THRESHOLD_MIN = 50
 export const LIMIT_THRESHOLD_MAX = 100
 
-/** The IPC boundary and the file on disk are untrusted: coerce, falling back
- *  to `fallback` (the current settings) for a missing or garbled field. */
-export function normalizeLimitSettings(raw: unknown, fallback: LimitSettings = LIMIT_DEFAULTS): LimitSettings {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof LimitSettings, unknown>>
-  const t = r.thresholdPercent
-  return {
-    thresholdPercent:
-      typeof t === 'number' && Number.isFinite(t)
-        ? Math.min(LIMIT_THRESHOLD_MAX, Math.max(LIMIT_THRESHOLD_MIN, Math.round(t)))
-        : fallback.thresholdPercent
-  }
+/** A stored hold threshold, or nothing when it is not one: agents.json and the
+ *  IPC boundary are untrusted, and a garbled value falls back to the default
+ *  rather than to "never hold". */
+export function cleanHoldPercent(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  return Math.min(LIMIT_THRESHOLD_MAX, Math.max(LIMIT_THRESHOLD_MIN, Math.round(raw)))
 }
+
+/** A stored cap on concurrent sessions, or nothing (= unlimited) for 0, a
+ *  negative or a non-number — the same rule as a scope's cap. */
+export function cleanSessionCap(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : undefined
+}
+
+/** No new work starts on a client once any window of its account is at least
+ *  this full: its own `holdAtPercent`, else {@link LIMIT_DEFAULT_PERCENT}. */
+export const holdThreshold = (client: { holdAtPercent?: number | undefined } | undefined): number =>
+  cleanHoldPercent(client?.holdAtPercent) ?? LIMIT_DEFAULT_PERCENT
 
 /** Why an account is held, and until when. */
 export interface PlanHold {

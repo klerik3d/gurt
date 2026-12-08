@@ -7,6 +7,8 @@ import { isActionable, isDelivered, sessionFlow, sessionRole, sessionStatus, typ
 import type { TurnRecord } from '../../shared/usage'
 import type { CallReason, RpmBrief, RunStatus } from '../../rpm/core'
 import { statusLine } from '../../rpm/ui'
+import type { UnitView } from '../../dpm/core'
+import { byUrgency, unitTone } from '../../dpm/ui'
 import { SESSION_DOT, URGENCY, moreUrgent, turnFailed, type Tone } from './status'
 
 /** One drawn slot: its colour and the tooltip that spells it out. */
@@ -191,25 +193,24 @@ export function reviewSlot(inputs: SessionInput[]): Slot | undefined {
   return { tone, title: [`Review — ${SLOT_WORDS[tone]}`, ...rows.map((row) => `${row.title}: ${row.reason}`)].join('\n') }
 }
 
-// ---- slot 3: delivery --------------------------------------------------------
+// ---- slot 3: delivery (DPM) ---------------------------------------------------
+
+/** What the strip knows about a scope's deliveries (`dpmOverview`). */
+export interface DeliveryInput {
+  /** An executor of the scope has Deliver on: the slot applies. */
+  delivering: boolean
+  /** The scope's open deliveries, one per repo at most. */
+  open: UnitView[]
+}
 
 /**
  * Where a repo's work stands against its default branch, for the repos that
- * differ from it at all:
+ * differ from it at all — the tooltip's words for a repo no delivery carries:
  *   conflict — an update from the default branch left conflicts
  *   local    — uncommitted changes, or commits not pushed yet
  *   pushed   — everything pushed, waiting for someone to merge it
  */
 export type DeliveryKind = 'conflict' | 'local' | 'pushed'
-
-/** Phase 1: presence only, every kind gray. The planned colours are a change
- *  to this table alone — conflict red, local (unpushed) yellow, pushed
- *  (awaiting merge) blue (§7, phase 3). */
-export const DELIVERY_TONE: Record<DeliveryKind, Tone> = {
-  conflict: 'faint',
-  local: 'faint',
-  pushed: 'faint'
-}
 
 /** The repo's delivery kind, or undefined when it does not differ from its
  *  default branch: neither dirty nor holding unintegrated commits. */
@@ -235,23 +236,49 @@ function repoLine(repo: RepoChanges, kind: DeliveryKind): string {
   return `${repo.repo}: ${parts.join(' · ')}`
 }
 
-/** Slot 3: present when any repo differs from its default branch, absent when
- *  the scope has no repos or none differs. */
-export function deliverySlot(repos: RepoChanges[]): Slot | undefined {
+/**
+ * Slot 3, the scope's delivery. Its colour is DPM's: the most urgent open
+ * delivery, by the same grammar as the other slots — red when a git or forge
+ * step failed, yellow while it waits for you (approval, a call, a PR ready for
+ * you to merge), green while gurt runs a step, blue while it waits for someone
+ * else (the agent's turn, a review, checks, the merge queue), gray when there
+ * is nothing to say.
+ *
+ * Present when a delivery is open, or an executor of the scope delivers (gray:
+ * on, nothing open). Without either, a repo that differs from its default
+ * branch still shows gray — work that is not delivered by gurt — and the slot
+ * is absent when nothing differs.
+ */
+export function deliverySlot(repos: RepoChanges[], dpm?: DeliveryInput): Slot | undefined {
+  const open = byUrgency(dpm?.open ?? [])
+  const carried = new Set(open.map((u) => u.repo))
   const differing = repos.flatMap((repo) => {
     const kind = repoDelivery(repo)
-    return kind ? [{ repo, kind }] : []
+    return kind && !carried.has(repo.repo) ? [repoLine(repo, kind)] : []
   })
-  if (!differing.length) return undefined
-  const tone = differing.reduce<Tone>((acc, { kind }) => moreUrgent(acc, DELIVERY_TONE[kind]), 'faint')
-  return {
-    tone,
-    title: ['Changes vs the default branch', ...differing.map(({ repo, kind }) => repoLine(repo, kind))].join('\n')
+  if (open.length) {
+    const tone = open.reduce<Tone>((acc, u) => moreUrgent(acc, unitTone(u)), 'faint')
+    return {
+      tone,
+      title: [
+        `Delivery — ${SLOT_WORDS[tone]}`,
+        // The status line names the PR where it matters ("checks pending on PR #12"); otherwise it is added.
+        ...open.map((u) => `${u.repo}: ${u.status.text}${u.pr && !u.status.text.includes(`#${u.pr.number}`) ? ` (PR #${u.pr.number})` : ''}`),
+        ...(differing.length ? ['Not in a delivery:', ...differing] : [])
+      ].join('\n')
+    }
   }
+  if (dpm?.delivering)
+    return {
+      tone: 'faint',
+      title: ['Delivery on — nothing open: the next change opens a delivery', ...differing].join('\n')
+    }
+  if (!differing.length) return undefined
+  return { tone: 'faint', title: ['Changes vs the default branch — delivery is off', ...differing].join('\n') }
 }
 
 // ---- the strip ---------------------------------------------------------------
 
-export function scopeStatus(sessions: SessionInput[], repos: RepoChanges[]): ScopeStatus {
-  return { sessions: sessionsSlot(sessions), review: reviewSlot(sessions), delivery: deliverySlot(repos) }
+export function scopeStatus(sessions: SessionInput[], repos: RepoChanges[], dpm?: DeliveryInput): ScopeStatus {
+  return { sessions: sessionsSlot(sessions), review: reviewSlot(sessions), delivery: deliverySlot(repos, dpm) }
 }

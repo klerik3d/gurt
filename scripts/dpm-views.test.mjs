@@ -27,7 +27,9 @@ await bundle({
     contents: `
       export * from ${src('src/dpm/ui/index.ts')}
       export { DeliveryCardView, RepoQueueView, SelectedDeliveryView, cardKey, commandArgs, moveArgs } from ${src('src/dpm/ui/DeliveryViews.tsx')}
-      export { entryTone, entryTime, parseItem, openByScope } from ${src('src/dpm/ui/deliveryLabels.ts')}
+      export { entryTone, entryTime, parseItem } from ${src('src/dpm/ui/deliveryLabels.ts')}
+      export { waitingCount } from ${src('src/dpm/ui/DeliveryTab.tsx')}
+      export { planConfig } from ${src('src/dpm/ui/useDpm.ts')}
       export { failedRead } from ${src('src/dpm/ui/useDpm.ts')}
       export { deliveryView, unitView, queueView, DEFAULT_DPM_CONFIG } from ${src('src/dpm/core/index.ts')}
       export { createElement } from 'react'
@@ -72,6 +74,7 @@ function fakeHost() {
       openDiff: (...args) => calls.push(['openDiff', ...args]),
       openUrl: (url) => calls.push(['openUrl', url]),
       openScope: (...args) => calls.push(['openScope', ...args]),
+      repoMethod: () => 'pr',
       confirm: async () => true,
       InfoDot: ({ text }) => h('span', { className: 'info-dot', 'data-info': text })
     }
@@ -112,14 +115,15 @@ function prDelivery(task = 't', o = {}) {
   return d
 }
 
-// --- status marks and the sidebar badge --------------------------------------------------
+// --- status marks and the scope's tone --------------------------------------------------
 
-test('the status mark: yellow when it wants you, red when a step failed, blue while waiting its turn, green while it works', () => {
+test('the status mark: yellow when it wants you, red when a step failed, blue while waiting on others, green while it works', () => {
   const d = delivery()
   const mark = () => { const v = d.view(); return m.statusMark(v.status, { method: v.state.method, pr: v.pr, ended: v.state.ended, called: v.state.called }) }
   assert.deepEqual(mark(), { tone: 'yellow', short: 'approve', pulse: false, hollow: false })
   d.facts.quiet = false
-  assert.deepEqual(mark(), { tone: 'green', short: 'working', pulse: true, hollow: false }) // busy: a session is working
+  // busy: the agent is in a turn — the delivery goes on by itself after it, so blue, not green.
+  assert.deepEqual(mark(), { tone: 'accent', short: 'agent working', pulse: false, hollow: false })
   d.facts.quiet = true
   d.add('you', { kind: 'command', cmd: 'pause' })
   assert.deepEqual(mark(), { tone: 'faint', short: 'paused', pulse: false, hollow: true })
@@ -163,33 +167,128 @@ test('without auto-merge a ready PR waits for you: «PR #12 ready», yellow', ()
   assert.equal(m.statusMark(lv.status, { method: 'local' }).short, 'ready')
 })
 
-test('the scope badge: the most urgent open delivery, a count of the others, every line in the title', () => {
+test('the scope row reads a unit by its mark: the most urgent first, then by repo', () => {
   const units = [
     m.unitView(prDelivery('t').view()),
     m.unitView(delivery('t', { repo: 'docs' }).view())
   ]
-  const b = m.scopeBadge(units)
-  assert.equal(b.tone, 'yellow')
-  assert.equal(b.short, 'approve +1')
-  assert.match(b.title, /^delivery · docs: waiting for your approval of the undelivered diff\ndelivery · app: ready · waiting in the merge queue$/)
-  // Ended deliveries give no badge.
-  const ended = delivery('t')
-  ended.add('dpm', { kind: 'end', why: 'stopped' })
-  const u = m.unitView(ended.view())
-  assert.equal(u.open, false)
-  assert.equal(u.ended, 'stopped')
-  assert.equal(m.scopeBadge([u]), undefined)
-  // Rendered: the dot and the word, the title on the badge.
-  const html = render(h(m.DeliveryBadge, { badge: b }))
-  assert.match(html, /^<span class="dpm-badge" title="delivery · docs: [^"]*"><span class="dot dot-yellow" aria-label="approve \+1"><\/span><span class="dpm-badge-text tone-yellow">approve \+1<\/span><\/span>$/)
-  assert.equal(render(h(m.DeliveryBadge, { badge: undefined })), '')
+  assert.deepEqual(units.map((u) => m.unitTone(u)), ['accent', 'yellow'])
+  assert.deepEqual(m.byUrgency(units).map((u) => u.repo), ['docs', 'app'])
 })
 
-test('the badges come from one queue read: open deliveries grouped by scope', () => {
-  const q = m.queueView('w', {}, [m.unitView(prDelivery('t').view()), m.unitView(delivery('u').view())])
-  const by = m.openByScope(q)
-  assert.deepEqual([...by.keys()].sort(), ['t', 'u'])
-  assert.equal(m.openByScope(undefined).size, 0)
+// --- the plan ----------------------------------------------------------------------------
+
+const plan = (stages) => stages.map((s) => `${s.id}:${s.state}${s.tone ? `/${s.tone}` : ''}${s.note ? `(${s.note})` : ''}`).join(' ')
+
+test('the plan before any delivery: every stage the settings call for, standing at the change', () => {
+  assert.equal(plan(m.deliveryPlan(cfg(), 'pr')), 'change:now/faint(waiting) review:next approve:next commit:next push:next pr:next checks:next merge:next')
+  const stages = m.deliveryPlan(cfg({ requires: { review: false, approve: true }, autoMerge: true, draft: true }), 'pr')
+  assert.deepEqual(stages.map((s) => s.label), ['Change', 'Approval', 'Commit', 'Push', 'Draft PR', 'CI', 'Merge'])
+  // Auto-merge off: the last stage is yours.
+  assert.equal(m.deliveryPlan(cfg(), 'pr').at(-1).label, 'You merge')
+  // A local repo has no push, PR or CI.
+  assert.deepEqual(m.deliveryPlan(cfg({ requires: { review: false, approve: false } }), 'local').map((s) => s.id), ['change', 'commit', 'merge'])
+})
+
+test('the plan of a delivery: done behind it, now where it stands in its status colour, next ahead', () => {
+  const d = delivery()
+  const c = cfg({ requires: { review: false, approve: true }, autoMerge: true })
+  assert.equal(plan(m.deliveryPlan(c, 'pr', d.view())), 'change:done approve:now/yellow commit:next push:next pr:next checks:next merge:next')
+  d.facts.quiet = false
+  assert.equal(plan(m.deliveryPlan(c, 'pr', d.view())), 'change:now/accent approve:next commit:next push:next pr:next checks:next merge:next')
+  d.facts.quiet = true
+
+  const p = prDelivery()
+  // Green, auto-merge, not the queue's head: waiting in the queue at the merge.
+  assert.equal(plan(m.deliveryPlan(c, 'pr', p.view())), 'change:done approve:done commit:done(1) push:done pr:done(#12) checks:done(green) merge:now/accent')
+  // A new change after the PR opened: the loop goes back to the change; the PR stays done.
+  p.facts.tree = 'c'.repeat(40)
+  p.facts.quiet = false
+  assert.equal(plan(m.deliveryPlan(c, 'pr', p.view())), 'change:now/accent approve:next commit:next(1) push:next pr:done(#12) checks:next(green) merge:next')
+  p.facts.tree = TREE1
+  p.facts.quiet = true
+  // A failed push calls you at the push, red.
+  p.add('dpm', { kind: 'step', step: 4, what: 'push', key: 'app:1:4' })
+  p.add('dpm', { kind: 'fail', step: 4, reason: 'git', detail: 'denied' })
+  p.add('dpm', { kind: 'call', why: 'git-failed', detail: 'denied' })
+  assert.match(plan(m.deliveryPlan(c, 'pr', p.view())), / push:now\/red /)
+  p.add('you', { kind: 'command', cmd: 'retry' })
+  // Merged: every stage done, nothing now.
+  p.add('dpm', { kind: 'step', step: 5, what: 'merge', key: 'app:1:5' })
+  p.add('dpm', { kind: 'merged', step: 5, sha: '2'.repeat(40) })
+  p.add('dpm', { kind: 'step', step: 6, what: 'reset', key: 'app:1:6' })
+  p.add('dpm', { kind: 'reset', step: 6, commit: '2'.repeat(40) })
+  p.add('dpm', { kind: 'end', why: 'merged' })
+  assert.ok(m.deliveryPlan(c, 'pr', p.view()).every((s) => s.state === 'done'))
+})
+
+test('a paused delivery stands where Resume goes on: at its gate, never past an approval it has not had (review F2)', () => {
+  const c = cfg({ requires: { review: false, approve: true } })
+  const d = delivery()
+  d.add('you', { kind: 'command', cmd: 'pause' })
+  assert.equal(plan(m.deliveryPlan(c, 'pr', d.view())), 'change:done approve:now/faint commit:next push:next pr:next checks:next merge:next')
+  // Review required and not had: paused at the review, the approval ahead.
+  d.facts.configs.e1 = { ...cfg({ deliver: true, requires: { review: true, approve: true } }), exists: true }
+  assert.equal(plan(m.deliveryPlan(cfg(), 'pr', d.view())), 'change:done review:now/faint approve:next commit:next push:next pr:next checks:next merge:next')
+  // A later round of uncommitted changes after the PR opened: at its gate too, the PR still done.
+  const p = prDelivery()
+  p.add('dpm', { kind: 'source', source: {
+    id: 'turn:t2', session: 'e1', kind: 'turn', base: SHA1, baseTree: TREE1, head: 'h2', tree: 'c'.repeat(40),
+    commit: { subject: 'Fix sum() again' }, at: new Date(T0).toISOString()
+  } })
+  p.facts.tree = 'c'.repeat(40)
+  p.add('you', { kind: 'command', cmd: 'pause' })
+  assert.equal(plan(m.deliveryPlan(cfg({ requires: { review: false, approve: true } }), 'pr', p.view())), 'change:done approve:now/faint commit:next(1) push:next pr:done(#12) checks:next(green) merge:next')
+  // Nothing undelivered: the first step not taken for tip.
+  const q = prDelivery()
+  q.add('you', { kind: 'command', cmd: 'pause' })
+  assert.match(plan(m.deliveryPlan(cfg({ requires: { review: false, approve: true } }), 'pr', q.view())), / merge:now\/faint$/)
+})
+
+test('a later change passes the gates of now, not the last commit\'s: a newly required approval shows (review F3)', () => {
+  // Committed and opened with approval only; then review is required too, and the executor changes the tree again.
+  const p = prDelivery()
+  p.facts.configs.e1 = { ...cfg({ deliver: true, autoMerge: true, requires: { review: true, approve: true } }), exists: true }
+  p.add('dpm', { kind: 'source', source: {
+    id: 'turn:t3', session: 'e1', kind: 'turn', base: SHA1, baseTree: TREE1, head: 'h3', tree: 'd'.repeat(40),
+    commit: { subject: 'More' }, at: new Date(T0).toISOString()
+  } })
+  p.facts.tree = 'd'.repeat(40)
+  const v = p.view()
+  assert.equal(v.status.next.why, 'needs-review')
+  const committed = v.state.config
+  assert.equal(committed.requires.review, false)
+  // From the settings of now:
+  assert.equal(plan(m.deliveryPlan(committed, 'pr', v, { review: true, approve: true })),
+    'change:done review:now/accent approve:next commit:next(1) push:next pr:done(#12) checks:next(green) merge:next')
+  // Without them, coverage's reason still puts the gate in the plan.
+  assert.match(plan(m.deliveryPlan(committed, 'pr', v)), /^change:done review:now\/accent approve:next commit:next/)
+  // Once nothing is undelivered, the committed gates rule again.
+  p.facts.tree = TREE1
+  assert.equal(plan(m.deliveryPlan(committed, 'pr', p.view(), { review: true, approve: true })),
+    'change:done approve:done commit:done(1) push:done pr:done(#12) checks:done(green) merge:now/accent')
+})
+
+test('a stopped delivery shows only what it got through', () => {
+  const d = delivery()
+  d.add('dpm', { kind: 'end', why: 'stopped' })
+  assert.equal(plan(m.deliveryPlan(cfg(), 'pr', d.view())), 'change:done review:next approve:next commit:next push:next pr:next checks:next merge:next')
+})
+
+test('the plan settings: the strictest of the writers that deliver, of all writers when none does, else the defaults', () => {
+  assert.deepEqual(m.planConfig([]), DEF)
+  const on = cfg({ deliver: true, requires: { review: false, approve: false } })
+  const off = cfg({ deliver: false, requires: { review: true, approve: true } })
+  assert.deepEqual(m.planConfig([on, off]).requires, { review: false, approve: false })
+  assert.deepEqual(m.planConfig([off]).requires, { review: true, approve: true })
+})
+
+test('the Delivery tab badge counts the deliveries that wait for you; red wins its colour', () => {
+  assert.deepEqual(m.waitingCount([delivery().view(), prDelivery('t', { repo: 'docs' }).view()]), { n: 1, tone: 'yellow' })
+  const d = delivery()
+  d.add('dpm', { kind: 'call', why: 'forge-failed' })
+  assert.deepEqual(m.waitingCount([d.view(), delivery('t', { repo: 'docs' }).view()]), { n: 2, tone: 'red' })
+  assert.deepEqual(m.waitingCount([]), { n: 0, tone: undefined })
 })
 
 // --- the commands --------------------------------------------------------------------------

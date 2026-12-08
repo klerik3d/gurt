@@ -29,7 +29,7 @@ export { URGENCY, turnFailed } from ${S('src/renderer/src/status.ts')}`,
   outfile
 })
 
-const { sessionState, sessionsSlot, reviewSlot, reviewTone, CALL_TONE, deliverySlot, repoDelivery, scopeStatus, scopeWantsUser, DELIVERY_TONE, URGENCY, turnFailed } =
+const { sessionState, sessionsSlot, reviewSlot, reviewTone, CALL_TONE, deliverySlot, repoDelivery, scopeStatus, scopeWantsUser, URGENCY, turnFailed } =
   await import(pathToFileURL(outfile).href)
 
 let n = 0
@@ -158,21 +158,11 @@ test('delivery: gray presence when any repo is dirty or holds unintegrated commi
   assert.equal(deliverySlot([repo({ dirty: true, conflicted: true })])?.tone, 'faint')
 })
 
-test('delivery kinds are ready for their colours: only DELIVERY_TONE changes', () => {
+test('delivery kinds name a repo no delivery carries', () => {
   assert.equal(repoDelivery(repo({ dirty: true, conflicted: true })), 'conflict')
   assert.equal(repoDelivery(repo({ dirty: true })), 'local')
   assert.equal(repoDelivery(repo({ integrated: false, commits: [commit(true), commit(false)] })), 'local')
   assert.equal(repoDelivery(repo({ integrated: false, commits: [commit(true)] })), 'pushed')
-  assert.deepEqual(DELIVERY_TONE, { conflict: 'faint', local: 'faint', pushed: 'faint' }, 'phase 1: presence only')
-  // The slot takes the most urgent kind's tone through the table.
-  const saved = { ...DELIVERY_TONE }
-  try {
-    Object.assign(DELIVERY_TONE, { conflict: 'red', local: 'yellow', pushed: 'accent' })
-    assert.equal(deliverySlot([repo({ integrated: false, commits: [commit(true)] }), repo({ dirty: true })])?.tone, 'yellow')
-    assert.equal(deliverySlot([repo({ dirty: true, conflicted: true }), repo({ dirty: true })])?.tone, 'red')
-  } finally {
-    Object.assign(DELIVERY_TONE, saved)
-  }
 })
 
 test('delivery tooltip names each differing repo with its commit counts', () => {
@@ -182,10 +172,49 @@ test('delivery tooltip names each differing repo with its commit counts', () => 
     repo({ repo: 'lib', integrated: false, commits: [commit(true)] })
   ])
   assert.equal(slot.title, [
-    'Changes vs the default branch',
+    'Changes vs the default branch — delivery is off',
     'app: uncommitted changes · 3 commits not on main, 2 unpushed',
     'lib: 1 commit not on main, pushed'
   ].join('\n'))
+})
+
+/** An open delivery as `dpmOverview` lists it: its decision and the reason in words. */
+const unit = (repoName, next, text, o = {}) => ({ ws: 'w', task: 't', repo: repoName, method: 'pr', n: 1, open: true, status: { next, text }, ...o })
+const wait = (why) => ({ do: 'wait', why })
+
+test('delivery (DPM): the most urgent open delivery colours the slot, by the strip grammar', () => {
+  const on = (open) => deliverySlot([], { delivering: true, open })
+  assert.equal(on([unit('app', wait('needs-approval'), 'waiting for your approval')]).tone, 'yellow')
+  assert.equal(on([unit('app', wait('ready'), 'ready', { pr: { number: 3, url: 'u' } })]).tone, 'yellow', 'a PR for you to merge')
+  assert.equal(on([unit('app', wait('called'), 'needs you', { called: { why: 'git-failed' } })]).tone, 'red')
+  assert.equal(on([unit('app', wait('called'), 'needs you', { called: { why: 'uncovered' } })]).tone, 'yellow')
+  assert.equal(on([unit('app', { do: 'push' }, 'pushing…')]).tone, 'green')
+  assert.equal(on([unit('app', wait('step-running'), 'committing…')]).tone, 'green')
+  for (const why of ['busy', 'checks', 'queue', 'needs-review'])
+    assert.equal(on([unit('app', wait(why), why)]).tone, 'accent', `${why} goes on without you`)
+  assert.equal(on([unit('app', wait('paused'), 'paused by you')]).tone, 'faint')
+  // Precedence across repos, and the tooltip: the most urgent first, then a repo no delivery carries.
+  const slot = deliverySlot([repo({ repo: 'lib', dirty: true }), repo({ repo: 'app', dirty: true })], {
+    delivering: true,
+    open: [unit('app', wait('checks'), 'waiting for the checks', { pr: { number: 12, url: 'u' } }), unit('docs', wait('needs-approval'), 'waiting for your approval')]
+  })
+  assert.equal(slot.tone, 'yellow')
+  assert.equal(slot.title, [
+    'Delivery — waiting for you',
+    'docs: waiting for your approval',
+    'app: waiting for the checks (PR #12)',
+    'Not in a delivery:',
+    'lib: uncommitted changes'
+  ].join('\n'))
+  assert.equal(scopeWantsUser(scopeStatus([input()], [], { delivering: true, open: [unit('app', wait('needs-approval'), 'x')] })), true)
+})
+
+test('delivery (DPM): on with nothing open is gray; off falls back to the git presence', () => {
+  assert.deepEqual(deliverySlot([], { delivering: true, open: [] }), { tone: 'faint', title: 'Delivery on — nothing open: the next change opens a delivery' })
+  assert.equal(deliverySlot([], { delivering: false, open: [] }), undefined)
+  assert.equal(deliverySlot([repo({ dirty: true })], { delivering: false, open: [] })?.tone, 'faint')
+  // An open delivery shows even when no executor delivers any more (it waits for them).
+  assert.equal(deliverySlot([], { delivering: false, open: [unit('app', wait('blocked-by-session'), 'x')] })?.tone, 'yellow')
 })
 
 test('the strip: review only with RPM on, name raised by any yellow or red slot', () => {

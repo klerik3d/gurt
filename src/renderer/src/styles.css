@@ -397,6 +397,12 @@ button:disabled {
 .input-num {
   width: 80px;
 }
+/* A short input with its unit beside it ("[90] % used"). */
+.fld-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .input.mono {
   font-family: var(--mono);
   font-size: var(--fs-12);
@@ -5375,6 +5381,25 @@ button.chip-x {
   margin-top: 18px;
   opacity: var(--op-disabled);
 }
+/* The Run bar (CatchUpBar): review / delivery switched on after the change. */
+.catchup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border2);
+  border-radius: var(--r-md);
+  font-size: var(--fs-13);
+}
+.catchup-text {
+  flex: 1;
+  min-width: 0;
+}
+.catchup-error {
+  flex-basis: 100%;
+}
 .rpm-off {
   display: flex;
   align-items: center;
@@ -5652,11 +5677,8 @@ button.chip-x {
   font-size: var(--fs-11);
 }
 
-/* DPM (docs/requirements-delivery.md §12 UI): the Delivery block of the
-   Config tab, Approve (Diff view, under a passed review) and chat lines. */
-.cfg-delivery-head {
-  margin-bottom: 4px;
-}
+/* DPM (docs/requirements-delivery.md §12 UI): the Delivery settings (the
+   Delivery tab), Approve (Diff view, under a passed review) and chat lines. */
 .dpm-error {
   margin: 6px 0;
 }
@@ -5723,30 +5745,92 @@ button.chip-x {
 }
 
 /* DPM's Delivery views (docs/requirements-delivery.md §12 UI, T14): the task
-   pane's Delivery section, the Delivery mode, the scope row's badge. Tones are
-   the status grammar's (status.ts). */
+   pane's Delivery section, the Delivery mode, the session's Delivery tab. Tones
+   are the status grammar's (status.ts). The scope row shows deliveries in its
+   status strip, not with a badge. */
 .tone-green { color: var(--green); }
 .tone-yellow { color: var(--yellow); }
 .tone-red { color: var(--red); }
 .tone-accent { color: var(--accent); }
 .tone-faint { color: var(--faint); }
-.dpm-badge {
+/* The plan: a delivery's stages in a row — done ones checked and quiet, the
+   one it stands at in its status colour, the ones ahead faint and hollow. */
+.dpm-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin: 4px 0 2px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-12);
+}
+.dpm-stage {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex: none;
+  gap: 5px;
   min-width: 0;
-  font-family: var(--mono);
-  font-size: var(--fs-11);
-}
-.dpm-badge .dot {
-  width: 6px;
-  height: 6px;
-}
-.dpm-badge-text.tone-accent,
-.dpm-badge-text.tone-faint,
-.dpm-badge-text.tone-green {
   color: var(--faint);
+}
+.dpm-stage + .dpm-stage::before {
+  content: '';
+  width: 14px;
+  height: 1px;
+  margin: 0 6px;
+  background: var(--border);
+}
+.dpm-stage.done + .dpm-stage::before {
+  background: var(--dim);
+}
+.dpm-stage-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border: 1px solid var(--faint);
+  border-radius: 50%;
+  font-size: var(--fs-9);
+  line-height: 1;
+}
+.dpm-stage.done {
+  color: var(--dim);
+}
+.dpm-stage.done .dpm-stage-mark {
+  border-color: var(--dim);
+  color: var(--dim);
+}
+.dpm-stage.now {
+  color: var(--text);
+  font-weight: 600;
+}
+.dpm-stage.now .dpm-stage-mark {
+  border-color: currentColor;
+  background: currentColor;
+}
+.dpm-stage.now.tone-green .dpm-stage-mark { color: var(--green); }
+.dpm-stage.now.tone-yellow .dpm-stage-mark { color: var(--yellow); }
+.dpm-stage.now.tone-red .dpm-stage-mark { color: var(--red); }
+.dpm-stage.now.tone-accent .dpm-stage-mark { color: var(--accent); }
+.dpm-stage.now.tone-faint .dpm-stage-mark { color: var(--faint); }
+.dpm-stage-note {
+  font-size: var(--fs-11);
+  font-weight: 400;
+  color: var(--dim);
+}
+.dpm-stage.now.tone-red .dpm-stage-note { color: var(--red); }
+.dpm-stage.now.tone-yellow .dpm-stage-note { color: var(--yellow); }
+/* The Delivery tab: the plan preview under the settings while it is off. */
+.dpm-tab-preview {
+  margin-top: 14px;
+}
+.dpm-tab-preview .dpm-card-next {
+  opacity: 0.75;
+}
+.tab-badge.dpm-tab-badge.tone-yellow {
+  background: var(--yellow);
+  color: var(--on-accent);
 }
 .dpm-card {
   display: flex;

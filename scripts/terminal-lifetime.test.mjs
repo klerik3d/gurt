@@ -19,6 +19,8 @@ for (const ws of ['one', 'two'])
   }
 fs.mkdirSync(path.join(root, 'one', 'feat%2Fx'), { recursive: true })
 fs.writeFileSync(path.join(root, 'one', 'feat%2Fx', 'task.json'), '{}')
+fs.mkdirSync(path.join(root, 'one', 'notes..draft'), { recursive: true })
+fs.writeFileSync(path.join(root, 'one', 'notes..draft', 'task.json'), '{}')
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 
 function fixture(loader) {
@@ -77,6 +79,16 @@ test('a scope name with "/" opens a shell in its encoded directory', async () =>
   assert.equal(ptys[0].options.cwd, path.join(root, 'one', 'feat%2Fx'))
   await assert.rejects(manager.ensure('one/two', 'alpha'), /Invalid terminal scope/)
   await assert.rejects(manager.ensure('one', '..'), /Invalid terminal scope/)
+  await assert.rejects(manager.ensure('one', 'feat/../x'), /Invalid terminal scope/)
+  await assert.rejects(manager.ensure('one', 'a/./b'), /Invalid terminal scope/)
+  manager.dispose()
+})
+
+test('a scope from before the branch rules with ".." inside its name still opens its shell', async () => {
+  const { manager, ptys } = fixture()
+  const t = await manager.ensure('one', 'notes..draft')
+  assert.equal(t.task, 'notes..draft')
+  assert.equal(ptys[0].options.cwd, path.join(root, 'one', 'notes..draft'))
   manager.dispose()
 })
 

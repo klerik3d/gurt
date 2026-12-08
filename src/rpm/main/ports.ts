@@ -42,6 +42,10 @@ export interface SessionsPort {
   /** The write repos' snapshot before the user message that started this turn (checkpoint): a commit per repo.
    *  No snapshot — undefined. */
   checkpointBefore(id: string, turnId: string): { repo: string; commit: string }[] | undefined
+  /** The snapshot before the first turn after `afterTurnId` (or the session's first turn); undefined when
+   *  there is none. A run opened after the fact (`Rpm.catchUp`) reviews from there. Optional: a port may not
+   *  know — then the run starts at `checkpointBefore` of its turn, as a live one does. */
+  firstCheckpointAfter?(id: string, afterTurnId?: string): { repo: string; commit: string }[] | undefined
 
   /** The client, model and effort the session runs on now (what its Config tab shows); recorded with
    *  each review and executor turn. Undefined when the session reports none. Optional: a port may not know. */
@@ -51,6 +55,9 @@ export interface SessionsPort {
   onSettled(fn: (t: SettledTurn) => void): () => void
   /** The last classified turn: on load RPM replays a turn it did not get to record. */
   lastSettled(id: string): SettledTurn | undefined
+  /** The last settled turn with `changes` that was not RPM's own, whatever turns without changes came after it:
+   *  what a review switched on later takes (`Rpm.catchUp`). Optional: without it only `lastSettled` counts. */
+  lastChanged?(id: string): SettledTurn | undefined
   onDeleted(fn: (id: string) => void): () => void
   /** A draft was copied (Duplicate/Recreate): RPM copies the config. */
   onCopied(fn: (from: string, to: string) => void): () => void

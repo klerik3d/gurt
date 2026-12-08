@@ -3,14 +3,16 @@ import {
   parseClientConfig,
   clientConfigExample
 } from '../../../../shared/clientConfig'
-import { useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AgentInstance, AgentsFile } from '../../../../shared/types'
 import { agentCredentials, type CredentialEntry } from '../../../../shared/credentials'
 import { AGENT_MANIFESTS, DEFAULT_AGENT_KIND, agentDef } from '../../../../shared/agents'
 import {
+  LIMIT_DEFAULT_PERCENT,
   LIMIT_THRESHOLD_MAX,
   LIMIT_THRESHOLD_MIN,
-  type LimitSettings
+  cleanHoldPercent,
+  cleanSessionCap
 } from '../../../../shared/planUsage'
 import { refreshAgents } from '../../useAgents'
 import { useOutsideClose } from '../../hooks'
@@ -58,6 +60,9 @@ export function ClientsSection() {
   const [draft, setDraft] = useState<AgentInstance | null>(null)
   const [draftEnv, setDraftEnv] = useState('')
   const [draftConfig, setDraftConfig] = useState('')
+  /** The two limits as typed — empty = the default (unlimited / 90%). */
+  const [draftCap, setDraftCap] = useState('')
+  const [draftHoldAt, setDraftHoldAt] = useState('')
   const [error, setError] = useState('')
 
   const load = () => {
@@ -74,6 +79,8 @@ export function ClientsSection() {
     setDraft({ ...inst })
     setDraftEnv(envToText(inst.env))
     setDraftConfig(inst.config ? JSON.stringify(inst.config, null, 2) : '')
+    setDraftCap(inst.maxConcurrentSessions ? String(inst.maxConcurrentSessions) : '')
+    setDraftHoldAt(inst.holdAtPercent !== undefined ? String(inst.holdAtPercent) : '')
     setError('')
   }
 
@@ -112,6 +119,22 @@ export function ClientsSection() {
     const env = textToEnv(draftEnv)
     const inst: AgentInstance = { ...draft, ...(env ? { env } : {}) }
     if (!env) delete inst.env
+    const capText = draftCap.trim()
+    const cap = capText ? cleanSessionCap(Number(capText)) : undefined
+    if (capText && (cap === undefined || String(cap) !== capText)) {
+      setError('max sessions must be a whole number of at least 1, or empty for unlimited')
+      return
+    }
+    const holdText = draftHoldAt.trim()
+    const holdAt = holdText ? Number(holdText) : undefined
+    if (holdAt !== undefined && cleanHoldPercent(holdAt) !== holdAt) {
+      setError(`hold threshold must be a whole number from ${LIMIT_THRESHOLD_MIN} to ${LIMIT_THRESHOLD_MAX}, or empty for ${LIMIT_DEFAULT_PERCENT}`)
+      return
+    }
+    if (cap) inst.maxConcurrentSessions = cap
+    else delete inst.maxConcurrentSessions
+    if (holdAt !== undefined) inst.holdAtPercent = holdAt
+    else delete inst.holdAtPercent
     try {
       if (clientConfigPath(inst.kind) && (draftConfig.trim() || draft.config !== undefined)) {
         inst.config = parseClientConfig(draftConfig)
@@ -268,6 +291,46 @@ export function ClientsSection() {
                       onChange={(e) => setDraftEnv(e.target.value)}
                     />
                   </label>
+                  <label className="fld narrow">
+                    <div className="fld-head">
+                      <span className="seclabel">MAX SESSIONS AT ONCE</span>
+                      <span className="fld-hint">— across all scopes, on top of each scope&apos;s own limit</span>
+                    </div>
+                    <input
+                      className="input input-num"
+                      type="number"
+                      min={1}
+                      step={1}
+                      placeholder="unlimited"
+                      value={draftCap}
+                      onChange={(e) => setDraftCap(e.target.value)}
+                    />
+                  </label>
+                  <div className="fld narrow">
+                    <div className="fld-head">
+                      <span className="seclabel">HOLD NEW WORK AT</span>
+                      <span className="fld-hint">— % of the plan used</span>
+                    </div>
+                    <div className="fld-inline">
+                      <input
+                        className="input input-num"
+                        type="number"
+                        min={LIMIT_THRESHOLD_MIN}
+                        max={LIMIT_THRESHOLD_MAX}
+                        step={1}
+                        placeholder={String(LIMIT_DEFAULT_PERCENT)}
+                        value={draftHoldAt}
+                        onChange={(e) => setDraftHoldAt(e.target.value)}
+                      />
+                      <span className="faint">% used</span>
+                    </div>
+                    <div className="fld-hint">
+                      Once any plan window of this client&apos;s account is this full, nothing new
+                      starts on this client — queued sessions and queued messages wait for the
+                      reset, and a session the limit cut off sends “continue” on its own
+                      afterwards. Extra usage / credits lift the hold. Empty = {LIMIT_DEFAULT_PERCENT}%.
+                    </div>
+                  </div>
                   {clientConfigPath(draft.kind) && (
                     <div className="fld">
                       <label className="seclabel" htmlFor="client-config-json">CONFIG JSON</label>
@@ -314,58 +377,7 @@ export function ClientsSection() {
           <div className="tp-dashed">no clients yet — add one and link its token</div>
         )}
       </div>
-      <PlanLimitSettings />
     </>
-  )
-}
-
-/** The plan-limit threshold — one for every client, applied per account. */
-function PlanLimitSettings(): JSX.Element {
-  const [settings, setSettings] = useState<LimitSettings | null>(null)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    window.gurt.getLimitSettings().then(setSettings).catch((e: unknown) => setError(String(e)))
-  }, [])
-  const save = async (next: LimitSettings) => {
-    const prior = settings
-    setSettings(next)
-    setError('')
-    try {
-      await window.gurt.setLimitSettings(next)
-    } catch (e) {
-      setSettings(prior)
-      setError(e instanceof Error ? e.message : String(e))
-    }
-  }
-  return (
-    <div className="set-list">
-      <div className="set-row">
-        <span className="set-row-label">
-          Hold new work at
-          <div className="fld-hint">
-            once any plan window of an account is this full, nothing new starts on it — queued
-            sessions and queued messages wait for the reset, and a session the limit cut off
-            sends “continue” on its own afterwards. Extra usage / credits lift the hold.
-          </div>
-        </span>
-        <span className="spacer" />
-        <input
-          className="input input-num"
-          type="number"
-          min={LIMIT_THRESHOLD_MIN}
-          max={LIMIT_THRESHOLD_MAX}
-          disabled={!settings}
-          value={settings?.thresholdPercent ?? ''}
-          onChange={(e) => {
-            const n = Number(e.target.value)
-            if (Number.isFinite(n) && n >= LIMIT_THRESHOLD_MIN && n <= LIMIT_THRESHOLD_MAX)
-              void save({ thresholdPercent: n })
-          }}
-        />
-        <span className="faint">% used</span>
-      </div>
-      {error && <div className="error">{error}</div>}
-    </div>
   )
 }
 

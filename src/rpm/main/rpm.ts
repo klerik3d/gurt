@@ -136,6 +136,8 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
     stop: () => engine.stop(),
 
     runs: (executor) => journals.runs(executor).map(summary),
+    catchUpPending: (executor) => engine.catchUpTurn(executor) !== undefined,
+    catchUp: (executor) => engine.catchUp(executor),
     state(executor, n) {
       const rec = n === undefined ? journals.last(executor) : journals.runs(executor).find((r) => r.n === n)
       return rec ? withChat(engine.decorate(view(fold(rec.entries), rec.entries))) : undefined

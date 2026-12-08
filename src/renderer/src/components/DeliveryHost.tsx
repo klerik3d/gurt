@@ -7,6 +7,7 @@ import { DpmHostProvider, type DpmHost, type DpmSession } from '../../../dpm/ui'
 import { sessionRole, writeRepos, type DiffTarget, type SessionInfo, type Tree } from '../../../shared/types'
 import { InfoDot } from './icons'
 import { confirmDialog } from '../dialog'
+import { CatchUpBar } from './CatchUpBar'
 
 const asSession = (ws: string, task: string, s: SessionInfo): DpmSession => ({
   id: s.id,
@@ -43,6 +44,7 @@ export function DeliveryHost({
       api: window.gurt,
       session: (id) => byId.get(id),
       scopeSessions: (ws, task) => byScope.get(JSON.stringify([ws, task])) ?? [],
+      repoMethod: (ws, repo) => (tree?.workspaces.find((w) => w.name === ws)?.repos.find((r) => r.name === repo)?.local ? 'local' : 'pr'),
       openDiff,
       // Main's window-open handler sends a web link to the browser.
       openUrl: (url) => {
@@ -50,7 +52,9 @@ export function DeliveryHost({
       },
       openScope,
       confirm: (text, opts) => confirmDialog(text, opts),
-      InfoDot
+      InfoDot,
+      // Delivery switched on after the change: Run, once the settings are done.
+      CatchUp: CatchUpBar
     }
   }, [tree, openDiff, openScope])
   return <DpmHostProvider host={host}>{children}</DpmHostProvider>

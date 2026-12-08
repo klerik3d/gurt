@@ -184,7 +184,7 @@ export function WatcherPane({
   }
 
   /** The row above the composer (§5.3): Wake now / Check now / Cancel, Resume —
-   *  only while there is something to do; the state itself is in the header. */
+   *  only while one of them can be pressed; the state itself is in the header. */
   const actions: NonNullable<ComposerNote['actions']> = !active
     ? []
     : !config.wakeups
@@ -215,7 +215,9 @@ export function WatcherPane({
               ]
             : [])
         ]
-  const composerNote: ComposerNote | undefined = actions.length
+  // A row of disabled buttons offers nothing to do (a final wake left only a
+  // greyed Wake now): no row then.
+  const composerNote: ComposerNote | undefined = actions.some((a) => !a.disabled)
     ? {
         text: phrase.text,
         title: stateLine(),

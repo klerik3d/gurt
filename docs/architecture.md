@@ -279,17 +279,21 @@ otherwise waits instead of failing:
   claim no clone and start as soon as the queue reaches them.
 - **`run()` on main** (no longer behind a button; tests and internal callers)
   starts immediately only if the clone is free. If another session holds it,
-  the start is refused ("queue this one instead"); if the task is at its
-  `maxConcurrentSessions` cap, or its account is at its plan limit, the session
-  is queued instead.
-- **plan limits** — an account (credential) with a plan window at the usage
-  threshold (Settings → Clients) gets no new work. Its queued drafts and the
+  the start is refused ("queue this one instead"); if the task or its client
+  is at its `maxConcurrentSessions` cap, or its account is at its plan limit,
+  the session is queued instead.
+- **plan limits** — a client whose account (credential) has a plan window at
+  the client's usage threshold (Settings → Clients, per client, default 90%)
+  gets no new work. Its queued drafts and the
   queued messages of its started sessions wait for the reset, or for a fresh
   read, extra usage or credits. A session a limit cut off sends "continue" on
   its own afterwards. See requirements-plan-limits.md.
 - **per-task cap** (`maxConcurrentSessions` in `task.json`, the "max
   concurrent" field on the queue; unset = unlimited) holds queued items until a
   slot frees, and the handoff stops idle containers of a capped task.
+- **per-client cap** (`maxConcurrentSessions` on the client in `agents.json`,
+  Settings → Clients; unset = unlimited) does the same for a client's sessions
+  across every workspace and scope, on top of each scope's own cap.
 - **follow-up prompts** to a `started` session wait in a per-session pending
   queue while another session holds the clone, and drive the same handoff.
 
@@ -322,6 +326,22 @@ Review block) was cut out in RPM's task 1; the last commit that has it is
 (`src/rpm`), and its delivery by DPM (below). Its rule that nothing is ever
 merged on a forge no longer holds: DPM merges, for sessions that opt in to
 `autoMerge`.
+
+### Catch-up: review or delivery switched on late
+
+RPM opens a run, and DPM takes a source, on the event of a settled executor
+turn (or an RPM mark). A switch turned on after that change hears nothing. So
+nothing starts on the switch; the Review and Delivery tabs show a **Run** bar
+instead (`src/renderer/src/components/CatchUpBar.tsx`, through the hosts'
+`CatchUp` slot), so you can finish the settings first. Run
+(`src/main/catchUp.ts`, IPC `catchUpRun`) hands RPM the turn
+(`Rpm.catchUp`: the run the session's last turn with changes — `lastChanged`,
+not hidden by questions after it — would have opened, reviewing from the first
+turn after the previous run) or, with the review not waiting, DPM the source
+(`Dpm.catchUp`: the last mark, or the last turn with changes from the first
+undelivered turn). Everything after it is the ordinary process. Offered only
+while the session is started and idle (`SessionManager.isIdle`) and the change
+was never taken.
 
 ### Delivery (DPM)
 

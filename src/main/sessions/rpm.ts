@@ -161,6 +161,20 @@ export function checkpointBefore(mgr: RpmCtx, sessionId: string, turnId: string)
   return e && (e.kind === 'user' || e.kind === 'system') && e.checkpoint?.length ? e.checkpoint.map((c) => ({ ...c })) : undefined
 }
 
+/** The write clones' snapshot before the first turn after `afterTurnId` (or the
+ *  session's first turn): where work nobody has reviewed or delivered yet
+ *  begins — a run or a source opened after the fact (catch-up) starts there. */
+export function firstCheckpointAfter(mgr: RpmCtx, sessionId: string, afterTurnId?: string): { repo: string; commit: string }[] | undefined {
+  const s = mgr.sessions.get(sessionId)
+  if (!s) return undefined
+  const after = afterTurnId === undefined ? 0 : turnSeqOf(afterTurnId)
+  for (const e of s.entries) {
+    if (!opensTurn(e) || turnSeqOf(e.turn) <= after) continue
+    if ((e.kind === 'user' || e.kind === 'system') && e.checkpoint?.length) return e.checkpoint.map((c) => ({ ...c }))
+  }
+  return undefined
+}
+
 /** The client, model and effort the session runs on now (`SessionsPort.ranOn`): its
  *  live options with its own picks over them, as its Config tab shows them. */
 export function ranOn(mgr: RpmCtx, sessionId: string): RanOn | undefined {

@@ -2715,3 +2715,157 @@ test('T12 F8 · a poll in flight across a scope deleted and made again touches n
   assert.deepEqual(w.shape(), HAPPY)
   assert.deepEqual(w.notes.filter((x) => x.kind === 'called'), [])
 })
+
+// --- catch-up: Deliver switched on after the change (Run) --------------------------------------------
+
+test('catch-up · RPM off: turns while Deliver was off; the switch starts nothing; Run takes them as one turn source and delivers', async () => {
+  const w = world('catchup-turn')
+  w.ports.sessions.firstCheckpointAfter = (id, after) => w.checkpoints[`${id}:${(after ? Number(after.split(':')[1]) : 0) + 1}`]
+  const dpm = await w.boot()
+  w.turn('e1', 'T1')
+  w.turn('e1', 'T2')
+  await idle()
+  assert.equal(dpm.catchUpPending('e1'), false, 'Deliver off: nothing to catch up')
+  await dpm.setConfig('e1', NO_REVIEW)
+  await idle()
+  assert.deepEqual(w.shape(), [], 'the switch starts nothing: the settings come first')
+  assert.equal(dpm.catchUpPending('e1'), true)
+
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY, 'the ordinary delivery from there on')
+  const s = w.journal()[1].source
+  // From the first turn not delivered (cp1, the clone before e1:1) to the tree now, under the last turn's id.
+  assert.deepEqual([s.id, s.base, s.baseTree, s.tree], ['turn:e1:2', 'cp1', 'T0', 'T2'])
+  assert.equal(dpm.catchUpPending('e1'), false, 'the delivery took it')
+  await assert.rejects(dpm.catchUp('e1'), /Nothing to deliver/)
+  assert.deepEqual(w.warns, [])
+})
+
+test('catch-up · RPM on: a mark that came while Deliver was off is taken by Run as the mark source', async () => {
+  const w = world('catchup-mark')
+  w.rpmOn.add('e1')
+  const dpm = await w.boot()
+  w.turn('e1', 'T1')
+  w.mark('e1', 1, 'c0')
+  await idle()
+  assert.deepEqual(w.shape(), [])
+  await dpm.setConfig('e1', { deliver: true, requires: { review: true, approve: false } })
+  await idle()
+  assert.deepEqual(w.shape(), [])
+  assert.equal(dpm.catchUpPending('e1'), true)
+  w.live.add('e1')
+  assert.equal(dpm.catchUpPending('e1'), false, 'a live review run brings its own mark')
+  w.live.delete('e1')
+
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.equal(w.journal()[1].source.id, 'mark:e1:1')
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
+
+test('catch-up · a change Deliver took live is never offered', async () => {
+  const w = world('catchup-live')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T1')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
+
+test('catch-up · a later turn without changes does not hide the change (review F1)', async () => {
+  const w = world('catchup-question')
+  const changed = {}
+  w.ports.sessions.lastChanged = (id) => changed[id]
+  const dpm = await w.boot()
+  changed.e1 = w.turn('e1', 'T1') // the code
+  w.turn('e1', 'T1', { outcome: 'no_changes' }) // a question after it
+  await idle()
+  await dpm.setConfig('e1', NO_REVIEW)
+  assert.equal(dpm.catchUpPending('e1'), true, 'the change before the question still waits')
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.equal(w.journal()[1].source.id, 'turn:e1:1')
+})
+
+test('catch-up · a Run that failed reading the clone is offered again, and the retry delivers (review F2)', async () => {
+  const w = world('catchup-retry')
+  const dpm = await w.boot()
+  w.turn('e1', 'T1')
+  await idle()
+  await dpm.setConfig('e1', NO_REVIEW)
+  const tree = w.ports.git.tree
+  w.ports.git.tree = async () => {
+    throw new Error('docker: container gone')
+  }
+  await assert.rejects(dpm.catchUp('e1'), /container gone/)
+  w.ports.git.tree = tree
+  assert.equal(dpm.catchUpPending('e1'), true, 'the failed Run did not take the change')
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
+
+test('catch-up · a restart before Run does not take the missed change: it still waits for Run (review F3)', async () => {
+  const w = world('catchup-restart')
+  w.rpmOn.add('e2') // e2's mark too
+  let dpm = await w.boot()
+  w.turn('e1', 'T1') // Deliver off: missed, remembered on disk
+  w.mark('e2', 1, 'c0')
+  await idle()
+  await dpm.setConfig('e1', NO_REVIEW)
+  await dpm.setConfig('e2', { deliver: true, requires: { review: true, approve: false } })
+  dpm = await w.restart(dpm)
+  await idle()
+  assert.deepEqual(w.shape(), [], 'recovery starts nothing: the settings may still be unfinished')
+  assert.equal(dpm.catchUpPending('e1'), true)
+  assert.equal(dpm.catchUpPending('e2'), true, 'a mark missed while Deliver was off waits too')
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape().slice(0, 2), ['start', 'source'])
+  assert.equal(w.journal()[1].source.id, 'turn:e1:1')
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
+
+test('catch-up · several repos: a repo whose Run failed is offered again while another already took it (review F2)', async () => {
+  const w = world('catchup-two-repos')
+  w.facts.e1.writeRepos = ['app', 'lib']
+  const dpm = await w.boot()
+  const t = w.turn('e1', 'T1')
+  w.checkpoints[t.turnId].push({ repo: 'lib', commit: w.checkpoints[t.turnId][0].commit })
+  await idle()
+  await dpm.setConfig('e1', NO_REVIEW)
+  const tree = w.ports.git.tree
+  w.ports.git.tree = async (ws, task, repo) => {
+    if (repo === 'app') throw new Error('docker: container gone')
+    return tree(ws, task, repo)
+  }
+  await assert.rejects(dpm.catchUp('e1'), /container gone/)
+  const lib = path.join(w.root, 'w', 't', 'dpm', 'units', 'lib', '1.jsonl')
+  assert.ok(fs.existsSync(lib), 'lib took the change')
+  assert.deepEqual(w.shape(), [], 'app did not')
+  assert.equal(dpm.catchUpPending('e1'), true, 'app is still outstanding')
+  w.ports.git.tree = tree
+  await dpm.catchUp('e1')
+  await idle()
+  assert.deepEqual(w.shape().slice(0, 2), ['start', 'source'])
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
+
+test('catch-up · a live turn after Deliver was switched on carries the missed change, from the first undelivered turn', async () => {
+  const w = world('catchup-carried')
+  w.ports.sessions.firstCheckpointAfter = (id, after) => w.checkpoints[`${id}:${(after ? Number(after.split(':')[1]) : 0) + 1}`]
+  const dpm = await w.boot()
+  w.turn('e1', 'T1') // missed
+  await idle()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T2') // no Run: the next turn settles with Deliver on
+  await idle()
+  const s = w.journal()[1].source
+  assert.deepEqual([s.id, s.base, s.baseTree, s.tree], ['turn:e1:2', 'cp1', 'T0', 'T2'], 'the chain is whole: from before e1:1')
+  assert.equal(dpm.catchUpPending('e1'), false)
+})
