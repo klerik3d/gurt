@@ -138,6 +138,8 @@ test('sign-in: the authorize URL and the code exchange match the CLI', async () 
   assert.equal(u.searchParams.get('response_type'), 'code')
   assert.equal(u.searchParams.get('scope'), CLI_LOGIN_SCOPES)
   assert.equal(u.searchParams.get('code_challenge_method'), 'S256')
+  // 32 random bytes, base64url, like the CLI; claude.ai rejects a 22-char state.
+  assert.equal(u.searchParams.get('state').length, 43)
   const redirect = u.searchParams.get('redirect_uri')
   assert.match(redirect, /^http:\/\/localhost:\d+\/callback$/)
   assert.notEqual(new URL(redirect).port, '54545')
