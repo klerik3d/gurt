@@ -158,9 +158,9 @@ export function Sidebar({
   /** The row whose name is currently swapped for a text field, if any. */
   const [renaming, setRenaming] = useState<Row | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  /** Executors whose reviewers the user opened (true) or folded (false); an
-   *  executor not here follows `sessionLines`' default. */
-  const [reviewFold, setReviewFold] = useState<Map<string, boolean>>(() => new Map())
+  /** Executors whose reviewers the user opened with the chevron; every other
+   *  executor shows its reviewers folded. Kept in memory only, never saved. */
+  const [reviewsOpen, setReviewsOpen] = useState<Set<string>>(() => new Set())
   /** Right-click (or two-finger tap) target — a row's actions, at the pointer
    *  instead of behind a dedicated button, so hovering the tree never has to
    *  reserve or reveal space for one and the list holds still under the mouse. */
@@ -439,23 +439,18 @@ export function Sidebar({
     folderOpen: (repo, path, target) => !closedFolders.has(`${groupKey(wsName, task, repo, target)}/${path}`)
   })
 
-  /** A task's session lines, reviewers under their executor. Unfolded by
-   *  default only while something there still wants a look (a live or unread
-   *  review) or holds the selection; a finished, read review folds away. */
+  /** A task's session lines, reviewers under their executor. Folded by
+   *  default; only the executor's chevron opens or folds them — not a click
+   *  on the row, not the arrow keys, not the selection. */
   const sessionLines = (task: (typeof tasks)[number]) =>
     nestReviews(task.sessions).flatMap(({ session, reviews }) => {
-      const open =
-        reviews.length > 0 &&
-        (reviews.some((r) => selection?.type === 'session' && selection.id === r.id) ||
-          (reviewFold.get(session.id) ??
-            reviews.some((r) => sessionStatus({ ...r, ...activity[r.id] }) !== 'idle-read')))
+      const open = reviews.length > 0 && reviewsOpen.has(session.id)
+      const reviewIds = reviews.map((r) => r.id)
       return [
-        { s: session, nested: false, reviews: reviews.length, open },
-        ...(open ? reviews.map((r) => ({ s: r, nested: true, reviews: 0, open: false })) : [])
+        { s: session, nested: false, reviews: reviews.length, reviewIds, open },
+        ...(open ? reviews.map((r) => ({ s: r, nested: true, reviews: 0, reviewIds: [], open: false })) : [])
       ]
     })
-  /** Executor id → whether its reviewers show; absent for a session without any. */
-  const reviewsShown = new Map<string, boolean>()
 
   // The tree as the user sees it, top to bottom — collapsed tasks contribute
   // only their own row. Arrow keys walk this list; nothing else needs the shape.
@@ -464,10 +459,8 @@ export function Sidebar({
     rows.push({ kind: 'task', ws: wsName, task: task.name })
     if (collapsed.has(taskKey(wsName, task.name))) continue
     if (mode === 'sessions')
-      for (const { s, nested, reviews, open } of sessionLines(task)) {
-        if (reviews > 0) reviewsShown.set(s.id, open)
+      for (const { s, nested } of sessionLines(task))
         rows.push({ kind: 'session', id: s.id, ws: wsName, task: task.name, ...(nested ? { nested: true as const } : {}) })
-      }
     else
       for (const row of diffRows(changes[taskKey(wsName, task.name)] ?? [], fileLayout, folding(task.name)))
         rows.push({ kind: 'diff', ws: wsName, task: task.name, row })
@@ -522,7 +515,8 @@ export function Sidebar({
   /** Open (true), closed (false), or a leaf with nothing to fold (undefined). */
   const isExpanded = (r: NavRow): boolean | undefined => {
     if (r.kind === 'task') return !collapsed.has(taskKey(r.ws, r.task))
-    if (r.kind === 'session') return reviewsShown.get(r.id)
+    // A session's reviewers fold only by its chevron, never by keys.
+    if (r.kind === 'session') return undefined
     if (r.row.kind === 'file') return undefined
     const f = folding(r.task)
     return r.row.kind === 'repo' ? f.repoOpen(r.row.repo) : r.row.kind === 'group' ? f.groupOpen(r.row.repo, r.row.target) : f.folderOpen(r.row.repo, r.row.path, r.row.target)
@@ -538,7 +532,6 @@ export function Sidebar({
     setClosedFolders((prev) => toggled(prev, `${groupKey(wsName, task, repo, target)}/${path}`, !on))
   const setExpanded = (r: NavRow, on: boolean) => {
     if (r.kind === 'task') setCollapse(r.ws, r.task, !on)
-    else if (r.kind === 'session') setReviewFold((prev) => new Map(prev).set(r.id, on))
     else if (r.kind === 'diff' && r.row.kind === 'repo') setRepoOpen(r.task, r.row.repo, on)
     else if (r.kind === 'diff' && r.row.kind === 'group') setGroupOpen(r.task, r.row.repo, r.row.target, on)
     else if (r.kind === 'diff' && r.row.kind === 'folder') setFolderOpen(r.task, r.row.repo, r.row.path, r.row.target, on)
@@ -856,7 +849,7 @@ export function Sidebar({
                 />
               )}
               {!isCollapsed && mode === 'sessions' &&
-                sessionLines(task).map(({ s, nested, reviews, open }) => {
+                sessionLines(task).map(({ s, nested, reviews, reviewIds, open }) => {
                   const status = sessionStatus({ ...s, ...activity[s.id] })
                   const dot = sessionDot(status, sessionFlow({ ...s, ...activity[s.id] }))
                   const srow: Row = { kind: 'session', id: s.id, ws: wsName, task: task.name }
@@ -874,21 +867,42 @@ export function Sidebar({
                       onClick={() => {
                         if (renamingThis) return
                         onSelectSession(s.id)
-                        // Like a scope row: a click anywhere on the line folds or unfolds its reviews.
-                        if (reviews > 0) setReviewFold((prev) => new Map(prev).set(s.id, !open))
                       }}
                       onDoubleClick={() => startRename(srow)}
                       onContextMenu={renamingThis ? undefined : (e) => openContextMenu(e, srow)}
                     >
                       <span
                         className={reviews > 0 ? 'sb-fold sb-chev' : 'sb-fold'}
-                        {...(reviews > 0 ? {
-                          title: `${open ? 'Hide' : 'Show'} ${reviews} review${reviews === 1 ? '' : 's'}`,
-                          onClick: (event: ReactMouseEvent) => {
-                            event.stopPropagation()
-                            setReviewFold((prev) => new Map(prev).set(s.id, !open))
+                        {...(reviews > 0 ? (() => {
+                          const toggleReviews = () => {
+                            setReviewsOpen((prev) => toggled(prev, s.id, !open))
+                            // Folding away the selected reviewer hands the selection to its executor.
+                            if (open && selection?.type === 'session' && reviewIds.includes(selection.id)) onSelectSession(s.id)
                           }
-                        } : {})}
+                          const label = `${open ? 'Hide' : 'Show'} ${reviews} review${reviews === 1 ? '' : 's'}`
+                          // The only way to fold reviewers, so it is a real control: Tab
+                          // reaches it and Enter/Space press it, as a click does.
+                          return {
+                            role: 'button',
+                            tabIndex: 0,
+                            title: label,
+                            'aria-label': label,
+                            'aria-expanded': open,
+                            onClick: (event: ReactMouseEvent) => {
+                              event.stopPropagation()
+                              toggleReviews()
+                              // A mouse click leaves the focus with the tree, so its arrow keys keep working.
+                              if (event.detail > 0) treeRef.current?.focus()
+                            },
+                            onKeyDown: (event: ReactKeyboardEvent) => {
+                              if (event.key !== 'Enter' && event.key !== ' ') return
+                              event.preventDefault()
+                              event.stopPropagation()
+                              // A held key presses once, as a button does — auto-repeat is ignored.
+                              if (!event.repeat) toggleReviews()
+                            }
+                          }
+                        })() : {})}
                       >
                         {reviews > 0 && <Icon name="chevron" size={12} className={open ? '' : 'chev-closed'} />}
                       </span>

@@ -1069,21 +1069,25 @@ built like the Proactive mode.
 - **Pane.** The watcher's session in the ordinary session view (chat; the
   Config tab while it is a draft), **inside the Watchers mode**: the mode does
   not switch to Sessions, whose sidebar does not list it. Above the view, the
-  watcher's header:
-  - the state as a phrase: "Sleeping until 14:30 — *check for failures in
-    #412* · wakeups 7/50 · deadline 18:00", or "Watching `curl … | jq …` every
-    60 s for *exit 0* · 21 checks · times out 15:10", or "Finished ·
-    failure — 3 suites failed";
-  - the actions: **Start** (draft), **Wake now**, **Pause** / **Resume**,
-    **Stop**, **Re-arm** (finished, §3), delete;
-  - the settings as a phrase: "At most [50] wakeups · until [8] h after start
-    (18:00) · [2]–[240] min apart". Explanations sit behind "i" marks, not
-    caption lines.
+  watcher's header, one line and minimal:
+  - the dot and the short phrase of §3 ("sleeping until 14:30", "watching ·
+    21 checks", "finished · failure"); the full state ("Sleeping until 14:30 —
+    *check for failures in #412*", "Finished · failure — 3 suites failed"),
+    the wakeups used and the deadline sit in its tooltip;
+  - the actions: **Start** (draft), **Pause** / **Resume**, **Stop**,
+    **Re-arm** (finished, §3), the limits toggle, duplicate, delete;
+  - the settings as a phrase, behind the limits toggle (always shown on a
+    draft): "At most [50] wakeups · until [8] h after start (18:00) ·
+    [2]–[240] min apart". Explanations sit behind "i" marks, not caption
+    lines.
 - **Draft.** The start prompt (the watcher's instructions, with a release
   example as placeholder) and the Config tab: agent, model, env, read-only
   repos, MCP servers (its sources), skills, network. Role locked to
   `watcher`, repo modes locked to `read`.
-- **The composer row** of §5.3.
+- **The composer row** of §5.3: only while it has an action that can be
+  pressed (Wake now, Check now, Cancel, Resume — a lone disabled Wake now
+  during the final wake does not count), one line with the short phrase; nothing above
+  the composer of a finished watcher.
 
 ## 13. Cost
 

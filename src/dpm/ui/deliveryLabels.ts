@@ -527,6 +527,11 @@ export interface RepoQueue {
 
 /** `known`: the workspace's repos, so a repo with no queue file entry and no delivery yet still gets its section —
  *  its queue can be paused before the first delivery (review F5). */
+/** The repos a Delivery view lists: those with something in them — a queued item or an open delivery. A repo
+ *  with neither is left out, its queue paused or not. */
+export const busyRepoQueues = (q: QueueView | undefined): RepoQueue[] =>
+  repoQueues(q).filter((r) => r.queued.length > 0 || r.others.length > 0)
+
 export function repoQueues(q: QueueView | undefined, known: readonly string[] = []): RepoQueue[] {
   if (!q) return []
   const repos = new Set([...known, ...q.repos.map((r) => r.repo), ...q.open.map((u) => u.repo)])

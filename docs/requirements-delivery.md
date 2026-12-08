@@ -2256,10 +2256,10 @@ delivery is open now («Delivery 1 of app is over; delivery 2 is open now»).
 So a Stop confirmed after #1 merged and #2 opened stops nothing. The card
 always passes its `n`. The remote `delivery.command` has no `n` yet.
 
-**The Delivery mode lists every repo of the workspace** (review F5), from
-`workspace.json` through the host's new `workspaceRepos`. A repo with no
-queue entry and no delivery yet gets its section, so its queue can be paused
-before the first delivery. **↑/↓ move one place from where the item is now**
+**The Delivery mode lists only repos with something in them** (replacing
+review F5's every-repo list): a queued item or an open delivery. Repos with
+neither are left out of both the sidebar and the pane (`busyRepoQueues`),
+an empty paused queue included; an empty queue is not announced. **↑/↓ move one place from where the item is now**
 (review F6). `Dpm.queueMove` (and IPC `dpmQueueMove`) takes an optional last
 argument `by`, a relative move that main resolves against the queue it
 writes, inside the queue's serialized write. `to` is then ignored, and a move

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import type { IPty, spawn } from 'node-pty'
 import type { TerminalInfo, TerminalOutput, TerminalSnapshot } from '../shared/terminal'
+import { scopeDirName } from '../shared/scopeName'
 import { taskDir, taskExists } from './store'
 
 type Pty = Pick<IPty, 'onData' | 'onExit' | 'write' | 'resize' | 'kill'>
@@ -20,8 +21,18 @@ interface Entry {
 const REPLAY_LIMIT = 1024 * 1024
 const scopeKey = (ws: string, task: string) => JSON.stringify([ws, task])
 
-function checkName(name: string): void {
-  if (typeof name !== 'string' || !name.trim() || name === '.' || name === '..' || /[/\\\0]/.test(name))
+// A scope name may hold "/" (a branch-style name such as `feat/x`); on disk it
+// is one path segment all the same, so check the segment, not the raw name.
+// A name shaped like a path step (`..`, `../x`, `a/./b`) is still refused, but
+// ".." inside a part (`notes..draft`, a name from before the branch rules) is
+// just characters in that one segment.
+function checkName(name: string, scope = false): void {
+  if (typeof name !== 'string') throw new Error('Invalid terminal scope')
+  if (scope) {
+    if (name.split('/').some((part) => part === '.' || part === '..')) throw new Error('Invalid terminal scope')
+    name = scopeDirName(name)
+  }
+  if (!name.trim() || name === '.' || name === '..' || /[/\\\0]/.test(name))
     throw new Error('Invalid terminal scope')
 }
 
@@ -50,7 +61,7 @@ export class TerminalManager {
 
   private checkScope(ws: string, task: string): void {
     checkName(ws)
-    checkName(task)
+    checkName(task, true)
     if (this.closed || this.blocked.has(ws) || this.blocked.has(scopeKey(ws, task)))
       throw new Error('Terminal scope is being removed or renamed')
     if (!taskExists(ws, task)) throw new Error('Terminal scope no longer exists')

@@ -114,11 +114,10 @@ test('sessions slot: the most urgent session wins, one icon', () => {
   assert.equal(sessionsSlot([input({ seen: false }), running()]).tone, 'yellow', 'an unread result outranks work going on')
 })
 
-test('sessions slot: always present, reviewers left out', () => {
-  assert.equal(sessionsSlot([]).tone, 'faint')
-  assert.match(sessionsSlot([]).title, /none/)
+test('sessions slot: absent without a session, reviewers left out', () => {
+  assert.equal(sessionsSlot([]), undefined)
   const reviewer = input({ role: 'reviewer', reviewerOf: { executor: 'x', key: 'k' }, awaitingInput: true })
-  assert.equal(sessionsSlot([reviewer]).tone, 'faint', 'a reviewer belongs to the review slot')
+  assert.equal(sessionsSlot([reviewer]), undefined, 'a reviewer belongs to the review slot')
   assert.equal(sessionsSlot([reviewer, running()]).tone, 'green')
 })
 

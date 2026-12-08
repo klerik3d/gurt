@@ -74,7 +74,6 @@ function fakeHost() {
       openDiff: (...args) => calls.push(['openDiff', ...args]),
       openUrl: (url) => calls.push(['openUrl', url]),
       openScope: (...args) => calls.push(['openScope', ...args]),
-      workspaceRepos: () => ['app', 'docs'],
       repoMethod: () => 'pr',
       confirm: async () => true,
       InfoDot: ({ text }) => h('span', { className: 'info-dot', 'data-info': text })
@@ -481,7 +480,7 @@ test('a repo\'s queue: move up/down at the ends disabled, pause or resume, the s
   assert.match(paused, />Resume queue</)
   assert.match(text(paused), /merge queue paused/)
   const empty = render(h(m.RepoQueueView, { ws: 'w', queue: { repo: 'docs', paused: false, queued: [], others: [] }, busy: false, selected: null, onSelect: () => {}, onMove: () => {}, onPause: () => {} }))
-  assert.match(text(empty), /the queue is empty/)
+  assert.doesNotMatch(text(empty), /the queue is empty/)
 })
 
 // --- review of T14 ----------------------------------------------------------------------------------
@@ -505,15 +504,12 @@ test('F2 · the selection belongs to its workspace: the same scope and repo else
   assert.match(html('A'), /dpm-scope active/)
 })
 
-test('F5 · every repo of the workspace gets its queue section, before any delivery or queue file', () => {
-  const empty = m.queueView('w', {}, [])
-  assert.deepEqual(m.repoQueues(empty, ['docs', 'app']).map((r) => [r.repo, r.paused, r.queued.length, r.others.length]), [
-    ['app', false, 0, 0],
-    ['docs', false, 0, 0]
-  ])
-  // Rendered: a Pause queue button for a repo with nothing yet.
-  const [app] = m.repoQueues(empty, ['app'])
-  assert.match(render(h(m.RepoQueueView, { ws: 'w', queue: app, busy: false, selected: null, onSelect: () => {}, onMove: () => {}, onPause: () => {} })), />Pause queue</)
+test('the Delivery views list only repos with something in them: a queued item or an open delivery', () => {
+  assert.deepEqual(m.busyRepoQueues(m.queueView('w', {}, [])), [])
+  assert.deepEqual(m.busyRepoQueues(undefined), [])
+  const u = m.unitView(prDelivery('fix-login').view())
+  const q = m.queueView('w', { docs: { order: [], paused: false }, site: { order: [], paused: true } }, [u])
+  assert.deepEqual(m.busyRepoQueues(q).map((r) => r.repo), ['app'], 'an empty queue is left out, paused or not')
 })
 
 test('F6 · an arrow asks main for a relative move; main resolves it in its own write (dpm-main)', () => {

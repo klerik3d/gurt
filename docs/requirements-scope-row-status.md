@@ -40,8 +40,9 @@ The colour rule is “will this change without the user?”
 
 ### Sessions
 
-Always present. Aggregate over the scope's sessions. Reviewers contribute
-through the review slot.
+Present once the scope has a session; a scope with no agent shows no icon
+(the slot keeps its width). Aggregate over the scope's sessions. Reviewers
+contribute through the review slot.
 
 | Colour | State |
 | --- | --- |

@@ -45,9 +45,6 @@ export interface DpmHost {
   openDiff: (ws: string, task: string, repo: string, path: string, target: DiffTarget) => void
   /** A PR's web page, in the browser. */
   openUrl: (url: string) => void
-  /** T14: the repos of a workspace (`workspace.json`), so the Delivery mode lists each one's queue before any
-   *  delivery opens there (review F5). */
-  workspaceRepos: (ws: string) => string[]
   /** How a repo of the workspace is delivered (§2): `local` for a repo gurt keeps, else `pr` — the plan of a repo
    *  with no delivery yet. */
   repoMethod: (ws: string, repo: string) => Method

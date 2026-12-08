@@ -44,7 +44,6 @@ export function DeliveryHost({
       api: window.gurt,
       session: (id) => byId.get(id),
       scopeSessions: (ws, task) => byScope.get(JSON.stringify([ws, task])) ?? [],
-      workspaceRepos: (ws) => tree?.workspaces.find((w) => w.name === ws)?.repos.map((r) => r.name) ?? [],
       repoMethod: (ws, repo) => (tree?.workspaces.find((w) => w.name === ws)?.repos.find((r) => r.name === repo)?.local ? 'local' : 'pr'),
       openDiff,
       // Main's window-open handler sends a web link to the browser.
