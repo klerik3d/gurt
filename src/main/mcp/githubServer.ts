@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EnvRef, McpMode } from '../../shared/types'
 import type { HostGitAccess } from '../git/env'
 import { openPullRequest, postPullRequestReview, readPullRequest, requireForgeAccess, runHost } from '../git/pullRequest'
+import { safeBranchName } from '../git/isolated'
 import { buildStatelessMcpHttpServer } from './httpEndpoint'
 
 /** A tool result the SDK understands. */
@@ -68,9 +69,6 @@ function serverInstructions(mode: McpMode): string {
   )
 }
 
-/** A branch name `git_fetch` accepts: what can sit under `refs/heads/` without being read as an option,
- *  a refspec or a path escape. */
-export const FETCH_BRANCH = /^(?!-)(?!\/)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)(?!.*\.lock$)[A-Za-z0-9._/-]+$/
 
 /**
  * Build the MCP server for one clone; write tools are only registered in full mode. Exported for the host's
@@ -111,7 +109,8 @@ export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpM
       }
     },
     ({ ref: branch }) => {
-      if (!FETCH_BRANCH.test(branch)) return errorResult(`not a branch name: "${branch}"`)
+      // Any branch git takes (a PR's base may be `release/été`), never one that reads as an option or a refspec.
+      if (!safeBranchName(branch)) return errorResult(`not a branch name: "${branch}"`)
       return gitTool(['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
     }
   )

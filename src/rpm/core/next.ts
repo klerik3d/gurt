@@ -88,7 +88,8 @@ export function next(run: RunState, facts: Facts): Next {
   //    finding does not jump the review.
   const forReviewer = ids('reviewer')
   const forExecutor = ids('executor')
-  const codeChanged = !run.lastReview || run.lastReview.tree !== facts.tree
+  // A re-base (`stale`) changed what the diff is against: as good as changed code.
+  const codeChanged = !run.lastReview || run.lastReview.stale === true || run.lastReview.tree !== facts.tree
   const yoursFirst = forExecutor.some((id) => run.fresh.includes(id))
   if (!yoursFirst && (codeChanged || ids('reviewer', live).length > 0)) {
     return { do: 'review', full: codeChanged, verify: forReviewer }

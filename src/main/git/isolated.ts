@@ -53,15 +53,26 @@ export async function readRef(gitDir: string, ref: string): Promise<string> {
 const readGitFile = (gitDir: string, f: string): Promise<string> =>
   fs.readFile(path.join(gitDir, f), 'utf8').catch(() => '')
 
+/** A branch name as it may sit under `refs/heads/` — any script (`release/été` too), but nothing that reads as an
+ *  option (`-…`), a refspec (`:`), a range (`..`) or a path escape: git's own rules (`check-ref-format
+ *  --branch`) in spirit, through {@link safeRefName}. */
+export function safeBranchName(branch: string): boolean {
+  return !!branch && !branch.startsWith('-') && !branch.includes('..') && safeRefName(`refs/heads/${branch}`)
+}
+
 /** A ref name we are willing to turn into a path under `.git`: `refs/…`, no empty, `.`/`..` or `.lock`
  *  components, none of git's forbidden characters. `check-ref-format` is stricter; this is the path guard. */
 export function safeRefName(ref: string): boolean {
   if (!ref.startsWith('refs/') || ref.endsWith('/')) return false
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x20\x7f~^:?*[\\]/.test(ref) || ref.includes('@{')) return false
+  // git forbids a dot only at the end of the whole name (`release./v2` is a branch). On Windows a component's
+  // trailing dot is dropped from the path, so `release.` would read `release`: refused there, as before.
+  if (ref.endsWith('.')) return false
+  const win = process.platform === 'win32'
   return ref
     .split('/')
-    .every((c) => c !== '' && c !== '.' && c !== '..' && !c.startsWith('.') && !c.endsWith('.lock') && !c.endsWith('.'))
+    .every((c) => c !== '' && c !== '.' && c !== '..' && !c.startsWith('.') && !c.endsWith('.lock') && !(win && c.endsWith('.')))
 }
 
 export interface GitCall {

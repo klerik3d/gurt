@@ -175,7 +175,7 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         // has left (queued, starting), the choice stands and the start refuses with a line (§6.1 step 2).
         const entry = journals.entry(executor)
         if (patch.enabled === false && entry?.start === 'review' && !entry.consumed && ports.sessions.info(executor)?.state === 'draft') {
-          await journals.writeEntry(executor, { id: entry.id, start: 'fix' })
+          await journals.writeEntry(executor, { ...entry, start: 'fix' })
         }
         const live = journals.live(executor)
         if (live) await journals.append(executor, live.rec, { by: 'you', kind: 'config', patch: { ...patch, ...(reviewer && { reviewer }) } })
@@ -192,16 +192,25 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
       const f = ports.sessions.info(executor)
       if (f?.role !== 'executor') throw new Error('Only an executor chooses how its review starts.')
       if (f.state !== 'draft') throw new Error('The entry is chosen on the draft, before it runs.')
-      if (!patch || typeof patch !== 'object' || (patch.start !== 'fix' && patch.start !== 'review')) throw new Error('start must be "fix" or "review".')
-      const start = patch.start
+      if (!patch || typeof patch !== 'object') throw new Error('start must be "fix" or "review".')
+      if (patch.start !== undefined && patch.start !== 'fix' && patch.start !== 'review') throw new Error('start must be "fix" or "review".')
+      if (patch.pr !== undefined && (typeof patch.pr !== 'string' || patch.pr.length > 2000)) throw new Error('The pull request is a URL or #number.')
+      if (patch.start === undefined && patch.pr === undefined) throw new Error('start must be "fix" or "review".')
       await journals.serial(executor, async () => {
         const cur = journals.entry(executor)
         // A draft's choice is not consumed yet; a fresh id each time it becomes 'review' is not needed.
-        const next: EntryChoice = { id: cur?.id ?? randomUUID(), start }
+        // Without `pr` the PR field stays as it was. The PR is read once, at the start (§8.1).
+        const next: EntryChoice = { ...cur, id: cur?.id ?? randomUUID(), start: patch.start ?? cur?.start ?? 'review' }
+        if (patch.pr !== undefined) {
+          const pr = patch.pr.trim()
+          if (pr) next.pr = pr
+          else delete next.pr
+        }
         await journals.writeEntry(executor, next)
         journals.emit(executor, journals.last(executor)?.n ?? 0)
       })
     },
+    copyProblem: (sessionId) => engine.copyProblem(sessionId),
     entryOf(sessionId) {
       // The manager asks this at the start (requirements-rpm-review-entry §6.2): a review entry skips the
       // first message, whether review is still on or not — with it off, `openReview` refuses with a line
@@ -232,6 +241,8 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         return { by: 'you', kind: 'note', text: t }
       }),
     command: (executor, cmd: RpmCommand) =>
+      // Re-base computes the new bases (git, the forge) before anything is journaled: the engine's own write.
+      cmd === 'rebase' ? engine.rebase(executor) :
       yours(executor, (run) => {
         if (cmd === 'pause' && run.paused) throw new Error('The run is already paused.')
         // Resume is also Continue on a call (t3v2 §12, t2v3 B): like any entry of yours it lifts

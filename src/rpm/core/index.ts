@@ -6,7 +6,7 @@ export { fold, nextFindingId } from './fold'
 export { next } from './next'
 export { stepKey, runOfStepKey } from './keys'
 export { view } from './view'
-export { reviewerPrompt, executorMessage, checkMessage, type Brief } from './texts'
+export { reviewerPrompt, executorMessage, checkMessage, prGoal, type Brief } from './texts'
 export {
   rpmToolSchemas,
   rpmToolsFor,

@@ -150,7 +150,9 @@ export const CALL_TONE: Record<CallReason, Tone> = {
   'check-unchanged': 'yellow',
   'executor-blocked': 'yellow',
   // A hold after a review waits for your word by design: nothing is broken.
-  'review-held': 'yellow'
+  'review-held': 'yellow',
+  // A rebase dropped a review entry's base: the diff would carry upstream changes until you re-base.
+  'base-moved': 'red'
 }
 
 /** One executor's run, as a tone. No run yet, or one that is over or paused,

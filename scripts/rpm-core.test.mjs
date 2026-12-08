@@ -810,3 +810,39 @@ test('publishText: must by default; inline only for the PR repo\'s lines on the 
   assert.doesNotMatch(body.body, /not pushed/)
   assert.match(m.publishText(run, [], pr, 'inline').body, /no findings are open/)
 })
+
+// --- phase 2: re-base (requirements-rpm-review-entry §11) ------------------------------------------
+
+/** An entry the sim has no verb for (the engine's `base-moved` call, your `base`). */
+const add = (s, by, body) => s.j.push({ seq: s.j.length + 1, at: `t${s.j.length + 1}`, by, ...body })
+const NEW_BASE = [{ repo: 'app', commit: 'mb1', from: 'default-branch', ref: 'origin/main' }]
+
+test('fold: a re-base replaces the bases and lifts a base-moved call; the next review is full on the same tree, its number kept', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [] })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  add(s, 'rpm', { kind: 'call', why: 'base-moved' })
+  assert.equal(s.fold().called, 'base-moved')
+  s.expect({ do: 'wait', why: 'called' })
+  add(s, 'you', { kind: 'base', base: NEW_BASE })
+  const run = s.fold()
+  assert.deepEqual(run.base, NEW_BASE)
+  assert.equal(run.called, undefined, 'your entry answers the call')
+  assert.deepEqual(run.lastReview, { tree: 'T0', n: 1, stale: true }, 'the tree it saw is kept (publishing reads it)')
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  assert.equal(s.fold().lastReview.n, 2)
+  s.mark()
+})
+
+test('fold: a re-base during a hold does not lift it; after Continue the review is full and holds again', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [], config: HOLD })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  add(s, 'you', { kind: 'base', base: NEW_BASE })
+  assert.equal(s.fold().called, 'review-held')
+  s.expect({ do: 'wait', why: 'called' })
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'review', full: true, verify: [] })
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 2)
+})

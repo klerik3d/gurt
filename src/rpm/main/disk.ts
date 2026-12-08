@@ -180,7 +180,12 @@ export function readEntry(dir: string, warn: (msg: string) => void): EntryChoice
   try {
     const v = JSON.parse(text) as Partial<EntryChoice> | null
     if (!v || typeof v !== 'object' || typeof v.id !== 'string' || (v.start !== 'fix' && v.start !== 'review')) throw new Error('not an entry choice')
-    return { id: v.id, start: v.start, ...(typeof v.consumed === 'string' && { consumed: v.consumed }) }
+    return {
+      id: v.id,
+      start: v.start,
+      ...(typeof v.pr === 'string' && v.pr && { pr: v.pr }),
+      ...(typeof v.consumed === 'string' && { consumed: v.consumed })
+    }
   } catch {
     warn(`rpm: ${file}: unreadable entry choice, read as "fix"`)
     return undefined
@@ -203,6 +208,41 @@ export async function writeConfig(dir: string, config: RpmConfig): Promise<void>
 
 export function writeEntry(dir: string, entry: EntryChoice): Promise<void> {
   return writeJsonDurable(dir, entryFile(dir), entry)
+}
+
+/** `writeConfig` / `writeEntry` done before they return: a copied draft's settings (`session.copied`) must be on
+ *  disk before the copy can start, and the event gives no later point to wait at. Small files. */
+export function writeConfigSync(dir: string, config: RpmConfig): void {
+  writeJsonDurableSync(dir, configFile(dir), config)
+}
+
+export function writeEntrySync(dir: string, entry: EntryChoice): void {
+  writeJsonDurableSync(dir, entryFile(dir), entry)
+}
+
+function writeJsonDurableSync(dir: string, file: string, value: unknown): void {
+  fs.mkdirSync(dir, { recursive: true })
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o644)
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value, null, 2) + '\n')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(tmp, file)
+    if (process.platform !== 'win32') {
+      const d = fs.openSync(dir, 'r')
+      try {
+        fs.fsyncSync(d)
+      } finally {
+        fs.closeSync(d)
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
 }
 
 async function writeJsonDurable(dir: string, file: string, value: unknown): Promise<void> {

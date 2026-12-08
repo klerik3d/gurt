@@ -6,7 +6,7 @@
 // RPM keeps no paths: the directory is `store.dir(ws, task)/<executor>` with
 // ws/task taken from `SessionsPort.info` at every use (a renamed scope moves it).
 import path from 'node:path'
-import { DEFAULT_CONFIG, fold, type Entry, type EntryChoice, type NewEntry, type RpmConfig, type RunBase, type RunState } from '../core'
+import { DEFAULT_CONFIG, fold, type Entry, type EntryChoice, type NewEntry, type PrRef, type RpmConfig, type RunBase, type RunState } from '../core'
 import {
   appendEntry,
   listRuns,
@@ -17,8 +17,10 @@ import {
   readOverrides,
   runFile,
   writeConfig,
+  writeConfigSync,
   writeDpmSeen,
   writeEntry,
+  writeEntrySync,
   writeOverrides,
   type BaseOverrides
 } from './disk'
@@ -52,6 +54,8 @@ export interface StartFields {
   turnId?: string
   origin: 'turn' | 'manual'
   goal?: string
+  /** Review entry with a PR (phase 2): the PR's identity; its description is in `goal`. */
+  pr?: PrRef
   entry?: string
   /** `from` is absent only for DPM's base override (requirements-delivery.md §5.4). */
   base: RunBase[]
@@ -147,6 +151,19 @@ export class Journals {
     if (!dir) throw new Error('no such session')
     await writeConfig(dir, config)
     this.get(executor).config = config
+  }
+
+  /** A copied draft's config and entry (`session.copied`), written and in memory before this returns: the copy
+   *  can be started as soon as it exists, and its start asks `entryOf`. Only for a session with no run and no
+   *  write of its own yet (a fresh copy), which is why it need not queue behind `serial`. */
+  copyInto(executor: string, config: RpmConfig, entry: EntryChoice | undefined): void {
+    const dir = this.dirOf(executor)
+    if (!dir) throw new Error('no such session')
+    writeConfigSync(dir, config)
+    if (entry) writeEntrySync(dir, entry)
+    const rec = this.get(executor)
+    rec.config = config
+    if (entry) rec.entry = entry
   }
 
   /** The base DPM set for the run its message `key` opens. */

@@ -286,3 +286,24 @@ test('review entry: the start line and the no-run line', () => {
   assert.deepEqual(none, { executor: 'e1', run: 0, seq: 0, from: 'rpm', to: 'you', items: [], kind: 'start', more: 'Nothing to review: `b` has no changes against `origin/main`.', text: 'goal' })
   assert.equal(m.chatLineSummary(none), none.more)
 })
+
+// --- phase 2: the PR in the goal, what the diff is against (requirements-rpm-review-entry §7.1) ------
+
+test('phase 2: the goal\'s PR block, labelled as the author\'s text; the reviewer is told what each diff is against', () => {
+  const pr = { number: 7, title: 'Export', owner: 'o', name: 'app', base: 'main', head: 'feature/export', body: '  Adds CSV.\nStreams rows.\n' }
+  assert.equal(m.prGoal(' Goal. ', pr), "Goal.\n\n---\nPull request #7: Export (o/app, main ← feature/export)\nThe PR's description, as its author wrote it:\nAdds CSV.\nStreams rows.")
+  assert.equal(m.prGoal('', { ...pr, body: ' ' }), '---\nPull request #7: Export (o/app, main ← feature/export)\n(the PR has no description)')
+  const { fold } = journal()
+  const input = { task: ['x'], diffs: [DIFF], check: 'not-configured', verify: [], full: true }
+  const one = m.reviewerPrompt(fold(), { ...input, against: [{ repo: 'app', head: 'feature/export', ref: 'origin/main', commit: 'abcdef0123' }] })
+  assert.match(one, /## Changes\n\nChanges on `feature\/export` against `origin\/main` \(merge-base `abcdef0`\)\.\n\n### app/)
+  const two = m.reviewerPrompt(fold(), {
+    ...input,
+    against: [
+      { repo: 'app', head: 'feature/export', ref: 'origin/develop', commit: 'abcdef0123' },
+      { repo: 'lib', head: 'feature/export', commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }
+    ]
+  })
+  assert.match(two, /app: Changes on `feature\/export` against `origin\/develop` \(merge-base `abcdef0`\)\.\nlib: Everything on `feature\/export`: the repository has no commit yet\.\n/)
+  assert.match(m.reviewerPrompt(fold(), input), /## Changes\n\n### app/, 'a turn entry: as before')
+})

@@ -416,6 +416,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   })
   sessions.setRpmTools(rpm.tools)
   sessions.setRpmEntryOf((id) => rpm.entryOf(id))
+  sessions.setRpmCopyProblem((id) => rpm.copyProblem(id))
   notifications.setQuiets((id) => rpm.quiets(id))
   // The executor's mark follows its run: check/review going on around an idle
   // session is work, not idleness (`SessionInfo.flow`).

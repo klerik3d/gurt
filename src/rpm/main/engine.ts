@@ -12,7 +12,10 @@
 //   check or a review that was cut by the restart, wait for an executor step.
 // - The review entry (requirements-rpm-review-entry §6): an executor that
 //   started without running its first message opens a run at once, on the
-//   merge-base with the default branch, with that message as the goal.
+//   merge-base with the default branch (or the PR's base), with that message
+//   (and the PR's title and description) as the goal. Before each review its
+//   bases must still be in the branch's history (`base-moved`, §11); your
+//   `rebase` recomputes them.
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import {
@@ -23,6 +26,7 @@ import {
   heldText,
   next,
   ownerOf,
+  prGoal,
   publishText,
   publishable,
   reviewerPrompt,
@@ -33,6 +37,8 @@ import {
   type Entry,
   type EntryOf,
   type NewEntry,
+  type PrRead,
+  type PrRef,
   type RanOn,
   type RepoTree,
   type ReplyAct,
@@ -80,6 +86,9 @@ export class Engine {
   private reviewers = new Map<string, { executor: string; key: string }>()
   /** executor → the plan hold its running reviewer was last seen with (the poll emits a change). */
   private plans = new Map<string, string | undefined>()
+  /** Copies whose RPM settings could not be written (`copied`), with why. Memory only: the session manager takes
+   *  such a copy back at once (`copyProblem`), so none outlives the call that made it. */
+  private copyFailures = new Map<string, string>()
   private subs: (() => void)[] = []
 
   constructor(
@@ -97,7 +106,7 @@ export class Engine {
     this.subs.push(
       s.onSettled((t) => void this.settled(t)),
       s.onDeleted((id) => void this.deleted(id)),
-      s.onCopied((from, to) => void this.copied(from, to)),
+      s.onCopied((from, to) => this.copied(from, to)),
       s.onEntry((id) => void this.guarded(id, 'entry', () => this.openReview(id))),
       this.clock.every(POLL_MS, () => this.poll())
     )
@@ -364,6 +373,7 @@ export class Engine {
   }
 
   private async deleted(id: string): Promise<void> {
+    this.copyFailures.delete(id)
     const of = this.reviewers.get(id)
     if (of) {
       this.reviewers.delete(id)
@@ -394,20 +404,41 @@ export class Engine {
     })
   }
 
-  private async copied(from: string, to: string): Promise<void> {
+  /**
+   * A draft copied (Duplicate, Recreate, Move): its config and entry choice, written durably within the event,
+   * before the copy is handed back. The copy can be started at once, and its start asks `entryOf`: an entry still
+   * on its way would let a review entry's goal run as a task (requirements-rpm-review-entry §6.4).
+   */
+  private copied(from: string, to: string): void {
     // Read now: Recreate deletes the source right after the event.
     const config = this.journals.config(from)
     const entry = this.journals.entry(from)
-    await this.journals
-      .serial(to, async () => {
-        await this.journals.writeConfig(to, config)
-        // The entry choice goes along, as a fresh one: its own id, not consumed (requirements-rpm-review-entry §6.4).
-        if (entry) await this.journals.writeEntry(to, { id: randomUUID(), start: entry.start })
-        // The copy has no run; announce its settings like `setConfig` does,
-        // so readers of every executor (`rpmOverview`) see them now.
-        this.journals.emit(to, 0)
-      })
-      .catch((err: unknown) => this.warn(`rpm: copy config ${from} → ${to}: ${String(err)}`))
+    try {
+      // The entry choice goes along, as a fresh one: its own id, not consumed.
+      this.journals.copyInto(
+        to,
+        config,
+        entry && { id: randomUUID(), start: entry.start, ...(entry.pr && { pr: entry.pr }) }
+      )
+    } catch (err) {
+      // The bus only logs a handler that throws: recorded, and the session manager asks for it right after the
+      // event (`copyProblem`) and takes the copy back, so a Duplicate, Move or Recreate fails with the source
+      // left as it was. What was written of the copy's settings goes: none are better than half of them.
+      this.copyFailures.set(to, errText(err))
+      this.warn(`rpm: copy config ${from} → ${to}: ${String(err)}`)
+      const dir = this.journals.dirOf(to)
+      try {
+        if (dir) fs.rmSync(dir, { recursive: true, force: true })
+      } catch (e) {
+        this.warn(`rpm: rm ${dir}: ${String(e)}`)
+      }
+      return
+    }
+    // A copy made again (DPM's retry) that lands is no longer a failed one.
+    this.copyFailures.delete(to)
+    // The copy has no run; announce its settings like `setConfig` does,
+    // so readers of every executor (`rpmOverview`) see them now.
+    this.journals.emit(to, 0)
   }
 
   private poll(): void {
@@ -501,6 +532,9 @@ export class Engine {
         return
       }
       case 'review': {
+        // A review entry's base must still be in the branch's history (§11): a rebase that dropped it would
+        // put upstream changes into the diff. Re-base or stop; a base that only advanced is not looked for.
+        if (await this.baseMoved(f, run)) return this.call(executor, live, 'base-moved')
         const e = await this.step(executor, live, {
           what: 'review',
           rule: run.rerun === 'review' ? 'rerun' : '6',
@@ -703,7 +737,8 @@ export class Engine {
         diffs: await Promise.all(run.base.map(async (b) => ({ repo: b.repo, ...(await this.ports.git.diff(f.ws, f.task, b.repo, b.commit, DIFF_MAX)) }))),
         check: hasChecks && lastCheck ? { ok: lastCheck.ok, runs: lastCheck.runs, ...(lastCheck.skipped && { skipped: true as const }) } : 'not-configured',
         verify: e.items ?? [],
-        full: e.full ?? true
+        full: e.full ?? true,
+        ...(run.manual && { against: againstOf(run, f.task) })
       }
       const prompt = reviewerPrompt(run, input)
       if (this.cancelled.has(e.key) || !this.isStep(executor, rec.n, e.key)) return // stopped while the diff was read
@@ -912,8 +947,35 @@ export class Engine {
 
     const notes: string[] = []
     let base: StartFields['base']
+    let pr: PrRead | undefined
     try {
-      const got = await this.reviewBase(f, repos, notes)
+      // Phase 2: the PR named in the field, read once, now (§6.1 step 4, §8.1). Any problem refuses the start
+      // with its reason in the chat (§11): the draft's form does not read it.
+      const input = entry.pr?.trim()
+      if (input) {
+        const read = this.ports.forge ? await this.ports.forge.readPr(f.ws, f.task, input, repos) : { error: 'Reading pull requests is not available here.' }
+        if ('error' in read) return refuse(`The pull request "${input}" cannot be reviewed: ${read.error}`)
+        pr = read
+        const why = prProblem(pr, f)
+        if (why) return refuse(why)
+        // …and its HEAD contains the PR's head commit (§11): a clone whose branch of that name holds other
+        // commits, or lags behind a later push, would be reviewed with the PR attached. Fetched first, so a
+        // clone that is only behind is told apart from one that lacks the commit.
+        if (pr.headOid) {
+          const fetched: { ok: boolean; detail?: string; missing?: true } = this.ports.forge ? await this.ports.forge.refreshBase(f.ws, f.task, pr.repo, pr.head) : { ok: true }
+          // A local commit that survived proves nothing about origin: a head branch origin no longer has is the
+          // §11 refusal. A fetch that failed on the way (offline) leaves the ancestry check to decide.
+          if (fetched.missing) {
+            return refuse(`\`${pr.head}\` is not on origin (${pr.repo}): the pull request's branch is gone, so there is nothing to continue.`)
+          }
+          const has = await this.ports.git.isAncestor(f.ws, f.task, pr.repo, pr.headOid).catch(() => undefined)
+          if (has !== true) {
+            const why = fetched.ok ? '' : ` (origin/${pr.head} not refreshed: ${fetched.detail ?? 'unknown error'})`
+            return refuse(`\`${pr.head}\` in ${pr.repo} does not contain the PR's head ${pr.headOid.slice(0, 7)}${why}: this clone does not continue the PR — its branch has other commits, or is behind the PR. Bring it to the PR's head (pull it), then start the review on a new draft.`)
+          }
+        }
+      }
+      const got = await this.reviewBase(f, repos, notes, pr)
       if ('refused' in got) return refuse(got.refused)
       base = got.base
     } catch (err) {
@@ -921,7 +983,8 @@ export class Engine {
       return refuse(`The review could not open: ${errText(err)}`)
     }
 
-    const rec = await this.journals.startRun(executor, { origin: 'manual', goal, entry: entry.id, base, config })
+    const fullGoal = pr ? prGoal(goal, pr) : goal
+    const rec = await this.journals.startRun(executor, { origin: 'manual', goal: fullGoal, ...(pr && { pr: prRef(pr) }), entry: entry.id, base, config })
     await consume()
     this.ports.sessions.hold(executor)
     const start = rec.entries[0]
@@ -929,23 +992,66 @@ export class Engine {
     await this.decide(executor)
   }
 
-  /** The review entry's bases (§6.3), or why there is none to review against; `notes` gets what was only degraded. */
-  private async reviewBase(f: SessionFacts, repos: string[], notes: string[]): Promise<{ base: StartFields['base'] } | { refused: string }> {
+  /** The review entry's bases (§6.3), or why there is none to review against; `notes` gets what was only
+   *  degraded. The PR's repo is diffed against the PR's base branch, the others against their default branch. */
+  private async reviewBase(f: SessionFacts, repos: string[], notes: string[], pr?: Pick<PrRef, 'repo' | 'base'>): Promise<{ base: StartFields['base'] } | { refused: string }> {
     const base: StartFields['base'] = []
     for (const repo of repos) {
-      const branch = await this.ports.git.defaultBranch(f.ws, f.task, repo)
+      const ofPr = pr?.repo === repo
+      const branch = ofPr ? pr.base : await this.ports.git.defaultBranch(f.ws, f.task, repo)
       const where = repos.length > 1 ? ` in ${repo}` : ''
       // An old clone's origin/<branch> may be behind (§6.3): fetch it first; on failure go on with what is there.
       const r = this.ports.forge ? await this.ports.forge.refreshBase(f.ws, f.task, repo, branch) : { ok: true }
       if (!r.ok) notes.push(`origin/${branch}${where} not refreshed: ${r.detail ?? 'unknown error'}`)
       const mb = await this.ports.git.mergeBase(f.ws, f.task, repo, branch)
       if ('error' in mb) return { refused: `No base to review against${where}: ${mb.error}` }
-      base.push(mb.empty ? { repo, commit: mb.commit, from: 'empty' } : { repo, commit: mb.commit, from: 'default-branch', ref: `origin/${branch}` })
+      base.push(mb.empty ? { repo, commit: mb.commit, from: 'empty' } : { repo, commit: mb.commit, from: ofPr ? 'pr-base' : 'default-branch', ref: `origin/${branch}` })
     }
     // Nothing to review (§11): a run would end in an empty mark, which states something false.
     for (const b of base) if ((await this.ports.git.diff(f.ws, f.task, b.repo, b.commit, 0)).files.length) return { base }
     const against = [...new Set(base.map((b) => (b.from === 'empty' ? 'an empty repository' : `\`${b.ref ?? b.commit}\``)))].join(', ')
     return { refused: `Nothing to review: \`${f.task}\` has no changes against ${against}.` }
+  }
+
+  /** A review entry's merge-base that a rebase dropped from the branch's history (§11). Only merge-bases are
+   *  looked at: a turn entry's checkpoint is no ancestor of HEAD by nature, and the empty tree of an unborn
+   *  repo is no commit (it never moves). Not applicable, or git failing, is not "moved". */
+  private async baseMoved(f: SessionFacts, run: RunState): Promise<boolean> {
+    for (const b of run.base) {
+      if (b.from !== 'default-branch' && b.from !== 'pr-base') continue
+      const r = await this.ports.git.isAncestor(f.ws, f.task, b.repo, b.commit).catch(() => undefined)
+      if (r === false) return true
+    }
+    return false
+  }
+
+  /**
+   * Re-base (requirements-rpm-review-entry §11), on your command only: recompute the review entry's bases
+   * (§6.3, the ref refreshed first) and journal them as your `base` entry; the next review is full.
+   * Refused — a throw, nothing journaled — for a run that is not a review entry, while a step runs, or when
+   * there is no base or nothing to review against the new one.
+   */
+  async rebase(executor: string): Promise<void> {
+    await this.journals.serial(executor, async () => {
+      const live = this.journals.live(executor)
+      if (!live) throw new Error(this.journals.last(executor) ? 'The run is over.' : 'There is no review run for this session.')
+      const run = live.state
+      if (!run.manual) throw new Error('Re-base is for a run that reviews a branch (Start: review).')
+      if (run.step) throw new Error('A step is running: re-base once it is done, or stop the run.')
+      const f = this.ports.sessions.info(executor)
+      if (!f) throw new Error('No such session.')
+      const notes: string[] = []
+      const got = await this.reviewBase(f, run.base.map((b) => b.repo), notes, run.pr)
+      if ('refused' in got) throw new Error(got.refused)
+      const e = (await this.append(executor, live, { by: 'you', kind: 'base', base: got.base, ...(notes.length && { comment: notes.join('\n') }) })) as EntryOf<'base'>
+      this.ports.sessions.chatLine(executor, chatLines.rebased(fold(live.rec.entries), e, notes))
+    })
+    await this.boundary(executor)
+  }
+
+  /** Why RPM's copy of a draft's settings failed (`copied`); undefined when it landed or was no copy. */
+  copyProblem(sessionId: string): string | undefined {
+    return this.copyFailures.get(sessionId)
   }
 
   /** Stop the executor's container with confirmation; a throw counts as unconfirmed. */
@@ -1042,9 +1148,37 @@ function calledText(run: RunState, why: CallReason, yours: number): string {
     'executor-blocked': 'executor blocked',
     'reviewer-failed': 'reviewer failed',
     'check-error': 'check could not run',
-    'review-held': heldText(run)
+    'review-held': heldText(run),
+    'base-moved': "the base left the branch's history — re-base or stop"
   }
   return `Review waits for you · ${tail[why]}`
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/**
+ * The PR a review entry's start refuses (§11): its repository is not mounted for write, or the scope is not its
+ * head branch, so the clone does not continue it.
+ */
+function prProblem(pr: PrRef, f: SessionFacts): string | undefined {
+  if (!f.writeRepos.includes(pr.repo)) return `The pull request's repository "${pr.repo}" is not mounted for write.`
+  if (f.task !== pr.head) {
+    return `The scope \`${f.task}\` is not the PR's head branch \`${pr.head}\`, so its clone does not continue the PR. Start the review in a scope named \`${pr.head}\` (rename this one, or create it).`
+  }
+  return undefined
+}
+
+/** The PR's identity, as `start.pr` keeps it: the read without its description and read time. */
+function prRef(pr: PrRead): PrRef {
+  const { body: _b, readAt: _r, ...ref } = pr
+  return ref
+}
+
+/** What each repo's diff is against, for the reviewer (§7.1): a review entry's merge-bases and empty trees. */
+function againstOf(run: RunState, head: string): NonNullable<ReviewerInput['against']> {
+  return run.base.flatMap((b) =>
+    b.from === 'empty' ? [{ repo: b.repo, head, commit: b.commit }]
+    : (b.from === 'default-branch' || b.from === 'pr-base') && b.ref ? [{ repo: b.repo, head, ref: b.ref, commit: b.commit }]
+    : []
+  )
+}

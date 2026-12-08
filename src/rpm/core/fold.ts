@@ -10,6 +10,8 @@
 //   reviews made since you lifts a budget call). Neither does a `publish`.
 // - A hold after a review (`review-held`) is lifted only by resume, stop, or
 //   `afterReview: 'continue'` (requirements-rpm-review-entry §5.3).
+// - A `base` entry (your re-base, §11) replaces the bases and marks the last
+//   review stale: the next review is full.
 // - Findings are numbered F1, F2… in the order reviews raise them.
 import { move, ownerOf, tracked } from './machine'
 import type { Act, Actor, Entry, Finding, HistoryItem, RunState } from './model'
@@ -254,6 +256,13 @@ function apply(run: RunState, e: Entry): void {
       run.called = e.why
       // Once per review: the next hold waits for a newer one.
       if (e.why === 'review-held' && run.lastReview) run.heldAt = run.lastReview.n
+      break
+    case 'base':
+      // Re-base (requirements-rpm-review-entry §11): the diff is against new commits, so the last review
+      // judged another change — the next review is full (rule 6). Its number stays (the hold 4½ and the
+      // labels count reviews), and so does its tree: publishing asks whether what was reviewed is the PR's head.
+      run.base = e.base
+      if (run.lastReview) run.lastReview = { ...run.lastReview, stale: true }
       break
     case 'publish':
       run.publishing = [...(run.publishing ?? []), e.key]

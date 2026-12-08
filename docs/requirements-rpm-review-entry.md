@@ -1,6 +1,6 @@
 # Requirements: RPM review entry — reviewing a ready branch or PR
 
-Status: **phases 1 and 4 built**, phases 2, 3 planned (§16) · Target: gurt Electron app (this repo)
+Status: **phases 1, 2 and 4 built**, phase 3 planned (§16) · Target: gurt Electron app (this repo)
 
 This document is a work order for an implementing agent. Read
 `architecture.md` first, then the RPM sources under `src/rpm/` (the review
@@ -1199,8 +1199,8 @@ and keeps the intent. One subsection per phase.
 - **Later runs carry the goal (§14)** already in phase 1, because it is the
   same line of `runReview`. `latestGoal` takes the last `start.goal` among the
   earlier runs. Empty task texts are dropped before the prompt.
-- **`entry.json`** holds `{ id, start, consumed? }` in phase 1; `pr` and
-  `resolved` come with phase 2. `Rpm.setEntry(executor, { start })` keeps the
+- **`entry.json`** holds `{ id, start, consumed? }` in phase 1; `pr` comes
+  with phase 2 (`resolved` was dropped there, see Phase 2). `Rpm.setEntry(executor, { start })` keeps the
   id it has. `Rpm.entry` answers only for executors. On `session.copied`, RPM
   reads the source's config and entry at the event, before anything is
   queued, because Recreate deletes the source right after it. This also moved
@@ -1292,3 +1292,174 @@ and keeps the intent. One subsection per phase.
   - The *proposal* to seed `hold` when a PR is entered waits for phase 2.
 - **Not reachable yet.** Nothing writes `start.pr` before phase 2, so Publish
   stays hidden in the app. The engine tests give the journal a PR on disk.
+  (Reachable since phase 2: see there.)
+
+### Phase 2: the PR field (base, description, head branch)
+
+- **github MCP.** Nothing new: `get_pull_request` and `readPullRequest` came
+  with phase 4, which needed the head commit. `MCP_DEFS` already lists it.
+- **`ForgePort.readPr(ws, task, input, repos)`.** `task` is required: a draft
+  has a scope, if not a clone.
+  - The parser is `parsePrInput` (`rpmPorts/forge.ts`): `#123`, `123`, or
+    `http(s)://<host>/<owner>/<name>/pull/<n>[/…]`. Anything else is a text for
+    the field.
+  - `createForgePort(server?, reposOf?)` takes the workspace's repos (from
+    `workspace.json`) as a second injectable, so the binding is tested without
+    a store.
+  - A URL binds to the write repo whose `canonicalRepoId` has the same host
+    and `owner/name` (case-insensitive).
+  - An ssh remote's host may be an alias (`git@github.com-work:o/app`): it is
+    resolved with `ssh -G <alias>` (the user's ssh config; nothing connects),
+    so a URL matches it and gh is sent to the real host. An https remote is
+    taken as it is.
+  - The tools' `repo` always names the host (`github.com/o/app` too): the
+    repo's credential may set `GH_HOST` to the remote's host, which is the
+    alias for an aliased remote.
+  - A repo path that is not exactly `owner/name` is refused. A local repo is
+    refused before any tool call.
+  - The tool runs in the clone when there is one, else in the workspace dir;
+    it always names the repository (`-R`).
+  - Refusals, as §8.1: a URL of no write repo, a local repo, a PR that is not
+    `OPEN` (the *proposal* is taken: "nothing to finish"), a fork
+    (`isCrossRepository`), and the read's error text.
+- **Deviation: the PR is read once, at the start, not on the draft.** §8.1
+  and §9.1 describe a field that resolves while you type, with a preview of
+  the PR and the scope-name check (and its rename/move action) on the draft.
+  That was built first and dropped: it gave the form a state of its own that
+  main had not stored yet, and every reader of the draft (Duplicate, Move,
+  Recreate, Run, an operator) raced it. The intent is kept, with the
+  check moved to where the data is:
+  - The field is plain text, stored in `entry.json` as typed (`pr`) through
+    `rpmSetEntry({ pr })`, one write per edit. Nothing is read and nothing is
+    shown under it; its info dot says what the start will do with it.
+  - Every check the draft would have made is made by the start and, when it
+    fails, refuses with the reason as the entry's chat line (the entry is
+    consumed, the goal never runs as a task). The user fixes it (renames or
+    creates the scope, pulls the branch) and starts a new draft — Recreate
+    gives one with the same prompt and entry.
+  - No preview, no rename/move/create-scope actions in the form, and no
+    cross-scope Duplicate.
+  - `setEntry` and review-off keep `pr`. Duplicate/Recreate carry it, with a
+    fresh id.
+- **The start (§6.1 step 4).**
+  - It reads the PR with the text as typed (`entry.pr`), so a `#123` binds to
+    the first write repo at the start.
+  - Refused with a line, entry consumed:
+    - a read that fails, for any reason: the PR is merged, closed or a fork,
+      the field names no PR of these repos, a local repo, or GitHub could not
+      be read ("The pull request "#7" cannot be reviewed: <why>");
+    - the PR's repo not mounted for write;
+    - the scope not named after `pr.head` ("Start the review in a scope
+      named `<head>`");
+    - a head branch origin no longer has: `refreshBase` reports `missing`
+      when git answers "couldn't find remote ref". A head commit that
+      survived in the clone proves nothing about origin;
+    - a HEAD that does not contain the PR's `headOid`, after fetching
+      `origin/<head>` (§11, "a clone that did not continue it"): a branch of
+      that name with other commits, or one behind the PR.
+  - A fetch that got no answer (offline) refuses nothing by itself: the
+    ancestry check decides, and the start line notes the failed refresh.
+  - The PR's repo takes `pr-base` (`origin/<pr.base>`, refreshed first); the
+    others `default-branch`. `start.pr` is the `PrRef` part; the description
+    lives in `start.goal`.
+- **The goal** is `prGoal(goal, pr)` (`texts.ts`): the user's text, a blank
+  line, then the §7.1 block. The description is introduced by "The PR's
+  description, as its author wrote it:", or replaced by "(the PR has no
+  description)". With an empty goal, the block alone.
+- **`ReviewerInput.against`** is `{ repo, head, ref?, commit }[]`. `head` (the
+  scope's branch) is added, because the line names it. `ref` is absent for an
+  unborn repo, which reads "Everything on `<head>`: the repository has no
+  commit yet". It is given for every review-entry run, phase 1's too.
+- **`base-moved` (§11).** `decide` checks before writing a review step.
+  - Only bases with `from` `default-branch` or `pr-base` are checked. The
+    empty tree is skipped, as specified.
+  - A turn entry's bases are never checked: a checkpoint is a snapshot commit
+    on top of HEAD, not an ancestor of it, so the check would always fail.
+  - `GitPort.isAncestor` answers undefined (not applicable) for something
+    that is not a commit (`cat-file -t`), a commit the clone lacks, or an
+    unborn HEAD. A git failure counts as not moved.
+  - The call is lifted like any other by your entries. Continue therefore
+    calls again until you re-base or stop, which is why the status line offers
+    **Re-base** and **Stop**, not Continue. The scope slot shows it red.
+- **`rebase`.** It is an `RpmCommand`, so the status button and `rpmCommand`
+  carry it, but it is journaled as your `base` entry, never as a `command`.
+  - `Engine.rebase` recomputes §6.3: refs refreshed, `run.pr.base` for the
+    PR's repo. The PR is not re-read, because a retarget is not watched.
+  - Refused (a throw, nothing journaled): a run a turn opened, a step
+    running, no base, or nothing to review against the new base.
+  - Chat line `chatLines.rebased`: "re-based — against origin/main @ abc1234".
+  - The on-demand path for a base that only advanced is the ⋯ menu's
+    "Re-base on the latest base branch", shown for review-entry runs.
+- **Fold of `base`.** It replaces `run.base`. It does not clear `lastReview`,
+  as the *proposal* said: it marks it `stale`, and rule 6 takes a stale review
+  as changed code, so the next review is full. Its `n` stays, so the hold
+  (4½) and the labels keep counting reviews. Its `tree` stays too, because
+  publishing asks whether the reviewed tree is the PR's head; a re-base
+  changes nothing there. As your entry it lifts calls, except a hold.
+- **Branch names in any script.** A PR's base may be `release/été`.
+  `git_fetch` and `GitPort` (`defaultBranch`, `mergeBase`) take any name git
+  takes under `refs/heads/` (`safeBranchName`, `git/isolated.ts`), not an
+  ASCII allowlist. Names that read as an option (`-…`), a refspec (`:`), a
+  range (`..`) or a path escape are still refused.
+  - `safeRefName`, shared with DPM, follows git on dots: only the whole name
+    may not end in one, so `release./v2` passes. On Windows a component's
+    trailing dot is still refused, because the path would drop it and alias
+    another ref.
+- **UI.**
+  - The PR field is in `rpm/ui/Entry.tsx`, under the Start switch while
+    *review* is picked: a plain input, each edit stored in main. It shows
+    what was typed in this pane, else main's entry (a copied draft's entry
+    shows when it arrives).
+  - The form's writes (Start, After review, the PR field) are tracked per
+    draft, outside the pane, in the order sent (`trackStore`).
+    `settleReviewEntry` waits for them, so Duplicate (from any menu) and Run
+    read what was picked, not what main held before it.
+  - A write main refuses (a text over 2000 characters, a disk error) is not
+    taken as saved: it is remembered per draft until that choice is written
+    again, the form shows it as Run's reason, and `settleReviewEntry` throws
+    it, so a Run or Duplicate waiting for the write fails instead of acting
+    on the choice main still holds. A refused Start or After-review pick is
+    read back from main, and lasts only until the chips show main's choice;
+    a refused PR text keeps what was typed and lasts until it is written
+    again.
+  - Run takes an empty goal when the PR field holds text (the PR gives one;
+    if it cannot be read, the start says so). Run waits until the draft's
+    review settings and entry are read (`ready`); a failed read shows as the
+    reason. While Run is under way the chips and the field are disabled.
+- **The copy is synchronous.** On `session.copied` RPM writes the copy's
+  config and entry durably within the event (`Journals.copyInto`, sync
+  fsync'd writes of two small files), before `duplicateSession` returns.
+  Written asynchronously, a copy started at once (a fast local launch) could
+  ask `entryOf` before its entry existed, and run a review entry's goal as a
+  task. The draft form also keeps Run disabled until the draft's review
+  settings and entry are read (`ready`); a failed read shows as the reason.
+  - The bus only logs a failing handler, so an I/O error in RPM's copy
+    cannot fail the copy by itself. The engine records the failure for the
+    copy (`Rpm.copyProblem`) and removes what it had written of it. The
+    session manager asks right after `session.copied`, in every copy path
+    (`drafts.copied`: Duplicate, Move, Recreate, the operator's move, DPM's
+    fix draft): a failed copy is deleted at once and the call fails, before
+    anything deletes the source. Recreate and the moves keep the source as
+    it was. The check is synchronous with the copy's creation, before its
+    record is persisted, so no failed copy outlives a restart (the record is
+    memory only). DPM's retry of a draft it finds by key is checked the same
+    way: a found draft that still does not get the settings is taken back and
+    DPM records the fix draft as not made (its next try drafts anew).
+  DPM still copies its delivery config asynchronously on the same event.
+  That is outside this document, and less urgent: DPM acts only after a turn
+  settles.
+- **Started as.** `startedAs(journal)` (`labels.ts`) gives "Started as a review
+  of feature/x against origin/main · PR #123", from `start` alone. It is shown
+  under the status line with the PR's title. "of <branch>" appears only with
+  a PR: a plain review entry does not journal its branch.
+- **Not done.** The *proposal* to seed `afterReview: hold` when a PR is entered
+  (§9.1) was left out: the After review chips are right beside the field, and
+  a silent switch would override a choice the user may already have made.
+- **Masking.** Nothing was added, as §14 decided. The goal, with the PR's
+  title and description, reaches the agents only inside the reviewer prompt
+  and the executor messages. Those are masked at the ACP connection's barrier
+  (`sessions/connection.ts`) when masking is on.
+- **Publish is reachable now.** A PR read at the start writes `start.pr`, so
+  the hold bar's **Publish to PR…** shows. The engine test runs it end to end:
+  field → start → hold → the real Review tab rendered with Publish → a post to
+  that PR's number.

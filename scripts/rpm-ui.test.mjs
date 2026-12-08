@@ -25,7 +25,8 @@ await bundle({
     contents: `
       export * from ${src('src/rpm/ui/index.ts')}
       export { ReviewTabView } from ${src('src/rpm/ui/ReviewTab.tsx')}
-      export { entryLine, inFilter, publishLine, sortFindings, STATUS_BUTTON } from ${src('src/rpm/ui/labels.ts')}
+      export { entryLine, inFilter, publishLine, sortFindings, startedAs, STATUS_BUTTON } from ${src('src/rpm/ui/labels.ts')}
+      export { saveProblem, settleReviewEntry, trackStore } from ${src('src/rpm/ui/Entry.tsx')}
       export { fold, view, DEFAULT_CONFIG, findingsMarkdown } from ${src('src/rpm/core/index.ts')}
       export { createElement } from 'react'
       export { renderToStaticMarkup } from 'react-dom/server'
@@ -359,4 +360,92 @@ test('the Start switch with review: the After review chips write afterReview', (
   assert.match(html, /chip-btn ">go on<\/button><button type="button" class="chip-btn on">hold</)
   const fix = render(h(m.EntrySwitch, { entry: { shown: true, review: false, problem: undefined, afterReview: undefined }, onPick: () => {}, onAfter: () => {} }))
   assert.doesNotMatch(fix, /After review/)
+})
+
+// --- phase 2: the PR field, re-base, the entry point (requirements-rpm-review-entry §9) ----------------
+
+test('the PR field: shown with review only, as typed; not read here, so it adds nothing to the Run gate', () => {
+  const problem = fakeHost().host.reviewerProblem
+  const gate = (entry) => m.reviewEntry({ writes: true, config: CFG, entry, reviewerProblem: problem })
+  const ok = gate({ id: 'n1', start: 'review', pr: '#7' })
+  assert.equal(ok.problem, undefined)
+  assert.equal(ok.pr, '#7')
+  assert.equal(gate({ id: 'n1', start: 'fix', pr: '#7' }).pr, undefined, 'fix: no PR')
+  const html = render(h(m.EntrySwitch, { entry: ok, onPick: () => {}, onPr: () => {}, prText: '#8' }))
+  assert.match(html, /class="seclabel">Pull request</)
+  assert.match(html, /value="#8"/, 'what this pane typed')
+  assert.match(render(h(m.EntrySwitch, { entry: ok, onPick: () => {}, onPr: () => {} })), /value="#7"/, 'else main\'s')
+  assert.doesNotMatch(render(h(m.EntrySwitch, { entry: { ...ok, review: false }, onPick: () => {}, onPr: () => {} })), /Pull request/, 'only with review')
+})
+
+test('base-moved: Re-base and Stop; the re-base and the entry point in words', () => {
+  const base = { live: true, config: CFG, findings: [], journal: [] }
+  assert.deepEqual(m.statusLine({ ...base, status: { reviewsSinceYou: 0, phase: 'called', why: 'base-moved', items: [] } }), {
+    text: "Waiting for you · the base is no longer in the branch's history",
+    buttons: ['rebase', 'stop']
+  })
+  assert.deepEqual(m.STATUS_BUTTON.rebase, { label: 'Re-base', cmd: 'rebase' })
+  const e = (body) => m.entryLine({ seq: 1, at: 'x', by: 'you', ...body })
+  assert.equal(e({ kind: 'base', base: [{ repo: 'app', commit: 'abcdef0123', from: 'pr-base', ref: 'origin/main' }] }), 're-based · against origin/main @ abcdef0')
+  assert.equal(e({ kind: 'call', why: 'base-moved' }), 'you are called · base-moved')
+
+  const held = heldState()
+  assert.equal(m.startedAs(held.journal), 'Started as a review of feature/export against origin/main · PR #7')
+  assert.equal(m.startedAs(heldState({ pr: false }).journal), 'Started as a review against origin/main')
+  assert.equal(m.startedAs(runV().journal), undefined, 'a turn entry')
+  const html = render(h(m.ReviewTabView, { executor: 'e1', data: { loaded: true, state: held, runs: RUNS, config: held.config, error: undefined }, onRun: () => {} }))
+  assert.match(text(html), /Started as a review of feature\/export against origin\/main · PR #7 · Export/)
+})
+
+const settle = () => new Promise((r) => setImmediate(r))
+
+test('the form\'s writes are waited for, in order, also those of a pane that is gone: Duplicate right after a pick (review F12, F19)', async () => {
+  const deferred = () => {
+    let ok
+    const p = new Promise((r) => (ok = r))
+    return { p, ok }
+  }
+  assert.equal(await m.settleReviewEntry('gone'), undefined, 'nothing sent: nothing to wait for')
+  const first = deferred()
+  const second = deferred()
+  m.trackStore('gone', 'pr', first.p) // the leave's flush: #8
+  m.trackStore('gone', 'start', second.p)
+  let settled = false
+  const s = m.settleReviewEntry('gone').then(() => (settled = true))
+  await settle()
+  assert.equal(settled, false)
+  second.ok()
+  await settle()
+  assert.equal(settled, false, 'every store sent before, in order')
+  first.ok()
+  await s
+  assert.equal(settled, true)
+  let again = false
+  await m.settleReviewEntry('gone').then(() => (again = true))
+  assert.equal(again, true, 'landed stores are not waited for again')
+})
+
+test('a refused write is not taken as saved: Run and Duplicate fail with why until that choice is written again (review F1)', async () => {
+  assert.equal(m.saveProblem('d1'), undefined)
+  await m.trackStore('d1', 'pr', Promise.reject(new Error('The pull request is a URL or #number.')))
+  assert.equal(m.saveProblem('d1'), 'The review choice was not saved (The pull request is a URL or #number.): change it again.')
+  await assert.rejects(m.settleReviewEntry('d1'), /was not saved \(The pull request is a URL or #number\.\)/)
+  // Another choice written does not make it moot; the same one written again does.
+  await m.trackStore('d1', 'start', Promise.resolve())
+  await assert.rejects(m.settleReviewEntry('d1'), /not saved/)
+  await m.trackStore('d1', 'pr', Promise.resolve())
+  assert.equal(m.saveProblem('d1'), undefined)
+  assert.equal(await m.settleReviewEntry('d1'), undefined)
+  // A Run waiting for a pick that is then refused fails too, instead of starting the choice main still holds.
+  let refuse
+  void m.trackStore('d2', 'start', new Promise((_, r) => (refuse = r)))
+  const run = m.settleReviewEntry('d2')
+  refuse(new Error('EIO: i/o error'))
+  await assert.rejects(run, /EIO: i\/o error/)
+})
+
+test('while Run is under way nothing in the switch can change what it starts (review F15)', () => {
+  const entry = m.reviewEntry({ writes: true, config: CFG, entry: { id: 'n1', start: 'review', pr: '#7' }, reviewerProblem: () => undefined })
+  const html = render(h(m.EntrySwitch, { entry, onPick: () => {}, onAfter: () => {}, onPr: () => {}, disabled: true }))
+  assert.equal((html.match(/disabled=""/g) ?? []).length, 5, 'fix, review, go on, hold, and the PR field')
 })

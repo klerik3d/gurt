@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, FileChange, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CheckRun, FileChange, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -113,6 +113,12 @@ export interface GitPort {
    * tree (`empty: true`, its id in `commit`); a missing `origin/<branch>` or no common history, an error.
    */
   mergeBase(ws: string, task: string, repo: string, branch: string): Promise<{ commit: string; empty?: true } | { error: string }>
+  /**
+   * `merge-base --is-ancestor <commit> HEAD` (requirements-rpm-review-entry §11): is the commit still in the
+   * branch's history? Undefined = not applicable: an unborn HEAD, or a commit the clone does not have as one
+   * (the empty tree). Never throws for those.
+   */
+  isAncestor(ws: string, task: string, repo: string, commit: string): Promise<boolean | undefined>
   /** Diff of the working tree (untracked files included) against the base commit. Cut to maxChars per repo. */
   diff(
     ws: string,
@@ -142,8 +148,16 @@ export interface NotifyPort {
 
 /** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */
 export interface ForgePort {
-  /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). Never throws. */
-  refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string }>
+  /**
+   * The PR field, read once at the start (requirements-rpm-review-entry §8.1): parse `input` — `#123` or `123`
+   * (the PR of `repos[0]`), or a PR URL that must name one of `repos` — and read the PR through
+   * `get_pull_request`. An error for: a local repo, a URL that names none of `repos`, a PR that is not open,
+   * a PR from a fork, and any read error. Never throws.
+   */
+  readPr(ws: string, task: string, input: string, repos: string[]): Promise<PrRead | { error: string; refused?: true }>
+  /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). `missing`: origin
+   *  answered that it has no such branch (not a fetch that failed on the way). Never throws. */
+  refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string; missing?: true }>
   /** The PR's state (`OPEN`, `CLOSED`, `MERGED`) and head commit now, re-read before publishing (§8.2).
    *  Never throws. */
   prHead(ws: string, task: string, pr: PrRef): Promise<{ state: string; headOid: string } | { error: string }>

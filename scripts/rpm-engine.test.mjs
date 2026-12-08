@@ -58,10 +58,13 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     last: {},
     listeners: { settled: new Set(), deleted: new Set(), copied: new Set(), entry: new Set() },
     // The review entry's git and forge (requirements-rpm-review-entry §6.3).
-    mergeBase: /** @type {{ commit?: string, empty?: true, error?: string }} */ ({ commit: 'ba5e00' }),
-    refresh: /** @type {{ ok: boolean, detail?: string }} */ ({ ok: true }),
+    mergeBase: /** @type {{ commit?: string, empty?: true, error?: string } | ((repo: string, branch: string) => { commit?: string, empty?: true, error?: string })} */ ({ commit: 'ba5e00' }),
+    refresh: /** @type {{ ok: boolean, detail?: string, missing?: true } | ((repo: string, branch: string) => { ok: boolean, detail?: string, missing?: true })} */ ({ ok: true }),
     emptyDiff: false,
+    ancestor: /** @type {(repo: string, commit: string) => boolean | undefined} */ (() => true),
     prHead: /** @type {{ state: string, headOid: string } | { error: string }} */ ({ state: 'OPEN', headOid: 'c0ffee' }),
+    /** The PR field's read (phase 2): a result, or a function of the input (it may return a promise). */
+    readPr: /** @type {any} */ ({ error: 'no pull request here' }),
     posts: /** @type {unknown[]} */ ([]),
     ticks: new Set(),
     turns: 0,
@@ -150,7 +153,12 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       defaultBranch: async () => 'main',
       async mergeBase(_ws, _task, repo, branch) {
         log('mergeBase', { repo, branch })
-        return w.mergeBase
+        return typeof w.mergeBase === 'function' ? w.mergeBase(repo, branch) : w.mergeBase
+      },
+      // A review entry's base still in the branch's history (§11); `w.ancestor` answers per commit.
+      async isAncestor(_ws, _task, repo, commit) {
+        log('isAncestor', { repo, commit })
+        return w.ancestor(repo, commit)
       },
       async diff(_ws, _task, _repo, base, maxChars) {
         log('diff', { base, maxChars })
@@ -194,9 +202,13 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     },
     notify: { notify: (n) => w.notes.push(n) },
     forge: {
+      async readPr(_ws, _task, input, repos) {
+        log('readPr', { input, repos })
+        return typeof w.readPr === 'function' ? w.readPr(input, repos) : w.readPr
+      },
       async refreshBase(_ws, _task, repo, branch) {
         log('refreshBase', { repo, branch })
-        return w.refresh
+        return typeof w.refresh === 'function' ? w.refresh(repo, branch) : w.refresh
       },
       // Publishing (requirements-rpm-review-entry §8.2, phase 4).
       async prHead(_ws, _task, pr) {
@@ -1451,4 +1463,324 @@ test('afterReview is a setting: checked, and switching to continue lifts the hol
   await w.rpm.setConfig('e1', { afterReview: 'continue' })
   assert.equal(w.phase(await w.until((s) => s.status.phase === 'passed', 'the mark')), 'passed')
   assert.equal(w.ops('send').length, 1)
+})
+
+// --- the PR field (requirements-rpm-review-entry, phase 2) ----------------------------------------
+
+/** The Review tab, bundled for real: what the app renders for a state the engine produced. */
+const uiFile = path.join(tmp, 'ui.mjs')
+await bundle({
+  stdin: {
+    contents: [
+      `export { ReviewTabView } from ${S('src/rpm/ui/ReviewTab.tsx')}`,
+      `export { RpmHostProvider } from ${S('src/rpm/ui/host.tsx')}`,
+      `export { createElement } from 'react'`,
+      `export { renderToStaticMarkup } from 'react-dom/server'`
+    ].join('\n'),
+    resolveDir: ROOT,
+    loader: 'tsx'
+  },
+  jsx: 'automatic',
+  banner: { js: "import { createRequire as __gurtRequire } from 'node:module'; const require = __gurtRequire(import.meta.url);" },
+  outfile: uiFile
+})
+const ui = await import(pathToFileURL(uiFile).href)
+/** The Review tab's markup for this state, with a host that does nothing. */
+function renderTab(state) {
+  const h = ui.createElement
+  const host = {
+    api: { rpmRuns: async () => [], rpmState: async () => undefined, rpmConfig: async () => state.config, onRpm: () => () => {} },
+    openFile: () => {}, openChat: () => {}, confirm: async () => true, reviewerProblem: () => undefined,
+    InfoDot: () => null, ReviewerFields: () => null
+  }
+  const runs = [{ run: state.run, startedAt: '', result: 'live', findings: state.findings.length, reviews: 1 }]
+  return ui.renderToStaticMarkup(h(ui.RpmHostProvider, { host }, h(ui.ReviewTabView, { executor: 'e1', data: { loaded: true, state, runs, config: state.config, error: undefined }, onRun: () => {} })))
+}
+
+/** The PR as the start reads it: the ref, its description, when it was read. */
+const READ = { ...PR, headOid: 'c0ffee', body: 'Adds CSV export.\nStreams rows.', readAt: '2026-12-08T10:00:00Z' }
+const PR_BLOCK = "---\nPull request #7: Export (o/app, main ← feature/export)\nThe PR's description, as its author wrote it:\nAdds CSV export.\nStreams rows."
+
+/**
+ * A draft executor in the scope named after the PR's head picks *review*, types the PR field, then starts.
+ * @param {any} w
+ * @param {{ goal?: string, pr?: string, read?: any, task?: string, config?: Record<string, unknown>, fire?: boolean }} [o]
+ */
+async function prEntry(w, { goal = GOAL, pr = '#7', read = READ, task = 'feature/export', config = {}, fire = true } = {}) {
+  w.facts.e1 = { ...w.facts.e1, task, state: 'draft', startPrompt: goal }
+  w.readPr = read
+  await w.boot()
+  await w.rpm.setConfig('e1', { ...CFG, ...config })
+  await w.rpm.setEntry('e1', { start: 'review', pr })
+  w.facts.e1.state = 'started'
+  if (fire) for (const fn of w.listeners.entry) fn('e1')
+}
+
+test('PR review entry: the PR base is the diff base, its title and description join the goal, the PR is in start; held, Publish appears and posts to it', async () => {
+  const w = world('pr-open', { checks: [], reviewer: [{ findings: [['major', 'one']] }] })
+  await prEntry(w, { config: { afterReview: 'hold' } })
+  assert.deepEqual(w.rpm.entry('e1').pr, '#7', 'the draft keeps the text only')
+  const s = await w.rest()
+  assert.equal(s.status.why, 'review-held')
+  const start = s.journal[0]
+  assert.deepEqual(start.pr, { ...PR, headOid: 'c0ffee' }, 'the ref only: the description lives in the goal')
+  assert.equal(start.goal, `${GOAL}\n\n${PR_BLOCK}`)
+  assert.deepEqual(start.base, [{ repo: 'app', commit: 'ba5e00', from: 'pr-base', ref: 'origin/main' }])
+  assert.deepEqual(w.ops('readPr').map((c) => c.input), ['#7'], 'read once, at the start')
+  // The head is fetched to check the clone continues it (§11), then the PR's base for the merge-base.
+  assert.deepEqual(w.ops('refreshBase').map((c) => c.branch), ['feature/export', 'main'])
+  assert.deepEqual(w.ops('isAncestor').map((c) => c.commit), ['c0ffee', 'ba5e00'], 'the PR head at the start, then the base before R1')
+  assert.deepEqual(w.ops('mergeBase'), [{ op: 'mergeBase', repo: 'app', branch: 'main' }])
+  const prompt = w.ops('createReviewer')[0].prompt
+  assert.match(prompt, /## Task\n\nExport to CSV; must handle 1M rows\.\n\n---\nPull request #7/)
+  assert.match(prompt, /## Changes\n\nChanges on `feature\/export` against `origin\/main` \(merge-base `ba5e00`\)\.\n/)
+  assert.equal(entryLines(w)[0].more, 'review started — against origin/main @ ba5e00 · PR #7')
+  // Phase 4's publish, now on the PR the field named: the Publish button shows, and posts to #7.
+  assert.deepEqual(s.pr, start.pr)
+  const html = renderTab(s)
+  assert.match(html, />Publish to PR…</)
+  assert.match(html, /Started as a review of feature\/export against origin\/main · PR #7/)
+  await w.rpm.verdict('e1', 'F1', 'must')
+  w.emptyDiff = true
+  await w.rpm.publish('e1', 1)
+  assert.deepEqual(w.ops('prHead'), [{ op: 'prHead', number: 7 }])
+  assert.equal(w.ops('publishReview')[0].number, 7)
+  assert.match(w.state().journal.find((e) => e.kind === 'publish').pr, /pull\/7$/)
+  assert.deepEqual(w.errors, [])
+})
+
+test('PR review entry: an empty goal is the PR block alone', async () => {
+  const w = world('pr-empty-goal', { checks: [], reviewer: [{}] })
+  await prEntry(w, { goal: '' })
+  const s = await w.rest()
+  assert.equal(s.journal[0].goal, PR_BLOCK)
+  assert.equal(entryLines(w)[0].text, PR_BLOCK)
+})
+
+test('PR review entry: refused when the PR cannot be read or reviewed, or the scope is not its head branch', async () => {
+  const w = world('pr-wrong-scope', { checks: [] })
+  await prEntry(w, { task: 't' })
+  await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(w.rpm.runs('e1'), [])
+  assert.match(entryLines(w)[0].more, /^The scope `t` is not the PR's head branch `feature\/export`/)
+  assert.equal(entryLines(w)[0].text, GOAL)
+
+  for (const [name, error] of [
+    ['pr-merged', 'Pull request #7 is merged: there is nothing to finish.'],
+    ['pr-offline', 'gh: could not resolve host github.com']
+  ]) {
+    const v = world(name, { checks: [] })
+    await prEntry(v, { read: { error } })
+    await poll(() => v.rpm.entry('e1').consumed, 'the entry is consumed')
+    assert.deepEqual(v.rpm.runs('e1'), [])
+    assert.equal(entryLines(v)[0].more, `The pull request "#7" cannot be reviewed: ${error}`)
+    assert.deepEqual(v.ops('send'), [], 'the goal never runs as a task')
+  }
+
+  const u = world('pr-not-writable', { checks: [] })
+  await prEntry(u, { read: { ...READ, repo: 'lib', name: 'lib' } })
+  await poll(() => u.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.match(entryLines(u)[0].more, /repository "lib" is not mounted for write/)
+})
+
+test('PR review entry in a multi-repo scope: the PR\'s repo diffs against the PR base, the others against their default branch', async () => {
+  const w = world('pr-multi', { checks: [], reviewer: [{}] })
+  w.facts.e1.writeRepos = ['app', 'lib']
+  w.mergeBase = (repo) => ({ commit: repo === 'lib' ? 'ba5e11' : 'ba5e00' })
+  const read = { ...READ, repo: 'lib', name: 'lib', base: 'develop', url: 'https://github.com/o/lib/pull/7' }
+  await prEntry(w, { pr: 'https://github.com/o/lib/pull/7', read })
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.deepEqual(w.ops('readPr')[0].repos, ['app', 'lib'])
+  assert.deepEqual(s.journal[0].base, [
+    { repo: 'app', commit: 'ba5e00', from: 'default-branch', ref: 'origin/main' },
+    { repo: 'lib', commit: 'ba5e11', from: 'pr-base', ref: 'origin/develop' }
+  ])
+  assert.deepEqual(w.ops('mergeBase').map((c) => [c.repo, c.branch]), [['app', 'main'], ['lib', 'develop']])
+  const prompt = w.ops('createReviewer')[0].prompt
+  assert.match(prompt, /app: Changes on `feature\/export` against `origin\/main` \(merge-base `ba5e00`\)\.\nlib: Changes on `feature\/export` against `origin\/develop` \(merge-base `ba5e11`\)\./)
+})
+
+test('the PR field: stored as typed, not read on the draft; the Start switch keeps it; Duplicate carries it; checked', async () => {
+  const w = world('pr-field', { checks: [] })
+  w.facts.e1 = { ...w.facts.e1, state: 'draft' }
+  await w.boot()
+  await w.rpm.setEntry('e1', { pr: ' #7 ' })
+  assert.deepEqual(w.rpm.entry('e1'), { id: w.rpm.entry('e1').id, start: 'review', pr: '#7' }, 'a PR field means review')
+  assert.deepEqual(w.ops('readPr'), [], 'not read on the draft')
+  await w.rpm.setEntry('e1', { start: 'fix' })
+  await w.rpm.setEntry('e1', { start: 'review' })
+  assert.equal(w.rpm.entry('e1').pr, '#7')
+  await w.rpm.setEntry('e1', { pr: '#8' })
+  w.facts.e2 = { ...w.facts.e1, id: 'e2' }
+  for (const fn of w.listeners.copied) fn('e1', 'e2')
+  assert.equal(w.rpm.entry('e2').pr, '#8', 'the copy has it as the event returns')
+  await w.rpm.setEntry('e1', { pr: '' })
+  assert.deepEqual(Object.keys(w.rpm.entry('e1')).sort(), ['id', 'start'])
+  await assert.rejects(w.rpm.setEntry('e1', {}), /start must be/)
+  await assert.rejects(w.rpm.setEntry('e1', { pr: 7 }), /URL or #number/)
+  w.facts.e1.state = 'started'
+  await assert.rejects(w.rpm.setEntry('e1', { pr: '#7' }), /on the draft/)
+})
+
+test('base-moved: a rebase that dropped the base calls you before the review; Continue calls again; Re-base recomputes it and the next review is full', async () => {
+  const w = world('base-moved', {
+    checks: [],
+    reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }],
+    executor: ['hang']
+  })
+  let moved = false
+  w.ancestor = (_repo, commit) => !(moved && commit === 'ba5e00')
+  await reviewEntry(w)
+  await w.until((s) => s.journal.some((e) => e.kind === 'step' && e.what === 'executor'), 'R1 goes to the executor')
+  // The executor's branch is rebased while it works: the merge-base taken at the start is gone.
+  moved = true
+  w.pending()
+  let s = await w.rest()
+  assert.deepEqual([s.status.phase, s.status.why], ['called', 'base-moved'])
+  assert.equal(w.ops('createReviewer').length, 1, 'no review on a base that is gone')
+  assert.equal(w.notes.at(-1).text, "Review waits for you · the base left the branch's history — re-base or stop")
+  const line = w.lines.filter((l) => l.id === 'e1').at(-1).line
+  assert.equal(line.more, "the base is no longer in the branch's history — re-base or stop")
+  await w.rpm.command('e1', 'resume')
+  s = await w.until((x) => x.journal.filter((e) => e.kind === 'call').length === 2, 'called again')
+  assert.equal(s.status.why, 'base-moved')
+  // Re-base: the ref refreshed, a new merge-base, journaled as your `base` entry; the review after it is full.
+  w.mergeBase = { commit: 'ba5e01' }
+  await w.rpm.command('e1', 'rebase')
+  s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  const base = s.journal.find((e) => e.kind === 'base')
+  assert.equal(base.by, 'you')
+  assert.deepEqual(base.base, [{ repo: 'app', commit: 'ba5e01', from: 'default-branch', ref: 'origin/main' }])
+  assert.ok(!s.journal.some((e) => e.kind === 'command' && e.cmd === 'rebase'), 'journaled as the bases, not as a command')
+  const after = s.journal.filter((e) => e.seq > base.seq && e.kind === 'step' && e.what === 'review')
+  assert.equal(after[0].full, true)
+  assert.ok(w.ops('diff').at(-1).base === 'ba5e01', 'the diff is against the new base')
+  assert.equal(w.ops('refreshBase').length, 2)
+  assert.match(w.lines.filter((l) => l.id === 'e1' && l.line.kind === 'start').at(-1).line.more, /^re-based — against origin\/main @ ba5e01/)
+  assert.deepEqual(w.errors, [])
+})
+
+test('base-moved is never called for an unborn repo\'s empty-tree base, nor for a turn entry; Re-base is refused there and while a step runs', async () => {
+  const w = world('base-unborn', { checks: [], reviewer: [{}] })
+  w.mergeBase = { commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', empty: true }
+  w.ancestor = () => false
+  await reviewEntry(w)
+  assert.equal(w.phase(await w.rest()), 'passed')
+  assert.deepEqual(w.ops('isAncestor'), [], 'the empty tree is not asked about')
+
+  const v = world('base-turn', { reviewer: [{}] })
+  v.ancestor = () => false
+  await started(v)
+  assert.equal(v.phase(await v.rest()), 'passed')
+  assert.deepEqual(v.ops('isAncestor'), [], 'a checkpoint is no ancestor of HEAD by nature')
+
+  const t = world('base-turn-rebase', { check: ['hang'] })
+  await started(t)
+  await t.until((s) => s.status.phase === 'check', 'the check runs')
+  await assert.rejects(t.rpm.command('e1', 'rebase'), /Re-base is for a run that reviews a branch/)
+
+  const u = world('base-step', { check: ['hang'] })
+  await reviewEntry(u)
+  await u.until((s) => s.status.phase === 'check', 'the check runs')
+  await assert.rejects(u.rpm.command('e1', 'rebase'), /A step is running/)
+  assert.ok(!u.kinds().includes('base'))
+})
+
+test('PR review entry: refused when the clone\'s branch does not contain the PR\'s head (other commits, or behind it)', async () => {
+  const w = world('pr-not-continued', { checks: [] })
+  w.ancestor = (_repo, commit) => commit !== 'c0ffee'
+  await prEntry(w)
+  await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(w.rpm.runs('e1'), [])
+  assert.deepEqual(w.ops('refreshBase').map((c) => [c.repo, c.branch]), [['app', 'feature/export']], 'the head is fetched before it is looked for')
+  assert.match(entryLines(w)[0].more, /^`feature\/export` in app does not contain the PR's head c0ffee: this clone does not continue the PR/)
+  assert.deepEqual(w.ops('createReviewer'), [])
+
+  const v = world('pr-not-fetched', { checks: [] })
+  v.ancestor = () => undefined // the commit is not in the clone
+  v.refresh = { ok: false, detail: 'network down' }
+  await prEntry(v)
+  await poll(() => v.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.match(entryLines(v)[0].more, /c0ffee \(origin\/feature\/export not refreshed: network down\): this clone does not continue/)
+})
+
+test('re-base during a hold keeps what was reviewed: a clean clone at the PR head still publishes inline (review F8)', async () => {
+  const w = world('rebase-publish', { checks: [], reviewer: [{ findings: [['major', 'one']] }] })
+  await held(w)
+  await w.rpm.command('e1', 'rebase')
+  assert.equal(w.state().status.why, 'review-held', 'the hold stands')
+  await w.rpm.verdict('e1', 'F1', 'must')
+  w.emptyDiff = true
+  await w.rpm.publish('e1', 1)
+  const post = w.ops('publishReview').at(-1).review
+  assert.equal(post.comments.length, 1, 'inline: the reviewed tree is still the PR head')
+  assert.doesNotMatch(post.body, /not pushed/)
+})
+
+test('PR review entry: a head branch origin no longer has is refused; offline with the head in the clone, it opens', async () => {
+  const v = world('pr-head-gone', { checks: [] })
+  await prEntry(v, { fire: false })
+  v.refresh = (_repo, branch) => (branch === 'feature/export' ? { ok: false, detail: "fatal: couldn't find remote ref feature/export", missing: true } : { ok: true })
+  for (const fn of v.listeners.entry) fn('e1')
+  await poll(() => v.rpm.entry('e1').consumed, 'the entry is consumed')
+  assert.deepEqual(v.rpm.runs('e1'), [])
+  assert.match(entryLines(v)[0].more, /^`feature\/export` is not on origin \(app\): the pull request's branch is gone/)
+
+  const u = world('pr-fetch-offline', { checks: [], reviewer: [{}] })
+  await prEntry(u, { fire: false })
+  u.refresh = { ok: false, detail: 'network down' }
+  for (const fn of u.listeners.entry) fn('e1')
+  assert.equal(u.phase(await u.rest()), 'passed')
+})
+
+test('a copied review draft has its config and entry, on disk and in entryOf, by the time the copy event returns (review F14)', async () => {
+  const w = world('copy-sync', { checks: [] })
+  w.facts.e1 = { ...w.facts.e1, state: 'draft', startPrompt: GOAL }
+  w.readPr = READ
+  await w.boot()
+  await w.rpm.setConfig('e1', { ...CFG, afterReview: 'hold' })
+  await w.rpm.setEntry('e1', { start: 'review', pr: '#7' })
+  // Duplicate, then the copy is started at once: no await between the event and its start.
+  w.facts.e2 = { ...w.facts.e1, id: 'e2' }
+  for (const fn of w.listeners.copied) fn('e1', 'e2')
+  w.facts.e2.state = 'started'
+  const id = w.rpm.entryOf('e2')
+  assert.ok(id, 'the start skips the goal: it is a review entry')
+  assert.notEqual(id, w.rpm.entry('e1').id, 'a fresh entry id')
+  assert.equal(w.rpm.config('e2').afterReview, 'hold')
+  const dir = path.join(w.root, 'w', 't', 'rpm', 'e2')
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'entry.json'), 'utf8'))
+  assert.deepEqual([onDisk.id, onDisk.start, onDisk.pr], [id, 'review', '#7'])
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).afterReview, 'hold')
+  // A restart right after still has it: recovery finds the started copy's review entry and handles it (here it
+  // refuses: this world's scope `t` is not the PR's head branch — the goal still never runs as a task).
+  w.rpm.stop()
+  await w.boot()
+  assert.equal(w.rpm.entry('e2').id, id)
+  await poll(() => w.rpm.entry('e2').consumed, 'the copy\'s review entry handled on recovery')
+  assert.deepEqual(w.ops('send').filter((c) => c.id === 'e2'), [])
+})
+
+test('a copy whose RPM settings could not be written is recorded for the session manager, and what was written goes', async () => {
+  const w = world('copy-problem', { checks: [] })
+  w.facts.e1 = { ...w.facts.e1, task: 't', state: 'draft', startPrompt: GOAL }
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  await w.rpm.setEntry('e1', { start: 'review', pr: '#7' })
+  w.facts.e2 = { ...w.facts.e1, id: 'e2', task: 'blocked' }
+  fs.mkdirSync(path.join(w.root, 'w', 'blocked'), { recursive: true })
+  fs.writeFileSync(path.join(w.root, 'w', 'blocked', 'rpm'), 'a file where the rpm directory goes')
+  for (const fn of w.listeners.copied) fn('e1', 'e2')
+  assert.ok(w.rpm.copyProblem('e2'), 'the failed copy is recorded')
+  assert.equal(w.rpm.copyProblem('e1'), undefined)
+  w.facts.e3 = { ...w.facts.e1, id: 'e3' }
+  for (const fn of w.listeners.copied) fn('e1', 'e3')
+  assert.equal(w.rpm.copyProblem('e3'), undefined, 'a copy that landed')
+  // Made again once the disk lets it (DPM's retry): no longer a failed copy.
+  fs.rmSync(path.join(w.root, 'w', 'blocked', 'rpm'))
+  for (const fn of w.listeners.copied) fn('e1', 'e2')
+  assert.equal(w.rpm.copyProblem('e2'), undefined, 'a retry that landed clears the mark')
+  assert.equal(w.rpm.entry('e2')?.start, w.rpm.entry('e1')?.start, 'with the source\'s entry')
 })

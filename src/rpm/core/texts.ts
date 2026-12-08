@@ -10,7 +10,7 @@
 //   the last comments of the reviewer and yours, your notes. Never the
 //   threshold. On a red check — only the check's output.
 import { allowedReplies, ownerOf } from './machine'
-import type { CheckRun, Finding, FindingState, HistoryItem, ReplyAct, ReviewerInput, RunBase, RunState } from './model'
+import type { CheckRun, Finding, FindingState, HistoryItem, PrRead, ReplyAct, ReviewerInput, RunBase, RunState } from './model'
 
 // --- shared pieces ------------------------------------------------------------------
 
@@ -73,6 +73,16 @@ export function reviewerPrompt(run: RunState, input: ReviewerInput): string {
   out.push(input.task.length ? input.task.map((t) => t.trim()).join('\n\n---\n\n') : '(the user gave no text — judge the change by itself)')
 
   out.push('', '## Changes', '')
+  // A review entry (requirements-rpm-review-entry §7.1): the diff is a whole branch, not one edit.
+  for (const a of input.against ?? []) {
+    const repo = (input.against?.length ?? 0) > 1 ? `${a.repo}: ` : ''
+    out.push(
+      a.ref
+        ? `${repo}Changes on \`${a.head}\` against \`${a.ref}\` (merge-base \`${a.commit.slice(0, 7)}\`).`
+        : `${repo}Everything on \`${a.head}\`: the repository has no commit yet.`
+    )
+  }
+  if (input.against?.length) out.push('')
   if (input.diffs.length === 0) out.push('No changes.', '')
   for (const d of input.diffs) {
     out.push(`### ${d.repo} (/workspaces/${d.repo})`, '')
@@ -135,6 +145,21 @@ export function reviewerPrompt(run: RunState, input: ReviewerInput): string {
     'Every finding needs a scenario: the concrete input or state, and the wrong result it leads to. No scenario — no finding.'
   )
   return out.join('\n')
+}
+
+/**
+ * A review entry's goal with its pull request (requirements-rpm-review-entry §7.1): the user's text, then
+ * the PR's title and description. Fixed in `start.goal` when the run opens. The description is the PR
+ * author's text, not the user's, and says so.
+ */
+export function prGoal(goal: string, pr: Pick<PrRead, 'number' | 'title' | 'owner' | 'name' | 'base' | 'head' | 'body'>): string {
+  const body = pr.body.trim()
+  const block = [
+    '---',
+    `Pull request #${pr.number}: ${pr.title} (${pr.owner}/${pr.name}, ${pr.base} ← ${pr.head})`,
+    ...(body ? ["The PR's description, as its author wrote it:", body] : ['(the PR has no description)'])
+  ].join('\n')
+  return goal.trim() ? `${goal.trim()}\n\n${block}` : block
 }
 
 // --- executor ------------------------------------------------------------------------

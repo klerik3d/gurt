@@ -20,6 +20,7 @@ import {
   inFilter,
   markFiles,
   publishLine,
+  startedAs,
   sortFindings,
   statusLine,
   where,
@@ -351,6 +352,8 @@ function StatusBar({
   const line = statusLine(state)
   const st = state.status
   const last = runs[runs.length - 1]?.run
+  // A review entry: what it started as, from its `start` alone (requirements-rpm-review-entry §9.3).
+  const origin = startedAs(state.journal)
 
   const command = async (cmd: RpmCommand): Promise<void> => {
     if (
@@ -459,12 +462,29 @@ function StatusBar({
             <button type="button" className="menu-item" onClick={() => { setMenu(null); void command('rerun-review') }}>
               Review again
             </button>
+            {origin && (
+              // On demand only (§11): a base branch that advanced is never looked for by itself.
+              <button type="button" className="menu-item" onClick={() => { setMenu(null); void command('rebase') }}>
+                Re-base on the latest base branch
+              </button>
+            )}
             <button type="button" className="menu-item" onClick={() => { setMenu(null); setNote('') }}>
               Note to the executor…
             </button>
           </Menu>
         )}
       </div>
+      {origin && (
+        <div className="rpm-hint dim">
+          {origin}
+          {state.pr && (
+            <>
+              {' · '}
+              <span className="faint">{state.pr.title}</span>
+            </>
+          )}
+        </div>
+      )}
       {(line.held || state.publish) && <HeldBar executor={executor} state={state} held={!!line.held} act={act} />}
       {output && <CheckOutput journal={state.journal} />}
       {note !== null && (

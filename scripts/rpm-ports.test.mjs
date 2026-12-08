@@ -472,7 +472,7 @@ test('github MCP: the review tool refuses a bad commit id or repository before a
   const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'full'))
   const pr = { repo: 'alpha', host: 'github.com', owner: 'o', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
   assert.deepEqual(await forge.publishReview(ws, task, pr, { commitId: 'HEAD', body: 'b', comments: [] }), { error: 'not a commit id: "HEAD"' })
-  assert.deepEqual(await forge.publishReview(ws, task, { ...pr, owner: '-x y' }, { commitId: 'a'.repeat(40), body: 'b', comments: [] }), { error: 'not a repository: "-x y/alpha"' })
+  assert.deepEqual(await forge.publishReview(ws, task, { ...pr, owner: '-x y' }, { commitId: 'a'.repeat(40), body: 'b', comments: [] }), { error: 'not a repository: "github.com/-x y/alpha"' })
 })
 
 test('ForgePort: prHead and publishReview over the github tools; a 422 is marked, errors are results', async () => {
@@ -503,11 +503,213 @@ test('ForgePort: prHead and publishReview over the github tools; a 422 is marked
   const first = await forge.publishReview(ws, task, { ...pr, host: 'github.com' }, review)
   assert.equal(first.unprocessable, true)
   assert.match(first.error, /HTTP 422/)
-  assert.equal(posts[0].repo, 'o/alpha', 'github.com is not named')
+  assert.equal(posts[0].repo, 'github.com/o/alpha', 'github.com is named too: GH_HOST may be an ssh alias')
   assert.deepEqual(await forge.publishReview(ws, task, pr, review), { url: 'https://ghe.example/o/alpha/pull/7#pullrequestreview-9' })
   const broken = m.createForgePort(() => {
     throw new Error('no server')
   })
   assert.deepEqual(await broken.prHead(ws, task, pr), { error: 'no server' })
   assert.deepEqual(await broken.publishReview(ws, task, pr, review), { error: 'no server' })
+})
+
+// --- phase 2: the PR field and the base check (requirements-rpm-review-entry §8.1, §11) ------------
+
+test('the PR field\'s parser: #n, n, a PR URL (with a tail); anything else is a text for the form', () => {
+  assert.deepEqual(m.parsePrInput('#123'), { number: 123 })
+  assert.deepEqual(m.parsePrInput(' 7 '), { number: 7 })
+  assert.deepEqual(m.parsePrInput('https://github.com/o/app/pull/42/files'), { number: 42, host: 'github.com', owner: 'o', name: 'app' })
+  assert.deepEqual(m.parsePrInput('https://GHE.example/O/app/pull/3#discussion_r1'), { number: 3, host: 'ghe.example', owner: 'O', name: 'app' })
+  assert.match(m.parsePrInput('#0').error, /starts at 1/)
+  assert.match(m.parsePrInput('https://github.com/o/app/issues/4').error, /Not a pull request URL/)
+  assert.match(m.parsePrInput('ftp://github.com/o/app/pull/4').error, /Not a pull request URL/)
+  assert.match(m.parsePrInput('feature/export').error, /type its URL or #number/)
+})
+
+/** A stub github MCP server whose `get_pull_request` answers with `pr(args)` (JSON) or an error text. */
+function stubPr(pr) {
+  const seen = []
+  const server = (ref, repo, dir) => {
+    const s = new m.McpServer({ name: 'stub-github', version: '0' })
+    s.registerTool('get_pull_request', { description: 'stub', inputSchema: { number: m.z.number(), repo: m.z.string().optional() } }, async (a) => {
+      seen.push({ clone: repo, dir, ...a })
+      const r = pr(a)
+      return typeof r === 'string'
+        ? { content: [{ type: 'text', text: r }], isError: true }
+        : { content: [{ type: 'text', text: JSON.stringify(r) }] }
+    })
+    return s
+  }
+  return { server, seen }
+}
+
+const REPOS = async () => [
+  { name: 'alpha', url: 'git@github.com:o/alpha.git' },
+  { name: 'beta', url: 'https://github.com/o/beta.git' },
+  { name: 'ghe', url: 'https://ghe.example/team/ghe' },
+  { name: 'loc', url: '/home/u/.gurt/w/repos/loc.git', local: true }
+]
+/** ssh config, stubbed: `github.com-work` is an alias of github.com; every other host is itself. */
+const sshAsked = []
+const SSH = async (alias) => {
+  sshAsked.push(alias)
+  return alias === 'github.com-work' ? 'github.com' : alias
+}
+const GH = (a) => ({
+  number: a.number, url: `https://${a.repo}/pull/${a.number}`, state: 'OPEN', title: 'Export', body: 'Adds CSV.',
+  baseRefName: 'main', headRefName: 'feature/export', headRefOid: 'c0ffee', isCrossRepository: false
+})
+
+test('ForgePort.readPr: #n binds the anchor, a URL the write repo it names; the read is a PrRead with its description', async () => {
+  const gh = stubPr(GH)
+  const forge = m.createForgePort(gh.server, REPOS, SSH)
+  fs.mkdirSync(repoDir, { recursive: true }) // alpha's clone
+  const pr = await forge.readPr(ws, task, '#7', ['alpha', 'beta'])
+  const { readAt, ...rest } = pr
+  assert.ok(!Number.isNaN(Date.parse(readAt)))
+  assert.deepEqual(rest, {
+    repo: 'alpha', host: 'github.com', owner: 'o', name: 'alpha', number: 7, url: 'https://github.com/o/alpha/pull/7',
+    title: 'Export', base: 'main', head: 'feature/export', headOid: 'c0ffee', body: 'Adds CSV.'
+  })
+  // The clone exists (the GitPort tests made it): the tool runs there, naming the repository with -R.
+  assert.deepEqual(gh.seen[0], { clone: 'alpha', dir: repoDir, number: 7, repo: 'github.com/o/alpha' })
+  // A URL names its repo: the second write repo; a draft with no clone yet runs in the workspace dir.
+  const beta = await forge.readPr(ws, 'no-clone-yet', 'https://github.com/O/Beta/pull/3/files', ['alpha', 'beta'])
+  assert.equal(beta.repo, 'beta')
+  assert.deepEqual(gh.seen[1], { clone: 'beta', dir: path.join(GURT_ROOT, ws), number: 3, repo: 'github.com/o/beta' })
+  // Off github.com the host is part of the repository.
+  await forge.readPr(ws, task, 'https://ghe.example/team/ghe/pull/2', ['ghe'])
+  assert.equal(gh.seen[2].repo, 'ghe.example/team/ghe')
+})
+
+test('ForgePort.readPr refuses: a URL of no write repo, a local repo, a closed or merged PR, a fork, a read error', async () => {
+  const gh = stubPr((a) => (a.number === 404 ? 'gh: Could not resolve to a PullRequest with the number of 404.' : { ...GH(a), ...(a.number === 5 && { state: 'MERGED' }), ...(a.number === 6 && { isCrossRepository: true }) }))
+  const forge = m.createForgePort(gh.server, REPOS, SSH)
+  assert.match((await forge.readPr(ws, task, 'https://github.com/o/beta/pull/1', ['alpha'])).error, /none of this draft's repositories mounted for write/)
+  assert.match((await forge.readPr(ws, task, 'https://gitlab.com/o/alpha/pull/1', ['alpha'])).error, /none of this draft's repositories/)
+  assert.match((await forge.readPr(ws, task, '#1', ['loc'])).error, /local to gurt/)
+  assert.match((await forge.readPr(ws, task, '#5', ['alpha'])).error, /^Pull request #5 is merged: there is nothing to finish\.$/)
+  assert.match((await forge.readPr(ws, task, '#6', ['alpha'])).error, /comes from a fork/)
+  assert.match((await forge.readPr(ws, task, '#404', ['alpha'])).error, /Could not resolve/)
+  assert.match((await forge.readPr(ws, task, 'nope', ['alpha'])).error, /type its URL or #number/)
+  assert.match((await forge.readPr(ws, task, '#1', [])).error, /No repository is mounted for write/)
+  assert.equal(gh.seen.length, 3, 'only the reads that got past the binding reached the tool')
+})
+
+test('GitPort.isAncestor: a merge-base on the branch is; one a rebase dropped is not; the empty tree and an unborn HEAD are not applicable', async () => {
+  const t = 'anc'
+  const clone = path.join(GURT_ROOT, ws, t, 'eps')
+  fs.mkdirSync(clone, { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', 'main', clone])
+  const commit = (f) => {
+    fs.writeFileSync(path.join(clone, f), `${f}\n`)
+    gitIn(clone, 'add', '-A')
+    gitIn(clone, 'commit', '-q', '-m', f)
+    return gitIn(clone, 'rev-parse', 'HEAD')
+  }
+  const root = commit('root.txt')
+  const old = commit('old-base.txt')
+  gitIn(clone, 'checkout', '-q', '-b', t)
+  commit('work.txt')
+  const git = m.createGitPort()
+  assert.equal(await git.isAncestor(ws, t, 'eps', old), true)
+  // The branch is rebased onto root, dropping the old base.
+  gitIn(clone, 'rebase', '-q', '--onto', root, old)
+  assert.equal(await git.isAncestor(ws, t, 'eps', old), false)
+  assert.equal(await git.isAncestor(ws, t, 'eps', root), true)
+  assert.equal(await git.isAncestor(ws, t, 'eps', '4b825dc642cb6eb9a060e54bf8d69288fbee4904'), undefined, 'the empty tree is no commit')
+  assert.equal(await git.isAncestor(ws, t, 'eps', 'f'.repeat(40)), undefined, 'a commit the clone lacks')
+  assert.equal(await git.isAncestor(ws, t, 'eps', 'HEAD'), undefined, 'not a sha')
+  const unborn = path.join(GURT_ROOT, ws, 'anc-unborn', 'eps')
+  fs.mkdirSync(unborn, { recursive: true })
+  execFileSync('git', ['init', '-q', unborn])
+  assert.equal(await git.isAncestor(ws, 'anc-unborn', 'eps', root), undefined, 'an unborn HEAD')
+})
+
+test('ForgePort.readPr: an ssh alias remote is resolved to its host — #n and the PR URL both reach github.com', async () => {
+  const gh = stubPr(GH)
+  sshAsked.length = 0
+  const repos = async () => [
+    { name: 'work', url: 'git@github.com-work:team/app.git' },
+    { name: 'web', url: 'https://github.com/team/web.git' }
+  ]
+  const forge = m.createForgePort(gh.server, repos, SSH)
+  const byNumber = await forge.readPr(ws, task, '#7', ['work', 'web'])
+  assert.equal(byNumber.host, 'github.com')
+  assert.equal(gh.seen[0].repo, 'github.com/team/app', 'gh is sent to the real host, not the alias')
+  const byUrl = await forge.readPr(ws, task, 'https://github.com/team/app/pull/7', ['work', 'web'])
+  assert.equal(byUrl.repo, 'work')
+  assert.ok(!sshAsked.includes('github.com') || sshAsked.every((h) => h === 'github.com-work'), 'an https remote is not looked up in ssh config')
+  assert.deepEqual([...new Set(sshAsked)], ['github.com-work'])
+})
+
+test('branch names in any script: git_fetch and the merge-base take release/été; options, refspecs and ranges are still refused (review F7)', async () => {
+  const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'read-only'))
+  const r = await forge.refreshBase(ws, task, 'alpha', 'release/été')
+  assert.doesNotMatch(r.detail ?? '', /not a branch name/, 'past the name check (the credential decides the rest)')
+  for (const bad of ['-upload-pack=x', 'a..b', 'main:evil', '/abs', 'x.lock', 'a b', 'a@{1}'])
+    assert.deepEqual(await forge.refreshBase(ws, task, 'alpha', bad), { ok: false, detail: `not a branch name: "${bad}"` }, bad)
+
+  const t = 'uni'
+  const origin = path.join(GURT_ROOT, 'origin-uni.git')
+  const seed = path.join(GURT_ROOT, 'seed-uni')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
+  execFileSync('git', ['init', '-q', '-b', 'main', seed])
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'one\n')
+  gitIn(seed, 'add', '-A')
+  gitIn(seed, 'commit', '-q', '-m', 'one')
+  gitIn(seed, 'push', '-q', origin, 'main:release/été')
+  const clone = path.join(GURT_ROOT, ws, t, 'zeta')
+  fs.mkdirSync(path.dirname(clone), { recursive: true })
+  execFileSync('git', ['clone', '-q', '-b', 'release/été', origin, clone])
+  const fork = gitIn(clone, 'rev-parse', 'HEAD')
+  gitIn(clone, 'checkout', '-q', '-b', t)
+  fs.writeFileSync(path.join(clone, 'b.txt'), 'work\n')
+  gitIn(clone, 'add', '-A')
+  gitIn(clone, 'commit', '-q', '-m', 'work')
+  assert.deepEqual(await m.createGitPort().mergeBase(ws, t, 'zeta', 'release/été'), { commit: fork })
+  assert.deepEqual(await m.createGitPort().mergeBase(ws, t, 'zeta', 'a..b'), { error: 'not a branch name: "a..b"' })
+})
+
+test('ForgePort: a missing remote branch and a definite PR refusal are told apart from a failed read (review F9)', async () => {
+  const fetchStub = (text) => () => {
+    const s = new m.McpServer({ name: 'stub-github', version: '0' })
+    s.registerTool('git_fetch', { description: 'stub', inputSchema: { ref: m.z.string() } }, async () => ({ content: [{ type: 'text', text }], isError: true }))
+    return s
+  }
+  assert.deepEqual(await m.createForgePort(fetchStub("fatal: couldn't find remote ref feature/x")).refreshBase(ws, task, 'alpha', 'feature/x'), {
+    ok: false, detail: "fatal: couldn't find remote ref feature/x", missing: true
+  })
+  assert.deepEqual(await m.createForgePort(fetchStub('fatal: unable to access: Could not resolve host')).refreshBase(ws, task, 'alpha', 'feature/x'), {
+    ok: false, detail: 'fatal: unable to access: Could not resolve host'
+  })
+  const gh = stubPr((a) => (a.number === 404 ? 'gh: HTTP 502' : { ...GH(a), state: 'MERGED' }))
+  const forge = m.createForgePort(gh.server, REPOS, SSH)
+  assert.equal((await forge.readPr(ws, task, '#5', ['alpha'])).refused, true, 'merged: a definite answer')
+  assert.equal((await forge.readPr(ws, task, 'https://github.com/o/beta/pull/1', ['alpha'])).refused, true, 'no such PR here')
+  assert.equal((await forge.readPr(ws, task, '#404', ['alpha'])).refused, undefined, 'a read that failed')
+})
+
+test('a branch with a dot ending a middle component (release./v2) is a branch, as git says; a trailing dot still is not (review F10)', async () => {
+  execFileSync('git', ['check-ref-format', '--branch', 'release./v2'])
+  const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'read-only'))
+  assert.doesNotMatch((await forge.refreshBase(ws, task, 'alpha', 'release./v2')).detail ?? '', /not a branch name/)
+  assert.deepEqual(await forge.refreshBase(ws, task, 'alpha', 'release.'), { ok: false, detail: 'not a branch name: "release."' })
+  const t = 'dotted'
+  const origin = path.join(GURT_ROOT, 'origin-dot.git')
+  const seed = path.join(GURT_ROOT, 'seed-dot')
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
+  execFileSync('git', ['init', '-q', '-b', 'main', seed])
+  fs.writeFileSync(path.join(seed, 'a.txt'), 'one\n')
+  gitIn(seed, 'add', '-A')
+  gitIn(seed, 'commit', '-q', '-m', 'one')
+  gitIn(seed, 'push', '-q', origin, 'main:release./v2')
+  const clone = path.join(GURT_ROOT, ws, t, 'eta')
+  fs.mkdirSync(path.dirname(clone), { recursive: true })
+  execFileSync('git', ['clone', '-q', '-b', 'release./v2', origin, clone])
+  const fork = gitIn(clone, 'rev-parse', 'HEAD')
+  gitIn(clone, 'checkout', '-q', '-b', t)
+  fs.writeFileSync(path.join(clone, 'b.txt'), 'work\n')
+  gitIn(clone, 'add', '-A')
+  gitIn(clone, 'commit', '-q', '-m', 'work')
+  assert.deepEqual(await m.createGitPort().mergeBase(ws, t, 'eta', 'release./v2'), { commit: fork })
 })

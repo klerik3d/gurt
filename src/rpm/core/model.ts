@@ -143,6 +143,8 @@ export type CallReason =
   | 'executor-failed' | 'executor-blocked' | 'reviewer-failed' | 'check-error'
   /** Hold after a review (requirements-rpm-review-entry §5.3): lifted only by resume, stop, or `afterReview: 'continue'`. */
   | 'review-held'
+  /** A review entry's base is no longer in the branch's history (a rebase dropped it, §11): re-base or stop. */
+  | 'base-moved'
 
 /** Why a step produced no result. */
 export type FailReason = 'reviewer-failed' | 'reviewer-gone' | 'check-error' | 'interrupted'
@@ -152,7 +154,9 @@ export type RuleId = '2' | '3в' | '6' | '9' | 'rerun'
 
 export type StepWhat = 'check' | 'review' | 'executor'
 
-export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review' | 'skip-check'
+/** `rebase` (requirements-rpm-review-entry §11) is taken by `Rpm.command` but journaled as a `base` entry,
+ *  never as a `command`: the new bases are what the run needs to fold. */
+export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review' | 'skip-check' | 'rebase'
 
 export type EndReason = 'stopped' | 'disabled' | 'deleted' | 'archived'
 
@@ -206,6 +210,15 @@ export interface PrRef {
   headOid?: string
 }
 
+/** One full read of a PR (requirements-rpm-review-entry §4.1): what `ForgePort.readPr` returns at the start.
+ *  The description goes into `start.goal`; `start.pr` keeps only the `PrRef` part. */
+export interface PrRead extends PrRef {
+  /** The PR's description, as its author wrote it ('' when none). */
+  body: string
+  /** ISO. */
+  readAt: string
+}
+
 /** The body of each journal entry, by kind. */
 export type EntryBody =
   | {
@@ -218,7 +231,8 @@ export type EntryBody =
       turnId?: string
       /** Absent in journals written before the review entry = 'turn'. */
       origin?: 'turn' | 'manual'
-      /** Review entry only: the user's first message, as the prompts show it. */
+      /** Review entry only: the user's first message, then the PR's title and description (phase 2), as
+       *  the prompts show it. */
       goal?: string
       /** Review entry only: the pull request (phase 2). */
       pr?: PrRef
@@ -279,6 +293,9 @@ export type EntryBody =
   | { kind: 'config'; patch: Partial<RpmConfig> } // by you
   | { kind: 'command'; cmd: RpmCommand } // by you
   | { kind: 'call'; why: CallReason } // by rpm: you are called
+  /** Re-base (requirements-rpm-review-entry §11): the run's bases recomputed on your `rebase`. Replaces
+   *  `run.base`; the next review is full. */
+  | { kind: 'base'; base: RunBase[] } // by you
   /** Publishing findings to the PR as a GitHub review (§8.2): the intent, BEFORE the effect. Not an
    *  answer: it lifts no call and changes no finding. `pr` = the PR's url. */
   | { kind: 'publish'; key: string; pr: string; findings: string[] } // by you
@@ -350,8 +367,9 @@ export interface RunState {
   called?: CallReason
   ended?: 'passed' | EndReason
   lastCheck?: { tree: TreeId; ok: boolean; skipped?: true; commands: { repo: string; command: string }[]; step: number; seq: number }
-  /** n = review number R<n>. */
-  lastReview?: { tree: TreeId; n: number }
+  /** n = review number R<n>. `stale`: your re-base (a `base` entry) came after it — the diff it judged is not the
+   *  run's any more, so the next review is full, whatever the tree; `tree` stays what that review saw. */
+  lastReview?: { tree: TreeId; n: number; stale?: true }
   /** Reviews in the whole run. */
   reviews: number
   /** Counters since your last entry (rules 3а, 3б, 5, 8). */
@@ -431,6 +449,9 @@ export interface ReviewerInput {
   /** Items to verify. */
   verify: string[]
   full: boolean
+  /** A review entry (requirements-rpm-review-entry §7.1): what each repo's diff is against, so a whole
+   *  branch is not taken for one edit. `ref` absent = an unborn repo (the empty tree). */
+  against?: { repo: string; head: string; ref?: string; commit: string }[]
 }
 
 export type RpmToolName = 'submit_review' | 'reply_findings'
@@ -568,6 +589,8 @@ export interface EntryChoice {
   /** 'fix' = today: the first message is the executor's task. 'review' = it is
    *  the review's goal, and the run opens when the session starts. */
   start: 'fix' | 'review'
+  /** The PR field, as typed: a URL or `#123` (phase 2). Absent or empty = no PR. Read once, at the start. */
+  pr?: string
   /** ISO: the run has opened, or no run will. */
   consumed?: string
 }

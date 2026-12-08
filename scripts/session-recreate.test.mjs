@@ -204,6 +204,21 @@ test('an operator (no repo) recreates too', () => {
   assert.equal(kernel.sessions.snapshot(op.id), undefined)
 })
 
+test('a copy that did not get its RPM settings is taken back, and the original stays', () => {
+  const op = kernel.sessions.createSession(ref, [], 'a1', 'look around', 'draft', [], true, {}, 'operator')
+  kernel.sessions.enqueue(op.id)
+  const ids = taskIds()
+  kernel.sessions.setRpmCopyProblem(() => 'EIO: i/o error')
+  try {
+    assert.throws(() => kernel.sessions.recreateSession(op.id), /did not get the session's review settings \(EIO: i\/o error\)/)
+  } finally {
+    kernel.sessions.setRpmCopyProblem((id) => kernel.rpm.copyProblem(id))
+  }
+  assert.deepEqual(taskIds(), ids, 'no draft left behind')
+  assert.notEqual(kernel.sessions.snapshot(op.id), undefined, 'the original is not deleted')
+  assert.notEqual(kernel.sessions.snapshot(op.id).info.state, 'draft')
+})
+
 test('a draft or an unknown id is refused, and nothing changes', () => {
   const ids = taskIds()
   assert.throws(() => kernel.sessions.recreateSession(draft.id), /already a draft/)

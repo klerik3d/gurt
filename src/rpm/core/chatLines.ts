@@ -101,7 +101,8 @@ const CALL_MORE: Record<Exclude<CallReason, 'findings'>, (run: RunState) => stri
   'reviewer-failed': () => 'reviewer failed',
   'check-error': () => 'check could not run',
   // The line already says «reviewer R2»: «held · 3 findings» / «held · clean».
-  'review-held': (run) => `held · ${heldText(run).replace(/^R\d+: /, '')}`
+  'review-held': (run) => `held · ${heldText(run).replace(/^R\d+: /, '')}`,
+  'base-moved': () => 'the base is no longer in the branch\'s history — re-base or stop'
 }
 
 /** «R2: 3 findings» / «R2: clean» — a hold after a review (requirements-rpm-review-entry §5.3). `run` = the
@@ -121,7 +122,8 @@ const CALL_FROM: Record<Exclude<CallReason, 'findings'>, Line['from']> = {
   'executor-blocked': 'executor',
   'reviewer-failed': 'reviewer',
   'check-error': 'check',
-  'review-held': 'reviewer'
+  'review-held': 'reviewer',
+  'base-moved': 'rpm'
 }
 
 /**
@@ -176,10 +178,22 @@ function baseLabel(b: RunBase): string {
  * `run` = the fold of the start entry.
  */
 function start(run: RunState, e: EntryOf<'start'>, notes: readonly string[] = []): Line {
-  const labels = [...new Set(e.base.map(baseLabel))]
-  const against = labels.length === 1 ? labels[0] : e.base.map((b) => `${b.repo}: ${baseLabel(b)}`).join(', ')
+  const pr = e.pr ? ` · PR #${e.pr.number}` : ''
   const text = [e.goal?.trim() ?? '', ...notes].filter(Boolean).join('\n\n')
-  return { ...head(run, e.seq), from: 'rpm', to: 'you', items: [], more: `review started — against ${against}`, ...(text && { text }), kind: 'start' }
+  return { ...head(run, e.seq), from: 'rpm', to: 'you', items: [], more: `review started — against ${againstLabel(e.base)}${pr}`, ...(text && { text }), kind: 'start' }
+}
+
+/** «origin/main @ abc1234», or one per repo when they differ. */
+function againstLabel(base: readonly RunBase[]): string {
+  const labels = [...new Set(base.map(baseLabel))]
+  return labels.length === 1 ? (labels[0] ?? '') : base.map((b) => `${b.repo}: ${baseLabel(b)}`).join(', ')
+}
+
+/** `base` — your re-base (requirements-rpm-review-entry §11): "re-based — against origin/main @ abc1234";
+ *  `text` = what was only degraded (a ref not refreshed). `run` = the fold with the entry. */
+function rebased(run: RunState, e: EntryOf<'base'>, notes: readonly string[] = []): Line {
+  const text = notes.join('\n')
+  return { ...head(run, e.seq), from: 'you', to: 'gurt', items: [], more: `re-based — against ${againstLabel(e.base)}`, ...(text && { text }), kind: 'start' }
 }
 
 /** A review entry that opened no run (RPM off, nothing to review, no base): why, and the goal, so it can be
@@ -188,7 +202,7 @@ function noRun(executor: string, why: string, goal: string): Line {
   return { executor, run: 0, seq: 0, from: 'rpm', to: 'you', items: [], more: why, ...(goal.trim() && { text: goal.trim() }), kind: 'start' }
 }
 
-export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, noRun }
+export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, rebased, noRun }
 
 /** One plain line for the chat log (`ChatSystem.text` when `line.text` is absent). */
 export function chatLineSummary(l: RpmChatLine): string {

@@ -275,6 +275,13 @@ export class SessionManager {
     this.rpmEntryOf = fn
   }
 
+  /** RPM's `copyProblem`: why a copy did not get its source's RPM settings, asked right after
+   *  `session.copied` — such a copy is taken back and the call that made it fails (`drafts.copied`). */
+  setRpmCopyProblem(fn: ((sessionId: string) => string | undefined) | undefined): void {
+    this.rpmCopyProblem = fn
+  }
+  rpmCopyProblem: ((sessionId: string) => string | undefined) | undefined
+
   /** What the executor's RPM run does around it right now (`SessionInfo.flow`);
    *  runtime only. */
   private readonly flows = new Map<string, SessionFlow>()
@@ -928,6 +935,7 @@ export class SessionManager {
       createSession: (ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes) => m.createSession(ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes),
       defaultTitleForRole: (ref, role, excludeId) => m.defaultTitleForRole(ref, role, excludeId),
       deleteSession: (sessionId) => m.deleteSession(sessionId),
+      copyProblem: (sessionId) => m.rpmCopyProblem?.(sessionId),
       draftFrom: (source) => m.draftFrom(source),
       emitState: (s, reason, err) => m.emitState(s, reason, err),
       enqueue: (sessionId) => m.enqueue(sessionId),

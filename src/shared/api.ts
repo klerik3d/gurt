@@ -580,7 +580,8 @@ export interface GurtApi {
   /** A draft executor's entry choice — fix or review (requirements-rpm-review-entry §6.4); undefined = fix. */
   rpmEntry(executor: string): Promise<EntryChoice | undefined>
   /** Choose how the draft's review starts; refused for anything but a draft executor. */
-  rpmSetEntry(executor: string, patch: { start: 'fix' | 'review' }): Promise<void>
+  /** `pr`: the PR field's text (a URL or `#123`), stored as typed; main reads the PR once, at the start. */
+  rpmSetEntry(executor: string, patch: { start?: 'fix' | 'review'; pr?: string }): Promise<void>
   /** Your verdict on a finding of the live run. */
   rpmVerdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
   rpmSeverity(executor: string, id: string, to: Severity, comment?: string): Promise<void>

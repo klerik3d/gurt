@@ -46,10 +46,12 @@ export interface Rpm {
   /** A draft executor's entry choice (requirements-rpm-review-entry §6.4); undefined = 'fix'. */
   entry(executor: string): EntryChoice | undefined
   /** Choose how the draft's review starts. Refused for anything but a draft executor. */
-  setEntry(executor: string, patch: { start: 'fix' | 'review' }): Promise<void>
+  setEntry(executor: string, patch: { start?: 'fix' | 'review'; pr?: string }): Promise<void>
   verdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
   severity(executor: string, id: string, to: Severity, comment?: string): Promise<void>
   note(executor: string, text: string): Promise<void>
+  /** `rebase` (requirements-rpm-review-entry §11) recomputes a review entry's bases and journals them as a
+   *  `base` entry; it is refused while a step runs. */
   command(executor: string, cmd: RpmCommand): Promise<void>
   /** Catch-up: the review is on now, and the executor's last turn changed code while it was off — no run took it.
    *  `catchUp` opens the run that turn would have opened (from the first unreviewed turn); it throws when there
@@ -71,6 +73,9 @@ export interface Rpm {
   /** For the session manager at the start (§6.2): the entry id when this executor is a review entry that
    *  has not opened yet and review is on — its first message is the goal, not a task. Else undefined. */
   entryOf(sessionId: string): string | undefined
+  /** Why RPM's copy of this draft's settings failed (`session.copied`); undefined when it landed. The session
+   *  manager asks it right after the event and takes such a copy back. */
+  copyProblem(sessionId: string): string | undefined
   /** Archiving refuses (§12). */
   stepRunning(ws: string, task: string): boolean
   /** For the Diff view now and DPM later. */

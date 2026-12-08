@@ -5421,6 +5421,10 @@ button.chip-x {
   margin-top: 14px;
   font-size: var(--fs-12);
 }
+/* The PR field (requirements-rpm-review-entry §9.1). */
+.rpm-pr-input {
+  max-width: 520px;
+}
 .rpm-status {
   display: flex;
   align-items: center;

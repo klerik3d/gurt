@@ -66,6 +66,8 @@ export interface DraftsCtx {
   createSession(ref: EnvRef, repos: string[], agentId: string, startPrompt: string, action: CreateAction, mcp?: McpSelection[], autoAllow?: boolean, configValues?: Record<string, string | boolean>, role?: SessionRole, skills?: SkillSelection[]  , network?: SessionNetwork, repoModes?: Partial<Record<string, unknown>>): SessionInfo
   defaultTitleForRole(ref: EnvRef, role: SessionRole, excludeId?: string): string
   deleteSession(sessionId: string): void
+  /** Why the listeners of `session.copied` could not copy their settings into this copy (RPM's). */
+  copyProblem(sessionId: string): string | undefined
   draftFrom(source: SessionInfo): SessionInfo
   emitState(s: Session, reason?: SessionStateReason, err?: unknown): void
   enqueue(sessionId: string): void
@@ -84,6 +86,20 @@ export interface DraftsCtx {
   sessions: Map<string, Session>
   startMeta(agent: AgentManifest, configValues: Record<string, string | boolean> | undefined): Record<string, unknown> | undefined
   startNowOrQueue(sessionId: string): void
+}
+
+/**
+ * Tell the listeners `to` is a copy of `from` (RPM and DPM copy their settings on `session.copied`), and check
+ * RPM's landed: a copy without them could start a PR review's goal as a task. Such a copy is deleted at once
+ * and the call fails, before anything (Recreate, a move) deletes the source — the session is left as it was.
+ * Synchronous with the copy's creation, before its record is persisted: no failed copy survives a restart.
+ */
+function copied(mgr: DraftsCtx, from: string, to: string): void {
+  mgr.bus.emit('session.copied', { from, to })
+  const failed = mgr.copyProblem(to)
+  if (!failed) return
+  mgr.deleteSession(to)
+  throw new Error(`The copy did not get the session's review settings (${failed}), so nothing was changed. Try again.`)
 }
 
 // --- lifecycle: create / run / enqueue / cancel / edit / delete ---------
@@ -300,7 +316,7 @@ export function duplicateSession(mgr: DraftsCtx, sessionId: string): SessionInfo
   // The copy is recognisable as one instead of taking the next free
   // role-index name — the source is usually still in the tree right above it.
   mgr.renameSession(info.id, `${source.title} (copy)`)
-  mgr.bus.emit('session.copied', { from: sessionId, to: info.id })
+  copied(mgr, sessionId, info.id)
   log.info('session.duplicated', { s: info.id, from: sessionId })
   return info
 }
@@ -336,8 +352,9 @@ export function recreateSession(mgr: DraftsCtx, sessionId: string): SessionInfo 
   const at = [...mgr.sessions.keys()].indexOf(sessionId)
   const info = mgr.draftFrom(source)
   mgr.renameSession(info.id, source.title)
-  // Before the source goes: RPM copies its config from it.
-  mgr.bus.emit('session.copied', { from: sessionId, to: info.id })
+  // Before the source goes: RPM copies its config from it, and a copy that did not get it is taken back
+  // with the source kept.
+  copied(mgr, sessionId, info.id)
   mgr.deleteSession(sessionId)
   // Back into the original's slot (the tree lists a task's sessions in this
   // map's order), so the row does not jump to the bottom of its task. Before
@@ -528,8 +545,11 @@ export async function draftExecutor(mgr: DraftsCtx, from: string, d: { key: stri
   if (found) {
     // The configs are copied by the `session.copied` listeners, after the
     // record was written: a restart may have cut that short. A retry copies
-    // them again while the source is there to copy from.
-    if (source && found.info.state === 'draft') mgr.bus.emit('session.copied', { from, to: found.info.id })
+    // them again while the source is there to copy from — checked like any
+    // copy: one that still does not get RPM's settings is taken back and the
+    // call fails (DPM records the fix draft as not made; its next try drafts
+    // anew), so no draft is left to start without them.
+    if (source && found.info.state === 'draft') copied(mgr, from, found.info.id)
     return found.info.id
   }
   if (!source) throw new Error('unknown session')
@@ -539,7 +559,7 @@ export async function draftExecutor(mgr: DraftsCtx, from: string, d: { key: stri
   mgr.renameSession(info.id, d.title)
   s.info.startPrompt = d.prompt
   s.info.dpmDraft = { from, key: d.key }
-  mgr.bus.emit('session.copied', { from, to: info.id })
+  copied(mgr, from, info.id)
   await mgr.persistNow(s)
   mgr.bus.emit('session.changed', { sessionId: info.id })
   log.info('session.dpm-draft', { s: info.id, from, key: d.key })
@@ -741,8 +761,9 @@ export async function updateAgentDraft(mgr: DraftsCtx, spawnerId: string, sessio
     // the original is about to go. A move must not lose what the user attached.
     const images = mgr.sessions.get(sessionId)?.startImages
     if (images?.length) mgr.sessions.get(moved.id)!.startImages = images
-    // Before the original goes: RPM copies its config from it.
-    mgr.bus.emit('session.copied', { from: sessionId, to: moved.id })
+    // Before the original goes: RPM copies its config from it (a copy that did not get it is taken back,
+    // and the original stays where it was).
+    copied(mgr, sessionId, moved.id)
     mgr.deleteSession(sessionId)
     mgr.schedulePersist({ workspace: ws, task, env: moved.env })
     after = moved

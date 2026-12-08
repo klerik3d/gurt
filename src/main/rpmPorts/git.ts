@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { GitPort } from '../../rpm/main'
 import type { FileChange, RepoTree } from '../../rpm/core'
-import { isolated, readRef, snapshotTree } from '../git/isolated'
+import { isolated, readRef, safeBranchName, snapshotTree } from '../git/isolated'
 import { cloneDir } from '../store'
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -22,8 +22,6 @@ async function isSha256(gitDir: string): Promise<boolean> {
   return /^\s*objectformat\s*=\s*sha256\s*$/im.test(await readGitFile(gitDir, 'config'))
 }
 
-/** A branch name that is safe to put under `refs/remotes/origin/` (no `..`, no leading `-` or `/`). */
-const BRANCH = /^(?!-)(?!\/)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)[A-Za-z0-9._/-]+$/
 
 const status = (code: string): FileChange['status'] =>
   code === 'R' ? 'R' : code === 'A' || code === 'C' ? 'A' : code === 'D' ? 'D' : 'M'
@@ -59,11 +57,11 @@ export function createGitPort(): GitPort {
       // `origin/HEAD` is a symbolic ref in its own file (never packed); the clone sets it.
       const head = (await readGitFile(path.join(cloneDir(ws, task, repo), '.git'), 'refs/remotes/origin/HEAD')).trim()
       const branch = /^ref: refs\/remotes\/origin\/(\S+)$/.exec(head)?.[1]
-      return branch && BRANCH.test(branch) ? branch : 'main'
+      return branch && safeBranchName(branch) ? branch : 'main'
     },
 
     async mergeBase(ws, task, repo, branch) {
-      if (!BRANCH.test(branch)) return { error: `not a branch name: "${branch}"` }
+      if (!safeBranchName(branch)) return { error: `not a branch name: "${branch}"` }
       return isolated(cloneDir(ws, task, repo), async ({ git: g, head, cloneGit }) => {
         if (!head.sha) {
           // Unborn: no HEAD, no merge-base. Everything in it is the change (§11).
@@ -73,6 +71,19 @@ export function createGitPort(): GitPort {
         if (!tip) return { error: `origin/${branch} is not in the clone` }
         const commit = (await g(['merge-base', tip, head.sha], { okCodes: [0, 1] })).trim()
         return SHA.test(commit) ? { commit } : { error: `HEAD has no history in common with origin/${branch}` }
+      })
+    },
+
+    async isAncestor(ws, task, repo, commit) {
+      if (!SHA.test(commit)) return undefined
+      return isolated(cloneDir(ws, task, repo), async ({ git: g, head }) => {
+        if (!head.sha) return undefined
+        // The empty tree (an unborn repo's base) is not a commit, and a commit the clone lacks is no answer.
+        const type = (await g(['cat-file', '-t', commit], { okCodes: [0, 1, 128], workTree: false })).trim()
+        if (type !== 'commit') return undefined
+        let code: number | null = null
+        await g(['merge-base', '--is-ancestor', commit, head.sha], { okCodes: [0, 1], workTree: false, exitCode: (c) => (code = c) })
+        return code === 0
       })
     },
 

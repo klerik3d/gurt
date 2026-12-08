@@ -293,7 +293,9 @@ function NonStartedPane({
   // the prompt is the goal and the run opens at once, so the reviewer must be
   // able to review now.
   const entry = useReviewEntry(sessionId, sessionRole(info) === 'executor' && writeRepos(info).length > 0)
-  const canRun = !!text.trim() && !missing && !entry.problem
+  // With *review* and a PR the goal may be empty: the PR's title and description give one (§9.1).
+  // Not before the review entry is read: a copy's could be a review entry.
+  const canRun = entry.ready && (!!text.trim() || (entry.review && !!entry.prText.trim())) && !missing && !entry.problem
 
   return (
     <div className="session-pane">
@@ -335,7 +337,14 @@ function NonStartedPane({
 
       {activeTab === 'chat' && info.state === 'draft' && (
         <div className="draft-body">
-          <EntrySwitch entry={entry} onPick={entry.pick} onAfter={entry.setAfter} />
+          <EntrySwitch
+            entry={entry}
+            onPick={entry.pick}
+            onAfter={entry.setAfter}
+            onPr={entry.setPr}
+            prText={entry.prText}
+            disabled={submitting}
+          />
           <textarea
             className="draft-prompt"
             rows={10}
@@ -370,6 +379,8 @@ function NonStartedPane({
                 try {
                   savedRef.current = text
                   await savePrompt(sessionId, text, images)
+                  // The form's last choices (Start, the PR field) are in main before the start reads them.
+                  await entry.settle()
                   await window.gurt.sessionEnqueue(sessionId)
                   // Main keeps them for the queued start; this copy is only the
                   // editor's — kept, so a cancelled wait comes back with them.
