@@ -102,6 +102,7 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     // old version, and nothing else holds it.
     if (existing.containerId === ctx.containerId) {
       existing.expectedExit = true
+      existing.superseded = true
       existing.kill()
     }
   }
@@ -216,11 +217,17 @@ async function openConnection(mgr: ConnectionCtx,
     })
     // Only clear the slot if it still holds *this* process — a replaced
     // container's adapter must not evict its successor on its way out.
-    if (mgr.connections.get(key) === conn) mgr.connections.delete(key)
+    const current = mgr.connections.get(key)
+    if (current === conn) mgr.connections.delete(key)
     conn.client?.dispose()
     // Every turn still waiting ends here (v1's in-flight `session/prompt`
     // also rejects with the peer — whichever comes first ends it, once).
     conn.protocol.close(new Error('agent process exited'))
+    // An adapter another one replaced (a v2 probe that made way for a v1
+    // respawn, one of the other version, or one a newer connection already
+    // took over from) may exit late: the session's state is its successor's,
+    // and nothing of it ended here.
+    if (conn.superseded || (current !== undefined && current !== conn)) return
     const expected = conn.expectedExit === true
     const dead = mgr.sessions.get(key)
     // Captured before anything below resets it — "was this session doing
@@ -271,10 +278,14 @@ async function openConnection(mgr: ConnectionCtx,
     // — it would outlive this failed connect as an orphan inside the
     // container. Its exit is expected: this kill *is* the cleanup.
     conn.expectedExit = true
-    conn.kill()
     // It answered v1 to our v2, but would not take v1's own `initialize` on
-    // the same connection: a new one, asked for v1 from the start.
-    if (e instanceof RespawnAsV1 && asked === 2) return openConnection(mgr, s, ctx, 1, e.reason)
+    // the same connection: a new one, asked for v1 from the start. The probe
+    // is superseded before it is killed, so its exit, however late, leaves
+    // the session to the new one.
+    const respawn = e instanceof RespawnAsV1 && asked === 2
+    if (respawn) conn.superseded = true
+    conn.kill()
+    if (respawn) return openConnection(mgr, s, ctx, 1, e.reason)
     throw e
   }
 
@@ -352,6 +363,7 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
         // the pin, and the next `session/set_config_option` for it is
         // rejected as an invalid value.
         const meta = mgr.startMeta(ctx.agent, s.info.configValues)
+        if (conn.protocol.capabilities.resumeReplays) s.replaying = true
         const result = await conn.protocol.resumeSession(s.acpSessionId, {
           cwd: ctx.remoteWorkspaceFolder,
           mcpServers,
@@ -380,6 +392,7 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
     }
     return conn
   } finally {
+    s.replaying = undefined
     if (resuming) {
       s.loading = false
       mgr.bus.emit('session.changed', { sessionId: s.info.id })

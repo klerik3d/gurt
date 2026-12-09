@@ -4,6 +4,8 @@ import type { TurnEnd } from './types'
 export interface OpenTurn {
   readonly sessionId: string
   readonly done: Promise<TurnEnd>
+  /** Whether `end` was called (the turn's end is decided). */
+  readonly ended: boolean
   end(end: TurnEnd): void
 }
 
@@ -20,11 +22,16 @@ export class TurnSignal {
   begin(sessionId: string): OpenTurn {
     let settle!: (end: TurnEnd) => void
     const done = new Promise<TurnEnd>((resolve) => (settle = resolve))
+    let ended = false
     const turn: OpenTurn = {
       sessionId,
       done,
+      get ended() {
+        return ended
+      },
       end: (end) => {
         if (!this.open.delete(turn)) return
+        ended = true
         settle(end)
       }
     }

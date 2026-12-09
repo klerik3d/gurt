@@ -109,7 +109,13 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
     await v1.initialize()
   }
 
-  const none: ProtocolCapabilities = { fork: false, modes: false, clientFs: false, clientTerminal: false }
+  const none: ProtocolCapabilities = {
+    fork: false,
+    modes: false,
+    clientFs: false,
+    clientTerminal: false,
+    resumeReplays: false
+  }
 
   return {
     get version() {

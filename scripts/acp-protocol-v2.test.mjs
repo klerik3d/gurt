@@ -286,7 +286,7 @@ test('turn: the prompt answers on insertion; the idle state_update ends the turn
   assert.deepEqual(await ended, { stopReason: 'end_turn' })
 })
 
-test('turn: the idle may come before the prompt answer; a repeated idle never ends a turn', async () => {
+test('turn: the idle may come before the prompt answer, and ends the turn once it is answered', async () => {
   const h = await v2()
   // A repeated idle snapshot (background list changed) ends nothing.
   const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
@@ -295,22 +295,86 @@ test('turn: the idle may come before the prompt answer; a repeated idle never en
   assert.ok((await settled(ended)).pending, 'idle → idle is no end of work')
   h.state('s1', 'running')
   h.state('s1', 'idle', { stopReason: 'max_tokens' })
-  assert.deepEqual(await ended, { stopReason: 'max_tokens' }, 'no ordering against the answer')
+  assert.ok((await settled(ended)).pending, 'inserted or not is still open')
   h.answer('session/prompt', { messageId: 'u1' })
-  await tick()
+  assert.deepEqual(await ended, { stopReason: 'max_tokens' }, 'no ordering against the answer')
 })
 
-test('turn: work the agent started on its own ends without ending a prompt held behind it', async () => {
+test('turn: a prompt error read with an idle wins over it — the message was not inserted', async () => {
   const h = await v2()
-  h.state('s1', 'running') // the agent's own work (a background task finished)
   const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
   await tick()
+  // A foreground hook ran before insertion and failed: running, then the
+  // idle and the prompt's error in the same stdout read.
+  h.state('s1', 'running')
+  h.feed(
+    { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'cancelled' } } },
+    { jsonrpc: '2.0', id: h.req('session/prompt').id, error: { code: -32603, message: 'hook refused the prompt' } }
+  )
+  const end = await ended
+  assert.equal(end.stopReason, undefined)
+  assert.match(end.error.message, /hook refused the prompt/)
+})
+
+test('turn: the answer read after the next cycle\'s running still ends the prompt with its own idle', async () => {
+  const h = await v2()
+  const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
+  await tick()
+  h.state('s1', 'running')
   h.state('s1', 'idle', { stopReason: 'end_turn' })
-  assert.ok((await settled(ended)).pending, 'that idle ended the work ahead of the prompt')
+  // One stdout read: the prompt's answer, then a background-triggered cycle.
+  h.feed(
+    { jsonrpc: '2.0', id: h.req('session/prompt').id, result: { messageId: 'u1' } },
+    { jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'state_update', state: 'running' } } }
+  )
+  assert.deepEqual(await ended, { stopReason: 'end_turn' }, 'its own end, not the follow-up\'s')
+})
+
+test('turn: a whole later cycle read before the answer\'s continuation does not replace the prompt\'s own end', async () => {
+  const h = await v2()
+  const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
+  await tick()
+  h.state('s1', 'running')
+  h.state('s1', 'idle', { stopReason: 'end_turn' })
+  const st = (state, extra = {}) => ({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'state_update', state, ...extra } } })
+  // One stdout read: the answer, then a short background-triggered cycle that fails.
+  h.feed(
+    { jsonrpc: '2.0', id: h.req('session/prompt').id, result: { messageId: 'u1' } },
+    st('running'),
+    st('idle', { stopReason: 'error', error: { code: -32603, message: 'follow-up failed' } })
+  )
+  assert.deepEqual(await ended, { stopReason: 'end_turn' })
+})
+
+test('turn: gurt never prompts a busy session — a prompt waits for the agent\'s own work to end', async () => {
+  const h = await v2()
+  h.state('s1', 'running') // the agent's own work (a background task finished)
+  const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }], { idempotencyKey: 'k' })
+  await tick()
+  assert.equal(h.reqs('session/prompt').length, 0, 'held while the agent works')
+  h.state('s1', 'requires_action')
+  await tick()
+  assert.equal(h.reqs('session/prompt').length, 0)
+  h.state('s1', 'idle', { stopReason: 'end_turn' })
+  await tick()
+  assert.equal(h.reqs('session/prompt').length, 1, 'sent once that work is over')
+  assert.ok((await settled(ended)).pending, 'that idle was not this prompt\'s')
   h.answer('session/prompt', { messageId: 'u1' })
   h.state('s1', 'running')
   h.state('s1', 'idle', { stopReason: 'end_turn' })
   assert.deepEqual(await ended, { stopReason: 'end_turn' })
+})
+
+test('turn: a held prompt cancelled before it went out ends at once and is never sent', async () => {
+  const h = await v2()
+  h.state('s1', 'running')
+  const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
+  await tick()
+  h.protocol.cancel('s1')
+  assert.deepEqual(await ended, { stopReason: 'cancelled', inserted: false }, 'never taken in')
+  h.state('s1', 'idle', { stopReason: 'cancelled' })
+  await tick()
+  assert.equal(h.reqs('session/prompt').length, 0)
 })
 
 test('turn: cancel sends session/cancel; the cancelled idle ends the turn', async () => {
@@ -328,12 +392,12 @@ test('turn: cancel sends session/cancel; the cancelled idle ends the turn', asyn
 
 test('turn: a prompt a cancel dropped before insertion (-32800) is a cancelled turn', async () => {
   const h = await v2()
-  h.state('s1', 'running')
   const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
   await tick()
+  h.state('s1', 'running')
   h.protocol.cancel('s1')
   h.refuse('session/prompt', { code: -32800, message: 'Request cancelled' })
-  assert.deepEqual(await ended, { stopReason: 'cancelled' })
+  assert.deepEqual(await ended, { stopReason: 'cancelled', inserted: false })
 })
 
 test('turn: a cancelled turn on a session that is idle ends after the grace', async (t) => {
@@ -348,6 +412,14 @@ test('turn: a cancelled turn on a session that is idle ends after the grace', as
   assert.ok((await settled(ended)).pending)
   t.mock.timers.tick(m.CANCEL_GRACE_MS)
   assert.deepEqual(await ended, { stopReason: 'cancelled' })
+  // Not answered yet when the grace ran out: it ends at its answer.
+  const again = h.protocol.prompt('s1', [{ type: 'text', text: 'again' }])
+  await tick()
+  h.protocol.cancel('s1')
+  t.mock.timers.tick(m.CANCEL_GRACE_MS)
+  assert.ok((await settled(again)).pending, 'maybe not inserted: the answer decides')
+  h.answer('session/prompt', { messageId: 'u2' })
+  assert.deepEqual(await again, { stopReason: 'cancelled' })
 })
 
 test('turn: a cancelled turn still running after the grace waits for its idle', async (t) => {
@@ -355,6 +427,7 @@ test('turn: a cancelled turn still running after the grace waits for its idle', 
   const h = await v2()
   const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
   await tick()
+  h.answer('session/prompt', { messageId: 'u1' })
   h.state('s1', 'running')
   await tick()
   h.protocol.cancel('s1')
@@ -382,6 +455,7 @@ test('turn: an error idle ends the turn with the failure the agent reported', as
   // Without details.
   const again = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
   await tick()
+  h.answer('session/prompt', { messageId: 'u2' })
   h.state('s1', 'running')
   h.state('s1', 'idle', { stopReason: 'error' })
   assert.match((await again).error.message, /reported a failure/)
@@ -499,9 +573,15 @@ test('session/resume: no replay asked; commands and config options from the answ
   const r = await resumed
   assert.deepEqual(r.commands, [{ name: 'x', description: 'X' }])
   assert.deepEqual(r.configOptions, [])
+  // Omitted commands are none (v2's lists are always arrays): stale ones go.
+  const again = h.protocol.resumeSession('s1', { cwd: '/w', mcpServers: [] })
+  await tick()
+  h.answer('session/resume', {})
+  assert.deepEqual((await again).commands, [])
   // And the next prompt's turn ends on its idle.
   const ended = h.protocol.prompt('s1', [{ type: 'text', text: 'hi' }])
   await tick()
+  h.answer('session/prompt', { messageId: 'u1' })
   h.state('s1', 'running')
   h.state('s1', 'idle', { stopReason: 'end_turn' })
   assert.deepEqual(await ended, { stopReason: 'end_turn' })
@@ -595,7 +675,7 @@ test('updates: one tool-call upsert shape plus content chunks; diffs and statuse
   await tick()
   const ev = h.events.map((e) => e.event)
   assert.deepEqual(ev[0], { type: 'tool_upsert', toolCallId: 't1', title: 'Edit a.ts', kind: 'edit', status: 'pending' })
-  assert.deepEqual(ev[1], { type: 'tool_content', toolCallId: 't1', content: [{ type: 'content', content: { type: 'text', text: 'line' } }] })
+  assert.deepEqual(ev[1], { type: 'tool_content', toolCallId: 't1', content: [{ type: 'content', content: { type: 'text', text: 'line' } }], joinsPrevious: false })
   assert.equal(ev[2].type, 'tool_upsert')
   assert.equal(ev[2].status, 'completed')
   assert.deepEqual(ev[2].content, [
@@ -606,6 +686,25 @@ test('updates: one tool-call upsert shape plus content chunks; diffs and statuse
   assert.equal(ev[4].status, 'paused')
   assert.deepEqual(ev[4].content, [], '`null` clears the content')
   assert.deepEqual(ev.slice(5), [{ type: 'other' }, { type: 'other' }], 'agent-owned terminals: ignored safely')
+})
+
+test('updates: null resets a tool field; adjacent text items and chunks are one text', async () => {
+  const h = await v2()
+  h.update('s1', { sessionUpdate: 'tool_call_update', toolCallId: 't1', title: null, kind: null, status: null })
+  h.update('s1', { sessionUpdate: 'tool_call_update', toolCallId: 't1', content: [
+    { type: 'content', content: { type: 'text', text: 'he' } },
+    { type: 'content', content: { type: 'text', text: 'l' } }
+  ] })
+  h.update('s1', { sessionUpdate: 'tool_call_content_chunk', toolCallId: 't1', content: { type: 'content', content: { type: 'text', text: 'lo' } } })
+  h.update('s1', { sessionUpdate: 'tool_call_content_chunk', toolCallId: 't1', content: { type: 'diff', changes: [{ operation: 'add', path: '/w/n' }] } })
+  h.update('s1', { sessionUpdate: 'tool_call_content_chunk', toolCallId: 't1', content: { type: 'content', content: { type: 'text', text: 'after' } } })
+  await tick()
+  const ev = h.events.map((e) => e.event)
+  assert.deepEqual(ev[0], { type: 'tool_upsert', toolCallId: 't1', title: null, kind: null, status: null })
+  assert.deepEqual(ev[1].content, [{ type: 'content', content: { type: 'text', text: 'hel' } }])
+  assert.equal(ev[2].joinsPrevious, true)
+  assert.equal(ev[3].joinsPrevious, false)
+  assert.equal(ev[4].joinsPrevious, false)
 })
 
 test('updates: item plans, plan removal, commands, config options, usage, replay_complete', async () => {
@@ -647,8 +746,8 @@ test('subagents: announced on the root, their traffic folded into the placeholde
   assert.ok(h.events.every((e) => e.sessionId === 's1'), 'everything lands on the root session')
   assert.deepEqual(h.events.map((e) => e.event), [
     { type: 'subagent', childSessionId: 'c1', title: 'Explore the repo', state: 'running' },
-    { type: 'other' },
-    { type: 'other' },
+    { type: 'subagent', childSessionId: 'c1' },
+    { type: 'subagent', childSessionId: 'c1' },
     { type: 'subagent', childSessionId: 'c2', title: 'Nested' },
     { type: 'subagent', childSessionId: 'c2', state: 'running' },
     { type: 'subagent', childSessionId: 'c1' },
@@ -670,6 +769,31 @@ test('subagents: announced on the root, their traffic folded into the placeholde
   h.state('c1', 'running')
   await tick()
   assert.deepEqual(h.events.slice(before).map((e) => e.sessionId), ['c2', 'c1'])
+})
+
+test('subagents: unconfirmed once their activity cannot be observed (close, or a resume that drops them)', async () => {
+  const h = await v2()
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c1', title: 'Busy', state: { state: 'running' } })
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c2', title: 'Done' })
+  h.state('c2', 'idle', { stopReason: 'end_turn' })
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c3', title: 'Blocked', state: { state: 'requires_action' } })
+  await tick()
+  let before = h.events.length
+  const resumed = h.protocol.resumeSession('s1', { cwd: '/w', mcpServers: [] })
+  await tick()
+  assert.deepEqual(h.events.slice(before).map((e) => e.event), [
+    { type: 'subagent', childSessionId: 'c1', state: 'unknown' },
+    { type: 'subagent', childSessionId: 'c3', state: 'unknown' }
+  ], 'the idle child keeps its outcome')
+  // The resume restores c3: announced again, with its state.
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c3', state: { state: 'running' } })
+  h.answer('session/resume', {})
+  await resumed
+  before = h.events.length
+  h.protocol.close(new Error('agent process exited'))
+  assert.deepEqual(h.events.slice(before).map((e) => e.event), [
+    { type: 'subagent', childSessionId: 'c3', state: 'unknown' }
+  ])
 })
 
 test('session/request_permission: v2 title when there is no tool call; unreadable ones refused', async () => {
@@ -737,6 +861,7 @@ test('manager: tool-call upserts create then patch; chunks append; cancelled/pau
   on({ type: 'tool_content', toolCallId: 't1', content: [{ type: 'content', content: { type: 'text', text: 'b' } }] })
   on({ type: 'tool_upsert', toolCallId: 't1', status: 'paused' })
   on({ type: 'tool_upsert', toolCallId: 't0', status: 'cancelled', content: [{ type: 'diff', path: '/w/a', newText: '+x' }] })
+  on({ type: 'tool_content', toolCallId: 't1', content: [{ type: 'content', content: { type: 'text', text: 'c' } }], joinsPrevious: true })
   const [t0, t1] = s.entries
   assert.equal(s.entries.length, 2)
   assert.equal(t0.title, 'Run')
@@ -745,8 +870,22 @@ test('manager: tool-call upserts create then patch; chunks append; cancelled/pau
   assert.equal(t0.detail, '--- /w/a\n+x', 'content replaces')
   assert.equal(t1.status, 'paused')
   assert.equal(t1.endAt, undefined, 'paused is still live')
-  assert.equal(t1.detail, 'a\nb')
+  assert.equal(t1.detail, 'a\nbc', 'a chunk continuing text joins it')
   assert.equal(t1.toolKind, 'read')
+})
+
+test('manager: a later upsert sets the kind of a call a chunk created; null resets to defaults', () => {
+  const { s, on } = fakeManager()
+  on({ type: 'tool_content', toolCallId: 't1', content: [{ type: 'content', content: { type: 'text', text: 'x' } }] })
+  on({ type: 'tool_upsert', toolCallId: 't1', title: 'make', kind: 'execute', status: 'in_progress' })
+  let [t1] = s.entries
+  assert.equal(t1.toolKind, 'execute')
+  assert.equal(t1.title, 'make')
+  on({ type: 'tool_upsert', toolCallId: 't1', title: null, kind: null, status: null })
+  ;[t1] = s.entries
+  assert.equal(t1.toolKind, 'other')
+  assert.equal(t1.status, 'pending')
+  assert.notEqual(t1.title, 'make', 'a null title is unset, not kept')
 })
 
 test('manager: a subagent gets one visible placeholder, patched by its title and state', () => {
@@ -763,17 +902,26 @@ test('manager: a subagent gets one visible placeholder, patched by its title and
   assert.ok(c1.endAt)
   assert.match(c2.title, /^Subagent: untitled — subagent view not implemented yet$/)
   assert.equal(c2.status, 'in_progress')
+  // Lost observability: neither running nor an outcome any more.
+  on({ type: 'subagent', childSessionId: 'c2', state: 'unknown' })
+  assert.equal(s.entries[1].status, 'unknown')
+  assert.equal(s.entries[1].endAt, undefined)
 })
 
-test('manager: replay_complete ends the loading phase; nothing else passes while loading', () => {
-  const { s, on, emitted } = fakeManager()
-  s.loading = true
+test('manager: a replay is dropped until replay_complete; a resume without one drops nothing', () => {
+  const { s, on } = fakeManager()
+  s.replaying = true
   on({ type: 'message', kind: 'agent', messageId: 'm1', text: 'replayed', replace: false })
   assert.equal(s.entries.length, 0)
   on({ type: 'replay_complete' })
-  assert.equal(s.loading, false)
-  assert.ok(emitted.some((e) => e.name === 'session.changed'))
+  assert.equal(s.replaying, undefined)
   on({ type: 'message', kind: 'agent', messageId: 'm2', text: 'live', replace: false })
   assert.equal(s.entries.length, 1)
+  // A v2 resume (loading, no replay): the restored child's announcement is
+  // live and gets its placeholder.
+  s.loading = true
+  on({ type: 'subagent', childSessionId: 'c1', title: 'Restored', state: 'running' })
+  assert.equal(s.entries.length, 2)
+  assert.match(s.entries[1].title, /^Subagent: Restored/)
 })
 

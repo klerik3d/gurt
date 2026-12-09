@@ -70,6 +70,10 @@ export interface Connection {
    *  flag meant for the old, still-closing one — see the connection identity
    *  check the close handler already does below. */
   expectedExit?: boolean
+  /** Another connection replaced this one before it ever served the session
+   *  (a v2 probe respawned as v1, an adapter of the other ACP version): its
+   *  exit touches nothing of the session's state. */
+  superseded?: boolean
 }
 
 /** One queued prompt, with the payload the UI never sees (the images). */
@@ -266,8 +270,12 @@ export interface Session {
   configOptions?: SessionConfigOption[] | undefined
   /** The live connection knows this ACP session (created or loaded this run). */
   attached: boolean
-  /** session/load in progress — drop replayed updates, we keep our own history. */
+  /** A reattach (container wake + resume) in progress — the UI's "resuming". */
   loading: boolean
+  /** The resume in flight replays history (v1 `session/load`): drop the
+   *  replayed updates, we keep our own history. Not set for a v2 resume
+   *  without replay, whose updates (the state snapshot, children) are live. */
+  replaying?: boolean | undefined
   /** Last failure that put the session back to draft. */
   startError?: string | undefined
   /** Wall clock of the current run's start, and the turns it has served — the

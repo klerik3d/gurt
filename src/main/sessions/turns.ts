@@ -224,8 +224,9 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
       submission
     )
     if (ended.error) throw ended.error
-    // Only once the agent has taken it: a failed send keeps it for the retry.
-    if (preface && s.preface === preface) {
+    // Only once the agent has taken it: a failed send keeps it for the retry,
+    // and so does a prompt cancelled before the agent took it in.
+    if (preface && s.preface === preface && ended.inserted !== false) {
       s.preface = undefined
       mgr.schedulePersist(s.ref)
     }

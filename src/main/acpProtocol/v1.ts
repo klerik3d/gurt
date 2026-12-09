@@ -153,7 +153,8 @@ export function createV1Protocol(peer: ProtocolPeer, sink: ProtocolSink, opts: P
     fork: false,
     modes: true,
     clientFs: barrier,
-    clientTerminal: barrier
+    clientTerminal: barrier,
+    resumeReplays: true
   }
   const turns = new TurnSignal()
 

@@ -984,7 +984,7 @@ export type SessionLogRecord =
       seq: number
       type: 'patch'
       id: number
-      patch: { status?: string; title?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
+      patch: { status?: string; title?: string; toolKind?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
     }
   /** Rewind: every entry with an id above `afterId` is dropped from the fold.
    *  The file stays append-only — the rewound tail is still on disk, and later
@@ -1202,6 +1202,10 @@ export interface SessionSnapshot {
   busy: boolean
   /** `session/load` in flight — the UI shows a live "resuming" indicator. */
   resuming?: boolean | undefined
+  /** The ACP version the session's agent session speaks, as negotiated —
+   *  `2` when it runs on ACP v2, absent for v1 (a v2 pick the adapter refused
+   *  included). */
+  acpSessionVersion?: 2 | undefined
   modes?: SessionModes | undefined
   plan?: PlanEntry[] | undefined
   commands?: CommandInfo[] | undefined

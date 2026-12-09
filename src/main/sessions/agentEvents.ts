@@ -82,13 +82,11 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
   // The end of a history replay a resume asked for (v2): what follows is live.
   // (gurt asks for none today — a v2 resume has no replay to drop.)
   if (ev.type === 'replay_complete') {
-    if (s.loading) {
-      s.loading = false
-      mgr.bus.emit('session.changed', { sessionId: s.info.id })
-    }
+    s.replaying = undefined
     return
   }
-  if (s.loading) return
+  // A v1 `session/load` replays the history gurt already has.
+  if (s.replaying) return
   if (s.startTiming?.promptSent) {
     logPhase(s.info.id, 'start-to-first-update', Date.now() - s.startTiming.since)
     s.startTiming = undefined
@@ -129,29 +127,35 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       break
     }
     case 'tool_upsert': {
+      // v2 defaults: an unset title shows as the generic one, kind `other`,
+      // status `pending` — what `null` resets a field to.
       const u = ev
       const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
       const detail = u.content !== undefined ? (mgr.toolDetail(u.content) ?? '') : undefined
+      const status = u.status === null ? 'pending' : u.status
+      const kind = u.kind === null ? 'other' : u.kind
       if (entry && entry.kind === 'tool') {
+        const title = u.title === null ? (kind ?? entry.toolKind ?? 'tool call') : u.title
         mgr.append(s, {
           type: 'patch',
           id: entry.id,
           patch: {
-            ...(u.status ? { status: u.status } : {}),
-            ...(u.title ? { title: u.title } : {}),
+            ...(status ? { status } : {}),
+            ...(title ? { title } : {}),
+            ...(kind ? { toolKind: kind } : {}),
             ...(detail !== undefined ? { detail } : {}),
-            ...(isTerminalToolStatus(u.status) && entry.endAt == null ? { endAt: Date.now() } : {})
+            ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
           }
         })
       } else {
         mgr.push(s, {
           kind: 'tool',
           toolCallId: u.toolCallId,
-          title: u.title ?? u.kind ?? 'tool call',
-          status: u.status ?? 'pending',
-          ...(u.kind ? { toolKind: u.kind } : {}),
+          title: u.title ?? kind ?? 'tool call',
+          status: status ?? 'pending',
+          ...(kind ? { toolKind: kind } : {}),
           ...(detail ? { detail } : {}),
-          ...(isTerminalToolStatus(u.status) ? { endAt: Date.now() } : {})
+          ...(isTerminalToolStatus(status) ? { endAt: Date.now() } : {})
         })
       }
       break
@@ -162,7 +166,9 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
       if (entry && entry.kind === 'tool') {
         if (!more) break
-        const detail = entry.detail ? `${entry.detail}\n${more}` : more
+        // Text continuing text joins it; anything else starts a new line.
+        const sep = entry.detail && !u.joinsPrevious ? '\n' : ''
+        const detail = `${entry.detail ?? ''}${sep}${more}`
         mgr.append(s, { type: 'patch', id: entry.id, patch: { detail: detail.slice(0, TOOL_DETAIL_MAX) } })
       } else {
         // A chunk may come before the call's first update: it creates it.
@@ -298,7 +304,15 @@ const subagentTitle = (title: string | undefined): string =>
 /** A child's foreground state, as its placeholder's tool status: working
  *  while it runs (or waits on the user), done when idle. */
 const subagentStatus = (state: string): string =>
-  state === 'idle' ? 'completed' : state === 'requires_action' ? 'pending' : 'in_progress'
+  state === 'idle'
+    ? 'completed'
+    : state === 'requires_action'
+      ? 'pending'
+      : // Lost observability (v2): the last activity is no longer confirmed —
+        // neither shown as running nor as an outcome.
+        state === 'unknown'
+        ? 'unknown'
+        : 'in_progress'
 
 /** Permission requests are always interactive — use session modes (e.g. a
  *  bypass/accept-edits mode) to reduce how often the agent asks. */

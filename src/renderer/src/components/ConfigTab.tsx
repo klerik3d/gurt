@@ -220,6 +220,11 @@ function SkillSelectedRow({
 }
 
 /** `https://github.com/acme/checkout-web.git` → `acme/checkout-web`. */
+/** Masking under ACP v2 (docs/requirements-pii-mask.md §9): v2 has no client
+ *  file/terminal methods, so the barrier reaches the chat only. */
+const V2_MASKING_NOTE =
+  'Masking covers the chat only in ACP v2: the agent reads files and runs commands itself, so file and command access are not masked.'
+
 function shortRepoUrl(url: string): string {
   const cleaned = url.replace(/\.git$/, '').replace(/\/+$/, '')
   return /[:/]([^:/]+\/[^:/]+)$/.exec(cleaned)?.[1] ?? cleaned
@@ -880,10 +885,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                 </div>
               )}
               {acpV2Supported && acpV2 && maskingOn && (
-                <div className="hc-note">
-                  Masking covers the chat only in ACP v2: the agent reads files and runs commands
-                  itself, so file and command access are not masked.
-                </div>
+                <div className="hc-note">{V2_MASKING_NOTE}</div>
               )}
             </div>
             <div className="hc-foot">
@@ -922,6 +924,10 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
   // as active tags — the note below says what happened to it instead.
   const liveAgentDef = agentDef(agentKind(agents, info.agent) ?? '')
   const skillsUnsupported = !!liveAgentDef && liveAgentDef.skillsDir === null
+  // The draft page's ACP v2 masking note, for a session that does speak v2
+  // (negotiated, not just picked): masking may have been turned on since.
+  const piiStatus = usePiiStatus(info.id)
+  const v2Unmasked = snapshot.acpSessionVersion === 2 && !!piiStatus?.settings.backend
   return (
     <div className="ns-body">
       <div className="draft-settings">
@@ -957,6 +963,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           {skills.length === 1 ? 'skill was' : 'skills were'} not mounted
         </div>
       )}
+      {v2Unmasked && <div className="hc-note">{V2_MASKING_NOTE}</div>}
       {/* A queued session has not started yet: everything here is still a
           draft's, one step away — taking it off the queue makes it editable
           in place (the pane follows the state, see main's `session.state`). */}

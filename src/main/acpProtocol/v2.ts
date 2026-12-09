@@ -101,6 +101,13 @@ export function toolContent(items: readonly unknown[]): AcpToolContent {
     if (!item.success) continue
     const c = item.data
     if (c.type === 'content' && c.content) {
+      // Adjacent text items are one continuous text (v2 content rules): joined
+      // without a separator, so `hel` + `lo` previews as `hello`.
+      const prev = out.at(-1)
+      if (c.content.type === 'text' && prev && isText(prev)) {
+        prev.content = { ...prev.content, text: `${prev.content?.text ?? ''}${c.content.text ?? ''}` }
+        continue
+      }
       out.push({ type: 'content', content: { type: c.content.type, text: c.content.text } })
     } else if (c.type === 'diff') {
       const changes = c.changes ?? []
@@ -113,6 +120,10 @@ export function toolContent(items: readonly unknown[]): AcpToolContent {
   }
   return out
 }
+
+/** A preview item that is text content. */
+const isText = (item: AcpToolContent[number] | undefined): boolean =>
+  item?.type === 'content' && item.content?.type === 'text'
 
 /** v2 `availableCommands` (each tagged `command`, `skill`, …) as gurt lists them. */
 export function commandsOf(list: readonly unknown[] | null | undefined): CommandInfo[] | undefined {
@@ -168,17 +179,26 @@ interface TurnWatch {
   sessionId: string
   turn: OpenTurn
   /**
-   * Whether the next end of foreground work (an `idle` after an active state)
-   * is this turn's. True when the session was idle as the prompt went out
-   * (nothing else can be running), once the prompt was answered (it is
-   * inserted, so the work in progress now includes it), and once new work
-   * starts after the prompt went out. Until then an `idle` ends work that
-   * was already running — the agent's own, which v2 allows — and the prompt,
-   * held behind it, is still to come.
+   * Sends the prompt; set while it is held back. gurt never prompts a busy
+   * session (plan decision 8): a prompt made while the agent reports
+   * foreground work of its own (a cycle it started after a background task,
+   * say) waits for that work's `idle`, so it starts a turn of its own instead
+   * of joining the agent's work or its queue.
    */
-  armed: boolean
+  send?: (() => void) | undefined
+  /** The prompt was answered: inserted. */
+  answered: boolean
+  /**
+   * An end of work that came before the answer. v2 puts no order between the
+   * two, so the turn ends with it once the answer says the prompt was
+   * inserted — and with the answer's error if it was not (a foreground hook
+   * that failed before insertion reports both).
+   */
+  idleEnd?: TurnEnd | undefined
   /** `cancel` was asked for this turn. */
   cancelled: boolean
+  /** The cancel's grace ran out before the answer came. */
+  graceOver: boolean
 }
 
 /**
@@ -198,7 +218,8 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     fork: false,
     modes: false,
     clientFs: false,
-    clientTerminal: false
+    clientTerminal: false,
+    resumeReplays: false
   }
   const turns = new TurnSignal()
   /** The last reported foreground state of each session (default `idle`). */
@@ -206,6 +227,9 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
   const watches = new Set<TurnWatch>()
   /** Child session → the session that announced it. */
   const parents = new Map<string, string>()
+  /** Whether a tool call's content so far ends in text, by session and call:
+   *  a text chunk after it continues that text rather than starting a line. */
+  const textTail = new Map<string, boolean>()
   /** The plan each session shows (v2 may report several, gurt shows one). */
   const shownPlan = new Map<string, string>()
 
@@ -234,20 +258,30 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     }
   }
 
-  /** A `state_update` of any session: what ends a turn. */
+  /** A `state_update` of any session: what ends a turn, and what lets a
+   *  held prompt go. */
   const onState = (sessionId: string, u: ReturnType<typeof W.STATE_UPDATE.parse>): void => {
     const prev = states.get(sessionId) ?? 'idle'
     states.set(sessionId, u.state)
-    for (const w of watches) {
+    for (const w of [...watches]) {
       if (w.sessionId !== sessionId) continue
-      if (u.state !== 'idle') {
-        // An unknown or future state is "busy", never idle (v2's rule).
-        if (prev === 'idle') w.armed = true
+      // An unknown or future state is "busy", never idle (v2's rule). Work
+      // that starts after an end kept for the answer does not undo it: the
+      // prompt went out on an idle session, so the first end of work after
+      // it is its own, and the answer may be read after the next cycle's
+      // `running` (same stdout read, promise continuation runs later).
+      if (u.state !== 'idle') continue
+      // The agent's own work is over: the held prompt goes now.
+      if (w.send) {
+        w.send()
         continue
       }
       // A repeated `idle` is a snapshot, not a second end of work.
-      if (prev === 'idle' || !w.armed) continue
-      w.turn.end(endOf(u))
+      if (prev === 'idle') continue
+      if (w.answered) w.turn.end(endOf(u))
+      // The first end of work after the prompt is its own; a later cycle read
+      // before the answer's continuation runs must not replace it.
+      else w.idleEnd ??= endOf(u)
     }
   }
 
@@ -255,12 +289,25 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
   const announce = (parent: string, u: ReturnType<typeof W.SUBAGENT_UPDATE.parse>): void => {
     if (u.sessionId === parent || rootOf(parent) === u.sessionId) return // no cycles
     parents.set(u.sessionId, parent)
+    if (u.state?.state) states.set(u.sessionId, u.state.state)
     sink.onEvent(rootOf(parent), {
       type: 'subagent',
       childSessionId: u.sessionId,
       ...(u.title ? { title: u.title } : {}),
       ...(u.state?.state ? { state: u.state.state } : {})
     })
+  }
+
+  /** Children whose last known state was active become `unknown` (v2: never
+   *  present an earlier running/requires_action as live once it cannot be
+   *  observed). An idle child stays as it was. */
+  const unconfirm = (children: string[]): void => {
+    for (const child of children) {
+      const state = states.get(child)
+      states.delete(child)
+      if (state === 'idle') continue
+      sink.onEvent(rootOf(child), { type: 'subagent', childSessionId: child, state: 'unknown' })
+    }
   }
 
   /** One update of a root session (not a child's), as an internal event. */
@@ -295,19 +342,29 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       case 'tool_call_update': {
         const u = parseOrDrop(W.TOOL_CALL_UPDATE, raw, 'tool_call_update')
         if (!u) return other
+        const content = u.content !== undefined ? toolContent(u.content ?? []) : undefined
+        const key = `${sessionId}\0${u.toolCallId}`
+        if (content) textTail.set(key, isText(content.at(-1)))
+        if (u.status === 'completed' || u.status === 'failed' || u.status === 'cancelled') textTail.delete(key)
+        // Omitted leaves a field as it is, `null` resets it to its default.
         return {
           type: 'tool_upsert',
           toolCallId: u.toolCallId,
-          title: u.title ?? undefined,
-          kind: u.kind ?? undefined,
-          status: u.status ?? undefined,
-          // `null` clears the content; absent leaves it.
-          ...(u.content !== undefined ? { content: toolContent(u.content ?? []) } : {})
+          ...(u.title !== undefined ? { title: u.title } : {}),
+          ...(u.kind !== undefined ? { kind: u.kind } : {}),
+          ...(u.status !== undefined ? { status: u.status } : {}),
+          // `null` (or `[]`) clears the content; absent leaves it.
+          ...(content ? { content } : {})
         }
       }
       case 'tool_call_content_chunk': {
         const u = parseOrDrop(W.TOOL_CALL_CONTENT_CHUNK, raw, 'tool_call_content_chunk')
-        return u ? { type: 'tool_content', toolCallId: u.toolCallId, content: toolContent([u.content]) } : other
+        if (!u) return other
+        const content = toolContent([u.content])
+        const key = `${sessionId}\0${u.toolCallId}`
+        const joins = !!textTail.get(key) && isText(content[0])
+        if (content.length) textTail.set(key, isText(content.at(-1)))
+        return { type: 'tool_content', toolCallId: u.toolCallId, content, joinsPrevious: joins }
       }
       case 'plan_update': {
         const u = parseOrDrop(W.PLAN_UPDATE, raw, 'plan_update')
@@ -394,8 +451,9 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         return
       }
     }
-    // A child's own traffic: its placeholder on the root stands for all of it.
-    if (root !== sessionId) sink.onEvent(root, { type: 'other' })
+    // A child's own traffic: its placeholder on the root stands for all of it
+    // (and is made by it, if the announcement went by unseen).
+    if (root !== sessionId) sink.onEvent(root, { type: 'subagent', childSessionId: sessionId })
     else sink.onEvent(sessionId, decodeVariant(sessionId, raw))
   })
 
@@ -436,7 +494,8 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       return {
         sessionId: r.sessionId,
         configOptions: v1ConfigOptions(r.configOptions),
-        commands: commandsOf(r.availableCommands)
+        // Omitted means none in v2 (the list is always an array there).
+        commands: commandsOf(r.availableCommands) ?? []
       }
     },
 
@@ -444,6 +503,10 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       // A resume makes the client drop what it held about the session's
       // children; the agent announces the ones that are still live again.
       const stale = [...parents.keys()].filter((child) => rootOf(child) === sessionId)
+      // What gurt showed of them is no longer confirmed: a child the resume
+      // does not restore must not stay "in progress" (it is announced again,
+      // with its state, if it is).
+      unconfirm(stale)
       for (const child of stale) parents.delete(child)
       // No `replayFrom`: gurt keeps its own timeline, so it asks for no
       // history. The answer comes after the current-state snapshot.
@@ -453,7 +516,8 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         W.SESSION_RESUME_RESULT,
         CONTROL
       )
-      return { configOptions: v1ConfigOptions(r.configOptions), commands: commandsOf(r.availableCommands) }
+      // Omitted means none: a command the session listed before is gone.
+      return { configOptions: v1ConfigOptions(r.configOptions), commands: commandsOf(r.availableCommands) ?? [] }
     },
 
     forkSession() {
@@ -465,43 +529,58 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       // submission is recognized; an attempt without one gets its own.
       const idempotencyKey = submission?.idempotencyKey ?? randomUUID()
       const turn = turns.begin(sessionId)
-      const w: TurnWatch = {
-        sessionId,
-        turn,
-        armed: (states.get(sessionId) ?? 'idle') === 'idle',
-        cancelled: false
-      }
+      const w: TurnWatch = { sessionId, turn, answered: false, cancelled: false, graceOver: false }
       watches.add(w)
       void turn.done.then(() => watches.delete(w))
-      // Never timed out (a held prompt waits for the work ahead of it). The
-      // answer only says "inserted"; the turn ends with its `idle`.
-      peer.request('session/prompt', { sessionId, prompt: blocks, idempotencyKey }, W.PROMPT_RESULT).then(
-        () => {
-          w.armed = true
-        },
-        (e: unknown) => {
-          // Not inserted. A prompt a cancel dropped is a cancelled turn.
-          if (w.cancelled && errorCode(e) === REQUEST_CANCELLED) turn.end({ stopReason: 'cancelled' })
-          else turn.end({ error: e instanceof Error ? e : new Error(String(e)) })
-        }
-      )
+      const send = (): void => {
+        w.send = undefined
+        // Never timed out. The answer only says "inserted"; the turn ends with
+        // its `idle`.
+        peer.request('session/prompt', { sessionId, prompt: blocks, idempotencyKey }, W.PROMPT_RESULT).then(
+          () => {
+            w.answered = true
+            if (w.idleEnd) turn.end(w.idleEnd)
+            else if (w.graceOver && (states.get(sessionId) ?? 'idle') === 'idle')
+              turn.end({ stopReason: 'cancelled' })
+          },
+          (e: unknown) => {
+            // Not inserted — whatever an `idle` said meanwhile. A prompt a
+            // cancel dropped is a cancelled turn.
+            if (w.cancelled && errorCode(e) === REQUEST_CANCELLED) turn.end({ stopReason: 'cancelled', inserted: false })
+            else turn.end({ error: e instanceof Error ? e : new Error(String(e)) })
+          }
+        )
+      }
+      if ((states.get(sessionId) ?? 'idle') === 'idle') send()
+      else w.send = send
       return turn.done
     },
 
     cancel(sessionId) {
       const open = [...watches].filter((w) => w.sessionId === sessionId)
-      for (const w of open) w.cancelled = true
+      for (const w of open) {
+        w.cancelled = true
+        // Held back, never sent: nothing to stop on the agent's side.
+        if (w.send) {
+          w.send = undefined
+          w.turn.end({ stopReason: 'cancelled', inserted: false })
+        }
+      }
       peer.notify('session/cancel', { sessionId })
-      if (!open.length) return
+      const sent = open.filter((w) => !w.turn.ended)
+      if (!sent.length) return
       // The agent reports the end (`idle`, `cancelled`) or refuses the prompt
-      // it held (-32800). A session that is idle by then has nothing left to
-      // report: its turn ends here.
+      // it held (-32800). An inserted prompt on a session that is idle by then
+      // has nothing left to report: its turn ends here (or at its answer).
       const timer = setTimeout(() => {
-        if ((states.get(sessionId) ?? 'idle') !== 'idle') return
-        for (const w of open) w.turn.end({ stopReason: 'cancelled' })
+        const idle = (states.get(sessionId) ?? 'idle') === 'idle'
+        for (const w of sent) {
+          w.graceOver = true
+          if (idle && w.answered) w.turn.end({ stopReason: 'cancelled' })
+        }
       }, CANCEL_GRACE_MS)
       timer.unref?.()
-      for (const w of open) void w.turn.done.then(() => clearTimeout(timer))
+      for (const w of sent) void w.turn.done.then(() => clearTimeout(timer))
     },
 
     setMode() {
@@ -517,6 +596,9 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
 
     close(err) {
       turns.closeAll(err)
+      // The connection is gone: no child's last activity is confirmed any more.
+      unconfirm([...parents.keys()])
+      parents.clear()
     }
   }
 }

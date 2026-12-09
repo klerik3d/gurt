@@ -35,6 +35,10 @@ export interface ProtocolCapabilities {
   clientFs: boolean
   /** gurt serves the agent's terminals (advertised to it). */
   clientTerminal: boolean
+  /** Reopening a session replays its history (v1 `session/load`), which the
+   *  manager drops while it runs (`Session.replaying`). v2's resume, without
+   *  replay, sends only live updates. */
+  resumeReplays: boolean
 }
 
 /** One MCP server descriptor handed to the agent at session setup. Opaque
@@ -82,6 +86,11 @@ export type ResumedSession = Omit<OpenedSession, 'sessionId'>
 export interface TurnEnd {
   stopReason?: string | undefined
   error?: Error | undefined
+  /** `false`: the agent never took the prompt in — a v2 prompt cancelled
+   *  while gurt held it, or dropped by the agent before insertion (-32800).
+   *  Whatever rode on it (a rewind's preface) is still owed. Absent: it was
+   *  taken in (v1's answer; v2's insertion), or the turn failed (`error`). */
+  inserted?: false | undefined
 }
 
 /**
@@ -129,19 +138,22 @@ export type AgentEvent =
   /**
    * v2: a tool call upsert keyed by `toolCallId` — creates the call when the
    * manager has not seen the id, patches it otherwise (only the manager knows
-   * which). Fields absent leave the call's as they are; `content` present
-   * replaces its content.
+   * which). Fields absent leave the call's as they are, `null` resets one to
+   * its default (title unset, kind `other`, status `pending`); `content`
+   * present replaces its content.
    */
   | {
       type: 'tool_upsert'
       toolCallId: string
-      title?: string | undefined
-      kind?: string | undefined
-      status?: string | undefined
+      title?: string | null | undefined
+      kind?: string | null | undefined
+      status?: string | null | undefined
       content?: AcpToolContent | undefined
     }
-  /** v2: content appended to a tool call (created when unknown). */
-  | { type: 'tool_content'; toolCallId: string; content: AcpToolContent }
+  /** v2: content appended to a tool call (created when unknown).
+   *  `joinsPrevious`: it is text continuing the text the call's content ended
+   *  with — one continuous text, no separator. */
+  | { type: 'tool_content'; toolCallId: string; content: AcpToolContent; joinsPrevious?: boolean | undefined }
   /**
    * v2: a child session (subagent) of this session — announced, relabelled,
    * or reporting its state. gurt has no subagent view yet: the manager keeps

@@ -418,6 +418,7 @@ export class SessionManager {
       logSeq: s.lastSeq,
       busy: s.busy,
       resuming: s.loading || undefined,
+      ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
       modes: s.modes ?? cached?.modes,
       plan: s.plan,
       commands: s.commands ?? cached?.commands,

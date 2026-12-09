@@ -325,3 +325,37 @@ for (const completes of [false, true]) {
     }
   })
 }
+
+// A rewind's preface is owed until the agent takes a prompt in. An ACP v2
+// prompt cancelled before insertion (held by gurt, or -32800) reports
+// `inserted: false`: the preface stays for the next prompt.
+test('a prompt cancelled before the agent took it in keeps the rewind preface', async () => {
+  const c = kernel.sessions.sessions.get('sc')
+  const sess = kernel.sessions
+  const origAttach = sess.attach
+  const sent = []
+  const ends = [{ stopReason: 'cancelled', inserted: false }, { stopReason: 'end_turn' }]
+  sess.attach = async () => ({
+    protocol: {
+      prompt: async (_id, blocks, submission) => {
+        sent.push({ blocks, submission })
+        return ends.shift()
+      }
+    }
+  })
+  c.preface = 'the kept conversation'
+  try {
+    await sess.sendTurn(c, 'first', 'user', false)
+    assert.equal(c.preface, 'the kept conversation', 'not taken in: still owed')
+    await sess.sendTurn(c, 'second', 'user', false)
+    assert.equal(c.preface, undefined, 'taken in with the next prompt')
+    assert.equal(sent[1].blocks[0].text, 'the kept conversation')
+    assert.ok(sent[0].submission.idempotencyKey && sent[0].submission.idempotencyKey !== sent[1].submission.idempotencyKey,
+      'each submission has its own key')
+  } finally {
+    sess.attach = origAttach
+    c.preface = undefined
+    c.turnComplete = false
+    c.info.incomplete = undefined
+  }
+})
