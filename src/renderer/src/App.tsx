@@ -1186,9 +1186,8 @@ export default function App() {
                 <span className="tb-crumb-sep">/</span>
                 {crumbDot && (
                   <span
-                    className={`dot dot-${crumbDot.tone}${crumbDot.hollow ? ' dot-hollow' : ''}${crumbDot.pulse ? ' dot-pulse' : ''}`}
+                    className={`dot dot-md dot-${crumbDot.tone}${crumbDot.hollow ? ' dot-hollow' : ''}${crumbDot.pulse ? ' dot-pulse' : ''}`}
                     title={crumbDot.label}
-                    style={{ width: 7, height: 7 }}
                   />
                 )}
                 <span className="tb-crumb-rest">{crumbRest}</span>
@@ -1591,8 +1590,7 @@ export default function App() {
         <span className="foot-left">
           {(runningCount > 0 || needYouCount > 0) && (
             <span
-              className={`dot ${runningCount > 0 ? 'dot-green dot-pulse' : 'dot-yellow'}`}
-              style={{ width: 6, height: 6 }}
+              className={`dot dot-sm ${runningCount > 0 ? 'dot-green dot-pulse' : 'dot-yellow'}`}
             />
           )}
           {runningCount} running · {needYouCount} need you
