@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, FileChange, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CheckRun, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -158,6 +158,12 @@ export interface ForgePort {
   /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). `missing`: origin
    *  answered that it has no such branch (not a fetch that failed on the way). Never throws. */
   refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string; missing?: true }>
+  /**
+   * The PR's review comments to import (requirements-rpm-review-entry §8.3), through `list_review_threads`:
+   * the threads that are not resolved, not outdated, and opened by a human (not a bot), and each human
+   * reviewer's latest review body that requested changes (no thread, no file). Never throws.
+   */
+  reviewThreads(ws: string, task: string, pr: PrRef): Promise<ImportedThread[] | { error: string }>
   /** The PR's state (`OPEN`, `CLOSED`, `MERGED`) and head commit now, re-read before publishing (§8.2).
    *  Never throws. */
   prHead(ws: string, task: string, pr: PrRef): Promise<{ state: string; headOid: string } | { error: string }>

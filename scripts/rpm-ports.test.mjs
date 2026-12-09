@@ -462,10 +462,10 @@ async function toolNames(server) {
   return names
 }
 
-test('github MCP: get_pull_request in both modes, create_pull_request_review only in full mode', async () => {
+test('github MCP: get_pull_request and list_review_threads in both modes, create_pull_request_review only in full mode', async () => {
   const ref = { workspace: ws, task, env: '' }
-  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'read-only')), ['get_pull_request', 'git_fetch', 'git_pull'])
-  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'full')), ['create_pull_request', 'create_pull_request_review', 'get_pull_request', 'git_fetch', 'git_pull', 'git_push'])
+  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'read-only')), ['get_pull_request', 'git_fetch', 'git_pull', 'list_review_threads'])
+  assert.deepEqual(await toolNames(m.makeMcpServer(ref, 'alpha', repoDir, 'full')), ['create_pull_request', 'create_pull_request_review', 'get_pull_request', 'git_fetch', 'git_pull', 'git_push', 'list_review_threads'])
 })
 
 test('github MCP: the review tool refuses a bad commit id or repository before any credential is resolved', async () => {
@@ -712,4 +712,58 @@ test('a branch with a dot ending a middle component (release./v2) is a branch, a
   gitIn(clone, 'add', '-A')
   gitIn(clone, 'commit', '-q', '-m', 'work')
   assert.deepEqual(await m.createGitPort().mergeBase(ws, t, 'eta', 'release./v2'), { commit: fork })
+})
+
+// --- phase 3: the PR's review threads (requirements-rpm-review-entry §8.3) ---------------------------------
+
+test('ForgePort.reviewThreads over list_review_threads: unresolved, current, human threads and changes-requested bodies; errors are results', async () => {
+  const seen = []
+  const c = (author, body, bot = false) => ({ author, bot, body, url: `https://github.com/o/alpha/pull/7#${author}` })
+  const read = {
+    threads: [
+      { resolved: false, outdated: false, path: 'src/a.ts', line: 3, comments: [c('alice', 'Off by one.'), c('dependabot', 'noted', true), c('bob', 'Yes.')] },
+      { resolved: true, outdated: false, path: 'src/b.ts', line: 1, comments: [c('alice', 'resolved one')] },
+      { resolved: false, outdated: true, path: 'src/c.ts', line: null, comments: [c('alice', 'outdated one')] },
+      { resolved: false, outdated: false, path: 'src/d.ts', line: 9, comments: [c('lint-bot', 'bot one', true)] },
+      { resolved: false, outdated: false, path: 'src/e.ts', line: null, comments: [c('carol', 'File-level remark.')] },
+      { resolved: false, outdated: false, path: 'src/f.ts', line: 2, comments: [] }
+    ],
+    reviews: [
+      { state: 'CHANGES_REQUESTED', ...c('dave', 'Needs a migration.') },
+      { state: 'CHANGES_REQUESTED', ...c('erin', '   ') },
+      { state: 'COMMENTED', ...c('frank', 'Looks fine overall.') },
+      { state: 'CHANGES_REQUESTED', ...c('ci-bot', 'Red.', true) }
+    ]
+  }
+  const server = (_ref, repo) => {
+    const s = new m.McpServer({ name: 'stub-github', version: '0' })
+    s.registerTool('list_review_threads', { description: 'stub', inputSchema: { number: m.z.number(), repo: m.z.string().optional() } }, async (a) => {
+      seen.push({ clone: repo, ...a })
+      return a.number === 7
+        ? { content: [{ type: 'text', text: JSON.stringify(read) }] }
+        : { content: [{ type: 'text', text: 'pull request #8 was not found' }], isError: true }
+    })
+    return s
+  }
+  const forge = m.createForgePort(server)
+  const pr = { repo: 'alpha', host: 'github.com', owner: 'o', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
+  const got = await forge.reviewThreads(ws, task, pr)
+  assert.deepEqual(seen, [{ clone: 'alpha', number: 7, repo: 'github.com/o/alpha' }])
+  const plain = (x) => ({ author: x.author, body: x.body, url: x.url })
+  assert.deepEqual(got, [
+    { path: 'src/a.ts', line: 3, comments: [plain(c('alice', 'Off by one.')), plain(c('dependabot', 'noted')), plain(c('bob', 'Yes.'))] },
+    { path: 'src/e.ts', comments: [plain(c('carol', 'File-level remark.'))] },
+    { comments: [plain(c('dave', 'Needs a migration.'))] }
+  ])
+  assert.deepEqual(await forge.reviewThreads(ws, task, { ...pr, number: 8 }), { error: 'pull request #8 was not found' })
+  const broken = m.createForgePort(() => {
+    throw new Error('no server')
+  })
+  assert.deepEqual(await broken.reviewThreads(ws, task, pr), { error: 'no server' })
+})
+
+test('github MCP: list_review_threads refuses a bad repository before any credential is resolved', async () => {
+  const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'read-only'))
+  const pr = { repo: 'alpha', host: 'github.com', owner: '-x y', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
+  assert.deepEqual(await forge.reviewThreads(ws, task, pr), { error: 'not a repository: "github.com/-x y/alpha"' })
 })

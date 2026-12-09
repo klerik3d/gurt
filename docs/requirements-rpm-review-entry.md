@@ -1,6 +1,6 @@
 # Requirements: RPM review entry — reviewing a ready branch or PR
 
-Status: **phases 1, 2 and 4 built**, phase 3 planned (§16) · Target: gurt Electron app (this repo)
+Status: **implemented** — phases 1–4 built; deviations in §16 · Target: gurt Electron app (this repo)
 
 This document is a work order for an implementing agent. Read
 `architecture.md` first, then the RPM sources under `src/rpm/` (the review
@@ -1463,3 +1463,64 @@ and keeps the intent. One subsection per phase.
   the hold bar's **Publish to PR…** shows. The engine test runs it end to end:
   field → start → hold → the real Review tab rendered with Publish → a post to
   that PR's number.
+
+### Phase 3: importing PR comments as findings
+
+- **github MCP.** `list_review_threads` `{ number, repo? }` is a read tool, in read-only mode too (§8, side
+  effect accepted). Its body, `readReviewThreads` (`git/pullRequest.ts`), runs `gh api graphql` for the
+  PR's `reviewThreads` (`isResolved`, `isOutdated`, `path`, `line`, the comments' `author { login
+  __typename }`, `body`, `url`) and `latestReviews` (`state`, `body`, author). The schema is still **(to
+  verify)** against a live GitHub; the tests drive a stub server.
+  - It returns every thread, resolved and outdated ones too, each comment with `bot` (`__typename` `Bot`),
+    so an agent sees the whole picture. Filtering is the forge port's.
+  - A named repo goes as raw `-f` fields (an all-digit owner stays a string). Without one, gh fills
+    `{owner}`/`{repo}` from the clone (`-F`). The number and repo are checked before any credential, as
+    the other PR tools do.
+  - Pages of 100 threads, at most 10. A PR with more is an error, not a partial read.
+- **`ForgePort.reviewThreads(ws, task, pr)`** takes `task` like the other port methods (the doc's
+  signature had none): the tools run in the clone. `keptThreads` (`rpmPorts/forge.ts`) keeps:
+  - threads that are not resolved, not outdated, and whose first comment is not a bot's. A bot's reply
+    inside a human's thread stays, as a reply.
+  - the latest review of each human reviewer whose state is `CHANGES_REQUESTED`, with a non-empty body, as
+    a thread with no file (the *proposal* is taken). `latestReviews`, not every review: a reviewer who
+    requested changes and later approved is not imported.
+- **The findings** come from `importedFindings` (`rpm/core/imports.ts`, pure). `ImportedThread` and
+  `ImportedFinding` live in `model.ts`.
+  - The claim is the opening comment's first line, or its first sentence when that line is over 200
+    characters. The scenario is the whole text. Both are capped at `submit_review`'s 4000.
+  - The replies ride in the finding's `origin.replies` (`@author: text`, 2000 each). `origin` has
+    `replies` beyond the doc's `{ url, author }`.
+  - Over `IMPORT_MAX` (50) threads kept, the import takes none.
+- **The `import` entry** is written once per run with a PR, right after `start`, **whether or not** it
+  brings findings. With none, `comment` says why: a failed read, the cap, or a restart (row 3). A PR with no
+  open comments gives an import with no findings and no comment. Writing it every time is what lets
+  recovery tell "nothing to import" from "a crash before the import".
+- **The fold** brings each finding in as §4.4: `must`, `back: 'must'`, `attempts: 0`, `raisedIn: 0`,
+  its id in `decided`, numbered on with `nextFindingId`. It is not in `fresh`, so the first full review
+  comes before rule 9 (§5.1). Written by `rpm`, it is not your entry. Its history item is `{ by: 'rpm',
+  to: 'must', comment }`, the comment being "from PR #7 review by @alice: <url>", then "Replies:" and the
+  replies.
+- **What the models see.** `historyLine` gives "imported from the PR review: the user requires a fix —
+  "<comment>"", so the reviewer sees the author, the URL and the discussion under "Findings so far". The
+  executor's message gains a line "From the PR review: "<comment>"" for an imported finding. The doc had
+  no executor-side text: without it the executor would get the opening comment but not the replies.
+- **The engine.** `openReview` reads the threads after the PR checks and the bases, **before** `start`
+  (the doc's step 7 reads after). The network read then happens outside the crash window between `start`
+  and `import`, and `import` is appended at once after `start`.
+  - A failed read or the cap opens the run without them, as §8.3. The reason is the `import`'s comment
+    and the last paragraph of the start line's text.
+  - Imported findings make the start line read "2 review comments of PR #7 imported as F1–F2: the user
+    requires a fix (must, major)". No open comments add nothing.
+- **Recovery (§10, row 3).** A manual run with a PR, with no `import` and no `step`, gets an `import`
+  with no findings and the comment "PR comments were not imported: gurt restarted before they were". A chat
+  line (`chatLines.imported`) says the same. Because this is journaled, a later boot says nothing more.
+  The comments are never read late.
+- **History tab.** `entryLine` shows "imported from the PR review · F1 F2", or "nothing imported from the
+  PR review · <why>".
+- **Masking.** Nothing was added, as §14 decided. The comment texts reach the agents only inside the
+  reviewer prompt and the executor messages. Those are masked at the ACP connection's barrier
+  (`sessions/connection.ts`) when masking is on, like the goal and the PR texts. The journal keeps them as
+  read.
+- **Not done.** No UI was added for imports: imported findings show in the findings list like any other,
+  with their origin in their history. The doc did not ask for more. The live GraphQL read is not verified
+  here (§13 item 9).

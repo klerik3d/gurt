@@ -210,6 +210,23 @@ export interface PrRef {
   headOid?: string
 }
 
+/** One unresolved review thread of a PR, as `ForgePort.reviewThreads` keeps it (requirements-rpm-review-entry
+ *  §8.3): not resolved, not outdated, opened by a human. A review's own body that requested changes has no
+ *  `path`. `comments[0]` opened it; the rest are the replies, in order. */
+export interface ImportedThread {
+  /** The file in the PR's repository; absent for a review body. */
+  path?: string
+  line?: number
+  comments: { author: string; body: string; url: string }[]
+}
+
+/** A finding the `import` entry brings in: where on GitHub it came from, and who opened it. `replies`: the
+ *  thread's later comments, as `@author: text` lines. */
+export type ImportedFinding = NewFinding & { id: string; origin: { url: string; author: string; replies?: string[] } }
+
+/** The most threads one import takes (§8.3): past that, none — the start line says so. */
+export const IMPORT_MAX = 50
+
 /** One full read of a PR (requirements-rpm-review-entry §4.1): what `ForgePort.readPr` returns at the start.
  *  The description goes into `start.goal`; `start.pr` keeps only the `PrRef` part. */
 export interface PrRead extends PrRef {
@@ -299,6 +316,10 @@ export type EntryBody =
   /** Publishing findings to the PR as a GitHub review (§8.2): the intent, BEFORE the effect. Not an
    *  answer: it lifts no call and changes no finding. `pr` = the PR's url. */
   | { kind: 'publish'; key: string; pr: string; findings: string[] } // by you
+  /** The PR's open human review threads, imported as findings the user requires (requirements-rpm-review-entry
+   *  §4.4, §8.3), right after `start`. Each enters as `must`, tracked whatever the threshold. Written once per run
+   *  with a PR, findings or none: `comment` says why none (a failed read, over the cap, a restart). */
+  | { kind: 'import'; source: { pr: string; fetchedAt: string }; findings: ImportedFinding[] } // by rpm
   /** The publish's result. `unknown`: gurt restarted while publishing, the post may or may not exist. */
   | { kind: 'published'; key: string; url?: string; inline: number; inBody: number; error?: string; unknown?: true } // by rpm
   | { kind: 'mark'; mark: ReviewMark } // by rpm: the end, passed

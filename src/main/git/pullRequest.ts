@@ -227,3 +227,113 @@ export async function postPullRequestReview(ws: string, repo: string, dir: strin
     await fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
   }
 }
+
+// --- a PR's review threads (requirements-rpm-review-entry §8.3) ----------------------------------------
+
+/** One review thread as `list_review_threads` returns it: every thread, resolved and outdated ones too, with
+ *  each comment's author and whether that author is a bot (GraphQL `__typename` `Bot`). */
+export interface ReviewThread {
+  resolved: boolean
+  outdated: boolean
+  /** The file; null for none. */
+  path: string | null
+  /** The line on the PR's side; null for a file-level comment or an outdated one. */
+  line: number | null
+  comments: ReviewComment[]
+}
+
+export interface ReviewComment {
+  /** The login; `ghost` for a deleted account. */
+  author: string
+  bot: boolean
+  body: string
+  url: string
+}
+
+/** The latest review of each reviewer: its own body (a "changes requested" summary has no thread). */
+export interface ReviewSummary extends ReviewComment {
+  /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING. */
+  state: string
+}
+
+export interface ReviewThreadsRead {
+  threads: ReviewThread[]
+  reviews: ReviewSummary[]
+}
+
+/** Pages of 100 threads read at most: a PR with more is refused rather than read in part. */
+const THREAD_PAGES = 10
+
+const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved isOutdated path line
+          comments(first: 100) { nodes { body url author { login __typename } } }
+        }
+      }
+      latestReviews(first: 100) { nodes { state body url author { login __typename } } }
+    }
+  }
+}`
+
+interface GqlAuthor { login?: unknown; __typename?: unknown }
+interface GqlComment { body?: unknown; url?: unknown; author?: GqlAuthor | null }
+
+const comment = (c: GqlComment): ReviewComment => ({
+  author: typeof c.author?.login === 'string' ? c.author.login : 'ghost',
+  bot: c.author?.__typename === 'Bot',
+  body: typeof c.body === 'string' ? c.body : '',
+  url: typeof c.url === 'string' ? c.url : ''
+})
+
+/**
+ * `gh api graphql`: the PR's review threads (resolved or not, outdated or not, their path, line and comments)
+ * and its reviewers' latest reviews. The REST `pulls/<n>/comments` cannot tell a resolved thread from an open
+ * one. Without `repo`, gh fills `{owner}`/`{repo}` from the clone's remote.
+ */
+export async function readReviewThreads(ws: string, repo: string, dir: string, t: PrTarget): Promise<{ ok: true; read: ReviewThreadsRead } | { ok: false; text: string }> {
+  const bad = checkTarget(t)
+  if (bad) return { ok: false, text: bad }
+  const env = await prEnv(ws, repo)
+  if ('error' in env) return { ok: false, text: env.error }
+  const parts = t.repo?.split('/') ?? []
+  const host = parts.length === 3 ? parts[0] : undefined
+  // A named repo goes as raw strings (-f: an all-digit owner stays a string); the placeholders need -F.
+  const [owner, name] = parts.length ? parts.slice(-2) : ['{owner}', '{repo}']
+  const read: ReviewThreadsRead = { threads: [], reviews: [] }
+  let after: string | undefined
+  for (let page = 0; page < THREAD_PAGES; page++) {
+    const args = ['api', 'graphql', ...(host ? ['--hostname', host] : []), '-f', `query=${THREADS_QUERY}`, parts.length ? '-f' : '-F', `owner=${owner}`, parts.length ? '-f' : '-F', `name=${name}`, '-F', `number=${t.number}`, ...(after ? ['-f', `after=${after}`] : [])]
+    const r = await runHost('gh', args, dir, env.env)
+    if (!r.ok) return { ok: false, text: r.text }
+    let pr: {
+      reviewThreads?: { pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }; nodes?: { isResolved?: unknown; isOutdated?: unknown; path?: unknown; line?: unknown; comments?: { nodes?: GqlComment[] } }[] }
+      latestReviews?: { nodes?: (GqlComment & { state?: unknown })[] }
+    } | null | undefined
+    try {
+      pr = (JSON.parse(r.stdout) as { data?: { repository?: { pullRequest?: typeof pr } | null } }).data?.repository?.pullRequest
+    } catch {
+      return { ok: false, text: `gh answered something that is not JSON: ${r.text.slice(0, 200)}` }
+    }
+    if (!pr?.reviewThreads) return { ok: false, text: `pull request #${t.number} was not found` }
+    for (const n of pr.reviewThreads.nodes ?? []) {
+      read.threads.push({
+        resolved: n.isResolved === true,
+        outdated: n.isOutdated === true,
+        path: typeof n.path === 'string' && n.path ? n.path : null,
+        line: typeof n.line === 'number' ? n.line : null,
+        comments: (n.comments?.nodes ?? []).map(comment)
+      })
+    }
+    if (page === 0) {
+      for (const v of pr.latestReviews?.nodes ?? []) read.reviews.push({ ...comment(v), state: typeof v.state === 'string' ? v.state : '' })
+    }
+    const info = pr.reviewThreads.pageInfo
+    if (info?.hasNextPage !== true || typeof info.endCursor !== 'string') return { ok: true, read }
+    after = info.endCursor
+  }
+  return { ok: false, text: `pull request #${t.number} has more than ${THREAD_PAGES * 100} review threads` }
+}

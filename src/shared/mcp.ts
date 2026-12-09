@@ -54,6 +54,7 @@ export const MCP_DEFS: McpDef[] = [
       { name: 'git_push', write: true, summary: 'Push the current branch to origin' },
       { name: 'create_pull_request', write: true, summary: 'Open a pull request via gh' },
       { name: 'get_pull_request', write: false, summary: 'Read a pull request' },
+      { name: 'list_review_threads', write: false, summary: "Read a pull request's review threads" },
       { name: 'create_pull_request_review', write: true, summary: 'Post a review with comments on a pull request' }
     ]
   }

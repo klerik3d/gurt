@@ -846,3 +846,99 @@ test('fold: a re-base during a hold does not lift it; after Continue the review 
   s.call('review-held')
   assert.equal(s.fold().heldAt, 2)
 })
+
+// --- phase 3: PR review comments as findings (requirements-rpm-review-entry §4.4, §8.3) -------------------
+
+const PR_REF = { repo: 'app', host: 'github.com', owner: 'o', name: 'app', number: 7, url: 'https://github.com/o/app/pull/7', title: 'Export', base: 'main', head: 'feature/export' }
+const THREADS = [
+  {
+    path: 'src/export.ts',
+    line: 12,
+    comments: [
+      { author: 'alice', body: 'This loads every row into memory.\nWith 1M rows the process runs out of heap.', url: 'https://github.com/o/app/pull/7#discussion_r1' },
+      { author: 'bob', body: 'Agreed, stream it.', url: 'https://github.com/o/app/pull/7#discussion_r2' }
+    ]
+  },
+  { comments: [{ author: 'carol', body: 'Please add a test for the empty export.', url: 'https://github.com/o/app/pull/7#pullrequestreview-3' }] }
+]
+
+test('importedFindings: one finding per thread — file in the PR repo, the first line as claim, the text as scenario, major; none past the cap', () => {
+  const fs_ = m.importedFindings(THREADS, PR_REF)
+  assert.deepEqual(fs_, [
+    {
+      id: 'F1', severity: 'major', file: 'app/src/export.ts', line: 12,
+      claim: 'This loads every row into memory.',
+      scenario: 'This loads every row into memory.\nWith 1M rows the process runs out of heap.',
+      origin: { url: 'https://github.com/o/app/pull/7#discussion_r1', author: 'alice', replies: ['@bob: Agreed, stream it.'] }
+    },
+    {
+      id: 'F2', severity: 'major',
+      claim: 'Please add a test for the empty export.', scenario: 'Please add a test for the empty export.',
+      origin: { url: 'https://github.com/o/app/pull/7#pullrequestreview-3', author: 'carol' }
+    }
+  ])
+  assert.equal(m.importComment(7, fs_[0]), 'from PR #7 review by @alice: https://github.com/o/app/pull/7#discussion_r1\nReplies:\n@bob: Agreed, stream it.')
+  // The cap (§8.3): 50 are taken, 51 are none at all.
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ path: 'a.ts', line: i + 1, comments: [{ author: 'x', body: `c${i}`, url: `u${i}` }] }))
+  assert.equal(m.importedFindings(many(m.IMPORT_MAX), PR_REF).length, 50)
+  assert.equal(m.importedFindings(many(m.IMPORT_MAX + 1), PR_REF), undefined)
+  // Long texts stay within submit_review's limits; an empty comment still makes a finding with words.
+  const long = m.importedFindings([{ comments: [{ author: 'x', body: 'y'.repeat(5000), url: 'u' }] }], PR_REF)[0]
+  assert.equal(long.claim.length, 4000)
+  assert.equal(long.scenario.length, 4000)
+  assert.equal(m.importedFindings([{ comments: [{ author: 'x', body: '  ', url: 'u' }] }], PR_REF)[0].claim, '(a review comment with no text)')
+})
+
+/** A manual run with a PR whose `import` follows its `start`. */
+function importSim(opts = {}) {
+  const s = sim({ start: { ...MANUAL, pr: PR_REF }, base: DEFAULT_BASE, checks: [], ...opts })
+  add(s, 'rpm', { kind: 'import', source: { pr: PR_REF.url, fetchedAt: 't' }, findings: m.importedFindings(THREADS, PR_REF) })
+  return s
+}
+
+test('fold: imported findings are must, decided, tracked below the threshold, R0; the import is not your entry', () => {
+  // Threshold blocker: a major finding is below it, but an imported one is tracked like your `must` verdict.
+  const s = importSim({ config: { ...CFG, threshold: 'blocker' } })
+  const run = s.fold()
+  assert.deepEqual(run.findings.map((f) => [f.id, f.state, f.back, f.attempts, f.raisedIn, f.severity]), [
+    ['F1', 'must', 'must', 0, 0, 'major'],
+    ['F2', 'must', 'must', 0, 0, 'major']
+  ])
+  assert.deepEqual(run.decided, ['F1', 'F2'])
+  assert.ok(run.findings.every((f) => m.tracked(run, f)))
+  assert.equal(run.lastYou, 0, 'written by rpm: no answer of yours')
+  assert.deepEqual(run.history.F1, [{ seq: 2, at: 't2', by: 'rpm', to: 'must', comment: m.importComment(7, m.importedFindings(THREADS, PR_REF)[0]) }])
+  // Editable by hand as usual.
+  s.you({ kind: 'severity', id: 'F2', to: 'minor' })
+  assert.equal(s.fold().findings[1].severity, 'minor')
+  assert.ok(m.tracked(s.fold(), s.fold().findings[1]), 'still tracked: decided')
+})
+
+test('next: imported findings wait for the first full review, which numbers on (F3) and does not re-raise them; then all go to the executor', () => {
+  const s = importSim()
+  // §5.1: the review is still owed — rule 6 before rule 9.
+  const run = s.fold()
+  const prompt = m.reviewerPrompt(run, { task: [MANUAL.goal], diffs: [], check: 'not-configured', verify: [], full: true })
+  assert.match(prompt, /## Findings so far\n\nEarlier reviews of this task raised these\. Do not raise them again; the user's decisions stand\./)
+  assert.match(prompt, /F1 · major · app\/src\/export\.ts:12 — open — the user requires a fix\n {2}> This loads every row into memory\.\n/)
+  assert.match(prompt, / {2}- imported from the PR review: the user requires a fix — "from PR #7 review by @alice: https:\/\/github\.com\/o\/app\/pull\/7#discussion_r1\\nReplies:\\n@bob: Agreed, stream it\."/)
+  assert.match(prompt, /F2 · major — open — the user requires a fix/)
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('new one')] })
+  assert.deepEqual(s.fold().findings.map((f) => f.id), ['F1', 'F2', 'F3'])
+  s.step({ do: 'executor', items: ['F1', 'F2', 'F3'] }, { replies: { F1: 'fixed', F2: 'cant', F3: 'fixed' }, change: true })
+  // `must` allows fixed and cant only, as after your verdict.
+  assert.deepEqual(s.fold().findings.map((f) => f.state), ['fixed', 'cant', 'fixed'])
+  const msg = m.executorMessage(importSim().fold(), ['F1', 'F2'], [])
+  assert.match(msg, /F1 · major · app\/src\/export\.ts:12\n {2}> This loads every row into memory\.\n {2}Scenario: This loads every row into memory\.\nWith 1M rows/)
+  assert.match(msg, / {2}The user requires a fix\. Allowed replies: fixed, cant\.\n {2}From the PR review: "from PR #7 review by @alice/)
+})
+
+test('fold: an import with no findings (a failed read, the cap, a restart) changes nothing but the journal', () => {
+  const s = sim({ start: { ...MANUAL, pr: PR_REF }, base: DEFAULT_BASE, checks: [] })
+  add(s, 'rpm', { kind: 'import', source: { pr: PR_REF.url, fetchedAt: 't' }, findings: [], comment: 'PR comments were not imported: gh: offline' })
+  const run = s.fold()
+  assert.deepEqual(run.findings, [])
+  assert.deepEqual(run.decided, [])
+  s.step({ do: 'review', full: true, verify: [] })
+  s.mark()
+})

@@ -24,6 +24,8 @@ import {
   executorMessage,
   fold,
   heldText,
+  IMPORT_MAX,
+  importedFindings,
   next,
   ownerOf,
   prGoal,
@@ -36,6 +38,7 @@ import {
   type CheckRun,
   type Entry,
   type EntryOf,
+  type ImportedFinding,
   type NewEntry,
   type PrRead,
   type PrRef,
@@ -160,6 +163,14 @@ export class Engine {
           else await this.journals.setDpmSeen(executor, settledLast.turnId)
         }
         let live = this.journals.live(executor)
+        // A review entry with a PR whose `start` was written but not its `import` (§10, row 3): the comments
+        // are not imported late — they would land after the first step was decided. Journaled, so said once.
+        if (live?.state.manual && live.state.pr && !live.rec.entries.some((x) => x.kind === 'import' || x.kind === 'step')) {
+          const why = 'PR comments were not imported: gurt restarted before they were.'
+          const e = await this.append(executor, live, { by: 'rpm', kind: 'import', source: { pr: live.state.pr.url, fetchedAt: new Date(this.clock.now()).toISOString() }, findings: [], comment: why })
+          this.ports.sessions.chatLine(executor, chatLines.imported(fold(live.rec.entries), e as EntryOf<'import'>))
+          live = this.journals.live(executor)
+        }
         const step = live?.state.step
         if (!live || !step) return this.decide(executor)
 
@@ -983,13 +994,41 @@ export class Engine {
       return refuse(`The review could not open: ${errText(err)}`)
     }
 
+    // Phase 3: the PR's open human review comments, read before the run opens (§8.3) and journaled right
+    // after its `start`, so they are F1…Fk. A failed read opens the run without them.
+    const imported = pr ? await this.readImport(f, pr) : undefined
     const fullGoal = pr ? prGoal(goal, pr) : goal
     const rec = await this.journals.startRun(executor, { origin: 'manual', goal: fullGoal, ...(pr && { pr: prRef(pr) }), entry: entry.id, base, config })
+    if (pr && imported) {
+      await this.journals.append(executor, rec, {
+        by: 'rpm',
+        kind: 'import',
+        source: { pr: pr.url, fetchedAt: imported.at },
+        findings: imported.findings,
+        ...(imported.why && { comment: imported.why })
+      })
+      // A PR with no open comments goes unremarked: the start line stays the goal.
+      const note = imported.why ?? (imported.findings.length ? importedNote(pr.number, imported.findings.length) : undefined)
+      if (note) notes.push(note)
+    }
     await consume()
     this.ports.sessions.hold(executor)
     const start = rec.entries[0]
     if (start?.kind === 'start') this.ports.sessions.chatLine(executor, chatLines.start(fold(rec.entries), start, notes))
     await this.decide(executor)
+  }
+
+  /** The PR's review comments as the `import` entry's findings (§8.3), or none and why: the read failed, or
+   *  there are more than `IMPORT_MAX` threads. */
+  private async readImport(f: SessionFacts, pr: PrRef): Promise<{ findings: ImportedFinding[]; at: string; why?: string }> {
+    const at = new Date(this.clock.now()).toISOString()
+    const threads = this.ports.forge
+      ? await this.ports.forge.reviewThreads(f.ws, f.task, pr).catch((err: unknown) => ({ error: errText(err) }))
+      : { error: 'reading pull requests is not available here' }
+    if ('error' in threads) return { findings: [], at, why: `PR comments were not imported: ${threads.error}` }
+    const findings = importedFindings(threads, pr)
+    if (!findings) return { findings: [], at, why: `PR #${pr.number} has ${threads.length} open review comments, more than ${IMPORT_MAX}: none were imported.` }
+    return { findings, at }
   }
 
   /** The review entry's bases (§6.3), or why there is none to review against; `notes` gets what was only
@@ -1166,6 +1205,11 @@ function prProblem(pr: PrRef, f: SessionFacts): string | undefined {
     return `The scope \`${f.task}\` is not the PR's head branch \`${pr.head}\`, so its clone does not continue the PR. Start the review in a scope named \`${pr.head}\` (rename this one, or create it).`
   }
   return undefined
+}
+
+/** The start line's word on an import that took the comments (§8.3). */
+function importedNote(n: number, k: number): string {
+  return `${k === 1 ? '1 review comment' : `${k} review comments`} of PR #${n} imported as ${k === 1 ? 'F1' : `F1–F${k}`}: the user requires a fix (must, major).`
 }
 
 /** The PR's identity, as `start.pr` keeps it: the read without its description and read time. */

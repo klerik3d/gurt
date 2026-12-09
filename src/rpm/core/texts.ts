@@ -49,6 +49,8 @@ function historyLine(h: HistoryItem): string | undefined {
   else if (h.by === 'reviewer') what = h.to === 'closed' || h.to === 'rejected' || h.to === 'deferred' ? 'accepted' : 'not accepted'
   else if (h.by === 'you') what = h.to === 'must' ? 'verdict: must do' : h.to === 'rejected' ? 'verdict: reject' : 'verdict: defer'
   else if (h.by === 'executor' && h.to) what = ACT_WORDS[h.to as ReplyAct] ?? h.to
+  // A PR review comment brought in as a finding (requirements-rpm-review-entry §4.4): the comment names its author.
+  else if (h.by === 'rpm' && h.from === undefined && h.to === 'must') return `  - imported from the PR review: the user requires a fix${h.comment ? ` — ${JSON.stringify(h.comment)}` : ''}`
   else return undefined
   return `  - ${who}: ${what}${h.comment ? ` — ${JSON.stringify(h.comment)}` : ''}`
 }
@@ -168,6 +170,11 @@ function lastComment(run: RunState, id: string, by: 'reviewer' | 'you'): string 
   return [...(run.history[id] ?? [])].reverse().find((h) => h.by === by && h.comment)?.comment
 }
 
+/** Where an imported finding came from, with the thread's replies (the import's history comment). */
+function imported(run: RunState, id: string): string | undefined {
+  return run.history[id]?.find((h) => h.by === 'rpm' && h.from === undefined && h.to === 'must')?.comment
+}
+
 const ASK: Partial<Record<FindingState, string>> = {
   open: 'The reviewer asks for a fix.',
   must: 'The user requires a fix.',
@@ -222,6 +229,8 @@ export function executorMessage(run: RunState, items: string[], notes: string[],
     if (r) out.push(`  Reviewer: ${JSON.stringify(r)}`)
     const y = lastComment(run, f.id, 'you')
     if (y) out.push(`  User: ${JSON.stringify(y)}`)
+    const pr = imported(run, f.id)
+    if (pr) out.push(`  From the PR review: ${JSON.stringify(pr)}`)
     out.push('')
   }
   if (notes.length) {

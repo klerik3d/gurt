@@ -12,7 +12,9 @@
 //   `afterReview: 'continue'` (requirements-rpm-review-entry §5.3).
 // - A `base` entry (your re-base, §11) replaces the bases and marks the last
 //   review stale: the next review is full.
-// - Findings are numbered F1, F2… in the order reviews raise them.
+// - Findings are numbered F1, F2… in the order reviews raise them. A PR's review
+//   comments (`import`, right after `start`) come first, already `must`.
+import { importComment } from './imports'
 import { move, ownerOf, tracked } from './machine'
 import type { Act, Actor, Entry, Finding, HistoryItem, RunState } from './model'
 
@@ -263,6 +265,27 @@ function apply(run: RunState, e: Entry): void {
       // labels count reviews), and so does its tree: publishing asks whether what was reviewed is the PR's head.
       run.base = e.base
       if (run.lastReview) run.lastReview = { ...run.lastReview, stale: true }
+      break
+    case 'import':
+      // PR review comments (requirements-rpm-review-entry §4.4): each as if your `must` verdict were on it —
+      // `must`, tracked whatever the threshold (`decided`), raised before any review (R0). Not your entry.
+      for (const nf of e.findings) {
+        const f: Finding = {
+          id: nextFindingId(run),
+          severity: nf.severity,
+          ...(nf.file !== undefined && { file: nf.file }),
+          ...(nf.line !== undefined && { line: nf.line }),
+          claim: nf.claim,
+          scenario: nf.scenario,
+          state: 'must',
+          back: 'must',
+          attempts: 0,
+          raisedIn: 0
+        }
+        run.findings.push(f)
+        run.decided.push(f.id)
+        log(f.id, { to: 'must' }, importComment(run.pr?.number, nf))
+      }
       break
     case 'publish':
       run.publishing = [...(run.publishing ?? []), e.key]

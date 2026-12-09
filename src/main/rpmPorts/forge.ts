@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { PrRead, PrRef } from '../../rpm/core'
+import type { ImportedThread, PrRead, PrRef } from '../../rpm/core'
 import type { ForgePort } from '../../rpm/main'
 import { canonicalRepoId } from '../../shared/repoId'
 import type { EnvRef, RepoConfig } from '../../shared/types'
@@ -75,6 +75,42 @@ interface GhPr {
   headRefName?: unknown
   headRefOid?: unknown
   isCrossRepository?: unknown
+}
+
+/** `list_review_threads`' JSON (`ReviewThreadsRead`, git/pullRequest.ts), read defensively. */
+interface ThreadsJson {
+  threads?: { resolved?: unknown; outdated?: unknown; path?: unknown; line?: unknown; comments?: CommentJson[] }[]
+  reviews?: (CommentJson & { state?: unknown })[]
+}
+interface CommentJson { author?: unknown; bot?: unknown; body?: unknown; url?: unknown }
+
+const plain = (c: CommentJson): { author: string; body: string; url: string } => ({
+  author: typeof c.author === 'string' ? c.author : 'ghost',
+  body: typeof c.body === 'string' ? c.body : '',
+  url: typeof c.url === 'string' ? c.url : ''
+})
+
+/**
+ * What an import takes (requirements-rpm-review-entry §8.3): threads not resolved, not outdated, whose first
+ * comment is a human's; and each human reviewer's latest review that requested changes, with a body — that
+ * summary has no thread, so it comes as one with no file. A bot's replies in a human's thread stay.
+ */
+export function keptThreads(j: ThreadsJson): ImportedThread[] {
+  const out: ImportedThread[] = []
+  for (const t of j.threads ?? []) {
+    const first = t.comments?.[0]
+    if (t.resolved === true || t.outdated === true || !first || first.bot === true) continue
+    out.push({
+      ...(typeof t.path === 'string' && t.path && { path: t.path }),
+      ...(typeof t.path === 'string' && t.path && typeof t.line === 'number' && { line: t.line }),
+      comments: (t.comments ?? []).map(plain)
+    })
+  }
+  for (const r of j.reviews ?? []) {
+    if (r.state !== 'CHANGES_REQUESTED' || r.bot === true || typeof r.body !== 'string' || !r.body.trim()) continue
+    out.push({ comments: [plain(r)] })
+  }
+  return out
 }
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -188,6 +224,15 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
         const j = JSON.parse(r.text) as { state?: unknown; headRefOid?: unknown }
         if (typeof j.state !== 'string' || typeof j.headRefOid !== 'string') return { error: 'the pull request read has no state or head commit' }
         return { state: j.state, headOid: j.headRefOid }
+      } catch (err) {
+        return { error: errText(err) }
+      }
+    },
+    async reviewThreads(ws, task, pr) {
+      try {
+        const r = await call(ws, task, pr.repo, 'list_review_threads', { number: pr.number, repo: target(pr) })
+        if (!r.ok) return { error: r.text || 'reading the review threads failed' }
+        return keptThreads(JSON.parse(r.text) as ThreadsJson)
       } catch (err) {
         return { error: errText(err) }
       }

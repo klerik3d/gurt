@@ -213,6 +213,8 @@ export function entryLine(e: Entry, review?: number, agentName: (id: string) => 
       return e.why === 'review-held' ? 'held after the review' : `you are called · ${e.why}`
     case 'base':
       return `re-based · against ${basesText(e.base, true)}`
+    case 'import':
+      return e.findings.length ? `imported from the PR review · ${e.findings.map((f) => f.id).join(' ')}` : `nothing imported from the PR review${e.comment ? ` · ${e.comment}` : ''}`
     case 'publish':
       return `publish to the PR · ${e.findings.length ? e.findings.join(' ') : 'no findings'}`
     case 'published':

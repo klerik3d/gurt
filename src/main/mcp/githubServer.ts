@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EnvRef, McpMode } from '../../shared/types'
 import type { HostGitAccess } from '../git/env'
-import { openPullRequest, postPullRequestReview, readPullRequest, requireForgeAccess, runHost } from '../git/pullRequest'
+import { openPullRequest, postPullRequestReview, readPullRequest, readReviewThreads, requireForgeAccess, runHost } from '../git/pullRequest'
 import { safeBranchName } from '../git/isolated'
 import { buildStatelessMcpHttpServer } from './httpEndpoint'
 
@@ -134,6 +134,24 @@ export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpM
     async ({ number, repo: target }) => {
       const r = await readPullRequest(ref.workspace, repo, dir, { number, repo: target })
       return r.ok ? { content: [{ type: 'text', text: r.stdout.trim() || r.text }] } : errorResult(r.text)
+    }
+  )
+
+  server.registerTool(
+    'list_review_threads',
+    {
+      description:
+        'Read the review threads of a pull request: whether each is resolved or outdated, its file ' +
+        'and line, and its comments (author, whether the author is a bot, text, url); plus each ' +
+        'reviewer\'s latest review (state and body). Returns JSON.',
+      inputSchema: {
+        number: z.number().int().positive().describe('The pull request number'),
+        repo: prRepo
+      }
+    },
+    async ({ number, repo: target }) => {
+      const r = await readReviewThreads(ref.workspace, repo, dir, { number, repo: target })
+      return r.ok ? { content: [{ type: 'text', text: JSON.stringify(r.read) }] } : errorResult(r.text)
     }
   )
 

@@ -196,13 +196,20 @@ function rebased(run: RunState, e: EntryOf<'base'>, notes: readonly string[] = [
   return { ...head(run, e.seq), from: 'you', to: 'gurt', items: [], more: `re-based — against ${againstLabel(e.base)}`, ...(text && { text }), kind: 'start' }
 }
 
+/** An `import` written by recovery (requirements-rpm-review-entry §10, row 3): why the PR's comments are not
+ *  in the run. On the start, the import's word goes into the start line's text instead. */
+function imported(run: RunState, e: EntryOf<'import'>): Line {
+  const n = e.findings.length
+  return { ...head(run, e.seq), from: 'rpm', to: 'you', items: e.findings.map((f) => ({ id: f.id, label: `${f.id} imported` })), more: e.comment ?? `${n} PR review comment${n === 1 ? '' : 's'} imported`, kind: 'start' }
+}
+
 /** A review entry that opened no run (RPM off, nothing to review, no base): why, and the goal, so it can be
  *  typed to the executor as a task. Run 0, seq 0: no journal entry stands behind it. */
 function noRun(executor: string, why: string, goal: string): Line {
   return { executor, run: 0, seq: 0, from: 'rpm', to: 'you', items: [], more: why, ...(goal.trim() && { text: goal.trim() }), kind: 'start' }
 }
 
-export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, rebased, noRun }
+export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, rebased, imported, noRun }
 
 /** One plain line for the chat log (`ChatSystem.text` when `line.text` is absent). */
 export function chatLineSummary(l: RpmChatLine): string {

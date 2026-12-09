@@ -66,6 +66,8 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     /** The PR field's read (phase 2): a result, or a function of the input (it may return a promise). */
     readPr: /** @type {any} */ ({ error: 'no pull request here' }),
     posts: /** @type {unknown[]} */ ([]),
+    /** The PR's review threads to import (phase 3): a result, or a function of the PR. */
+    threads: /** @type {any} */ ([]),
     ticks: new Set(),
     turns: 0,
     reviewers: 0,
@@ -209,6 +211,11 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       async refreshBase(_ws, _task, repo, branch) {
         log('refreshBase', { repo, branch })
         return typeof w.refresh === 'function' ? w.refresh(repo, branch) : w.refresh
+      },
+      // Importing the PR's review comments (requirements-rpm-review-entry §8.3, phase 3).
+      async reviewThreads(_ws, _task, pr) {
+        log('reviewThreads', { number: pr.number, repo: pr.repo })
+        return typeof w.threads === 'function' ? w.threads(pr) : w.threads
       },
       // Publishing (requirements-rpm-review-entry §8.2, phase 4).
       async prHead(_ws, _task, pr) {
@@ -1783,4 +1790,118 @@ test('a copy whose RPM settings could not be written is recorded for the session
   for (const fn of w.listeners.copied) fn('e1', 'e2')
   assert.equal(w.rpm.copyProblem('e2'), undefined, 'a retry that landed clears the mark')
   assert.equal(w.rpm.entry('e2')?.start, w.rpm.entry('e1')?.start, 'with the source\'s entry')
+})
+
+// --- PR review comments as findings (requirements-rpm-review-entry, phase 3) ----------------------------
+
+const THREADS = [
+  {
+    path: 'src/export.ts',
+    line: 12,
+    comments: [
+      { author: 'alice', body: 'This loads every row into memory.\nWith 1M rows it runs out of heap.', url: 'https://github.com/o/app/pull/7#discussion_r1' },
+      { author: 'bob', body: 'Agreed.', url: 'https://github.com/o/app/pull/7#discussion_r2' }
+    ]
+  },
+  { comments: [{ author: 'carol', body: 'Add a test for the empty export.', url: 'https://github.com/o/app/pull/7#pullrequestreview-3' }] }
+]
+
+test('PR review entry, phase 3: the open review threads are F1…Fk in state must, right after start; the reviewer sees and does not re-raise them; all go to the executor', async () => {
+  const w = world('pr-import', { checks: [], reviewer: [{ findings: [['major', 'its own']] }] })
+  w.threads = THREADS
+  await prEntry(w, { config: { afterReview: 'hold', threshold: 'blocker' } })
+  const s = await w.rest()
+  assert.equal(s.status.why, 'review-held')
+  assert.deepEqual(w.ops('reviewThreads'), [{ op: 'reviewThreads', number: 7, repo: 'app' }], 'read once, at the start')
+  const imp = s.journal[1]
+  assert.equal(imp.kind, 'import')
+  assert.equal(imp.by, 'rpm')
+  assert.deepEqual(imp.source.pr, 'https://github.com/o/app/pull/7')
+  assert.deepEqual(imp.findings.map((f) => [f.id, f.file, f.line, f.claim, f.origin.author]), [
+    ['F1', 'app/src/export.ts', 12, 'This loads every row into memory.', 'alice'],
+    ['F2', undefined, undefined, 'Add a test for the empty export.', 'carol']
+  ])
+  // must, tracked below the threshold (blocker), and the review's own finding numbers on.
+  assert.deepEqual(s.findings.map((f) => [f.id, f.state, f.severity, f.tracked]), [
+    ['F1', 'must', 'major', true],
+    ['F2', 'must', 'major', true],
+    ['F3', 'open', 'major', false]
+  ])
+  assert.deepEqual(s.status.items, ['F1', 'F2', 'F3'], 'the hold lists them with the review\'s own')
+  // The reviewer's prompt (masked at its session's seam like any prompt) lists them as the user's must.
+  const prompt = w.ops('createReviewer')[0].prompt
+  assert.match(prompt, /F1 · major · app\/src\/export\.ts:12 — open — the user requires a fix/)
+  assert.match(prompt, /imported from the PR review: the user requires a fix — "from PR #7 review by @alice/)
+  assert.match(prompt, /Do not raise them again/)
+  // The start line says what came in.
+  assert.match(entryLines(w)[0].text, /2 review comments of PR #7 imported as F1–F2: the user requires a fix \(must, major\)\.$/)
+  // Severity is editable by hand; Continue sends all three to the executor, the PR's discussion with them.
+  await w.rpm.severity('e1', 'F2', 'minor')
+  assert.equal(w.state().findings[1].severity, 'minor')
+  w.executor.push('hang')
+  await w.rpm.command('e1', 'resume')
+  await poll(() => w.ops('send').length === 1, 'the executor gets the findings')
+  const text = w.ops('send')[0].text
+  assert.match(text, /^The task \(from the user\):/)
+  assert.match(text, /F1 · major · app\/src\/export\.ts:12/)
+  assert.match(text, /From the PR review: "from PR #7 review by @alice: https:\/\/github\.com\/o\/app\/pull\/7#discussion_r1\\nReplies:\\n@bob: Agreed\."/)
+  assert.match(text, /F3 · major/)
+  assert.deepEqual(w.errors, [])
+})
+
+test('PR review entry, phase 3: a failed read or too many threads open the run without them, and say so', async () => {
+  /** @type {{ name: string, threads: unknown, why: string | undefined }[]} */
+  const cases = [
+    { name: 'pr-import-fail', threads: { error: 'gh: could not resolve host github.com' }, why: 'PR comments were not imported: gh: could not resolve host github.com' },
+    {
+      name: 'pr-import-cap',
+      threads: Array.from({ length: 51 }, (_, i) => ({ path: 'a.ts', line: i + 1, comments: [{ author: 'x', body: `c${i}`, url: `u${i}` }] })),
+      why: 'PR #7 has 51 open review comments, more than 50: none were imported.'
+    },
+    { name: 'pr-import-none', threads: [], why: undefined }
+  ]
+  for (const { name, threads, why } of cases) {
+    const w = world(name, { checks: [], reviewer: [{}] })
+    w.threads = threads
+    await prEntry(w)
+    const s = await w.rest()
+    assert.equal(w.phase(s), 'passed', name)
+    const imp = s.journal[1]
+    assert.equal(imp.kind, 'import', name)
+    assert.deepEqual(imp.findings, [], name)
+    assert.equal(imp.comment, why, name)
+    if (why) assert.ok(entryLines(w)[0].text.endsWith(why), `${name}: the start line says it`)
+    else assert.equal(entryLines(w)[0].text, `${GOAL}\n\n${PR_BLOCK}`, 'no comments: the start line is the goal')
+    assert.deepEqual(s.findings, [], name)
+  }
+  // No PR: nothing read, nothing imported.
+  const v = world('import-no-pr', { checks: [], reviewer: [{}] })
+  await reviewEntry(v)
+  const s = await v.rest()
+  assert.deepEqual(v.ops('reviewThreads'), [])
+  assert.ok(!s.journal.some((e) => e.kind === 'import'))
+})
+
+test('recovery, phase 3: a start with a PR but no import (a crash in between) imports nothing late, says so once, and goes on', async () => {
+  const w = world('pr-import-crash', { checks: [], reviewer: [{}, {}] })
+  w.threads = THREADS
+  await prEntry(w, { config: { afterReview: 'hold' } })
+  await w.rest()
+  w.rpm.stop()
+  // The crash: only `start` is on disk.
+  const file = path.join(w.root, 'w', 'feature/export', 'rpm', 'e1', 'runs', '1.jsonl')
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n')[0] + '\n')
+  w.lines.length = 0
+  await w.boot()
+  const s = await w.rest()
+  const imp = s.journal[1]
+  assert.equal(imp.kind, 'import')
+  assert.deepEqual(imp.findings, [])
+  assert.equal(imp.comment, 'PR comments were not imported: gurt restarted before they were.')
+  assert.equal(s.journal[2].kind, 'step', 'then the first step')
+  assert.equal(w.ops('reviewThreads').length, 1, 'never read again')
+  assert.equal(w.lines.filter((l) => l.line.more === imp.comment).length, 1)
+  await w.boot()
+  assert.equal(w.state().journal.filter((e) => e.kind === 'import').length, 1, 'a second boot writes nothing more')
+  assert.equal(w.lines.filter((l) => l.line.more === imp.comment).length, 1)
 })
