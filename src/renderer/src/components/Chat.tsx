@@ -25,7 +25,7 @@ import type {
   SessionSnapshot,
   Tree
 } from '../../../shared/types'
-import { agentOptionView, withPickedValues } from '../../../shared/agentConfig'
+import { agentOptionView, shownConfigOptions, withPickedValues } from '../../../shared/agentConfig'
 import { agentVocabulary, isBlanketMode } from '../../../shared/agentVocabulary'
 import { agentKind, useAgents } from '../useAgents'
 import { useMcpFailures } from '../useMcp'
@@ -601,6 +601,7 @@ export function Chat({
             restore={restore}
             flush={!hasPlan}
             modes={modes}
+            modeless={snapshot.modeless}
             commands={commands ?? []}
             configOptions={configOptions ?? []}
             configValues={info.configValues}
@@ -1030,6 +1031,7 @@ function Composer({
   restore,
   flush,
   modes,
+  modeless,
   commands,
   configOptions,
   configValues,
@@ -1054,6 +1056,9 @@ function Composer({
   /** No plan bar above — the composer sits flush against the feed. */
   flush: boolean
   modes?: SessionModes | undefined
+  /** The agent session has no modes (ACP v2): its mode-like config option
+   *  is shown with the others (`shownConfigOptions`). */
+  modeless?: boolean | undefined
   commands: CommandInfo[]
   configOptions: SessionConfigOption[]
   /** The picks this session was started (or last switched) with — what the gear
@@ -1687,6 +1692,7 @@ function Composer({
                   sessionId={sessionId}
                   agentKind={agentKind}
                   modes={modes}
+                  modeless={modeless}
                   configOptions={configOptions}
                   configValues={configValues}
                 />
@@ -1727,6 +1733,7 @@ function GearPopup({
   sessionId,
   agentKind,
   modes,
+  modeless,
   configOptions,
   configValues
 }: {
@@ -1734,6 +1741,7 @@ function GearPopup({
   /** The session agent's kind — passed to the kind-scoped model resolver. */
   agentKind?: string | undefined
   modes?: SessionModes | undefined
+  modeless?: boolean | undefined
   configOptions: SessionConfigOption[]
   configValues?: Record<string, string | boolean> | undefined
 }) {
@@ -1746,14 +1754,11 @@ function GearPopup({
   // the view — this component renders whatever it hands back.
   const view = agentOptionView(agentKind)
   // The agent may surface Mode as a config option too; the dedicated mode group
-  // already renders it, so drop the duplicate control. What the session itself
-  // picked is layered back on for the agents that never echo a choice — see
-  // `withPickedValues`.
-  const cfg = withPickedValues(
-    configOptions.filter((o) => o.category !== 'mode'),
-    configValues,
-    agentKind
-  )
+  // already renders it, so drop the duplicate control — unless the session has
+  // no modes (ACP v2), where that option is its mode (`shownConfigOptions`).
+  // What the session itself picked is layered back on for the agents that
+  // never echo a choice — see `withPickedValues`.
+  const cfg = withPickedValues(shownConfigOptions(configOptions, modeless, agentKind), configValues, agentKind)
   const sectionTitle = (o: SessionConfigOption) =>
     o.category === 'model' ? 'MODEL' : o.category === 'thought_level' ? 'EFFORT' : o.name.toUpperCase()
 

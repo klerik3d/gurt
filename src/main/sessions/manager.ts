@@ -32,13 +32,7 @@ import {
 } from '../../shared/types'
 import { defaultAgentConfig } from '../../shared/agentConfig'
 import type { AgentManifest } from '../../shared/agentPlugin'
-import {
-  AUTO_WORDS,
-  MANUAL_WORDS,
-  agentVocabulary,
-  modeHas,
-  type Vocabulary
-} from '../../shared/agentVocabulary'
+import { agentVocabulary, type Vocabulary } from '../../shared/agentVocabulary'
 import { agentDef } from '../../shared/agents'
 import type { SessionDraftPatch } from '../../shared/api'
 import { taskKey } from '../../shared/keys'
@@ -58,7 +52,7 @@ import type { resolveProxyPlan, ResolvedProxyPlan } from '../proxy/config'
 import type {
   AcpToolContent
 } from '../acp'
-import type { AgentEvent, PermissionAnswer, PermissionRequest } from '../acpProtocol'
+import { versionHasModes, type AgentEvent, type PermissionAnswer, type PermissionRequest } from '../acpProtocol'
 import { errCtx } from '../log'
 
 import {
@@ -97,6 +91,7 @@ import * as agentEvents from './agentEvents'
 import * as prompts from './prompts'
 import * as persistence from './persistence'
 import * as drafts from './drafts'
+import { autoAllowOfMode } from './modes'
 import * as lifecycle from './lifecycle'
 import * as rpm from './rpm'
 import * as dpm from './dpm'
@@ -412,6 +407,11 @@ export class SessionManager {
     // back one step further, to the kind's hardcoded seed (e.g. claude-code's
     // model row), so the composer offers a model pick from the first draft on.
     const kind = s.info.agent ? this.agentKinds.get(s.info.agent) : undefined
+    // An agent session without modes (ACP v2) shows none — not even the ones
+    // an earlier session of the same agent cached: its mode-like state is one
+    // of its config options, shown with the others (`modeless`).
+    const manifest = kind ? agentDef(kind) : undefined
+    const modeless = !versionHasModes(connection.acpVersionToAsk(s, manifest ?? {}))
     return {
       info: this.infoWithRuntime(s),
       entries: s.entries,
@@ -419,7 +419,7 @@ export class SessionManager {
       busy: s.busy,
       resuming: s.loading || undefined,
       ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
-      modes: s.modes ?? cached?.modes,
+      ...(modeless ? { modeless: true as const } : { modes: s.modes ?? cached?.modes }),
       plan: s.plan,
       commands: s.commands ?? cached?.commands,
       configOptions:
@@ -809,9 +809,8 @@ export class SessionManager {
     s.info.modeId = modeId
     // Keep the persisted preference in step so a later reattach restores this choice.
     const mode = s.modes?.availableModes.find((m) => m.id === modeId)
-    const picked = { id: mode?.id ?? modeId, name: mode?.name ?? '' }
-    if (modeHas(picked, [...this.vocabulary(s).modes.bypass, ...AUTO_WORDS])) s.info.autoAllow = true
-    else if (modeHas(picked, MANUAL_WORDS)) s.info.autoAllow = false
+    const auto = autoAllowOfMode({ id: mode?.id ?? modeId, name: mode?.name ?? '' }, this.vocabulary(s).modes)
+    if (auto !== undefined) s.info.autoAllow = auto
     this.bus.emit('session.changed', { sessionId })
     this.schedulePersist(s.ref)
   }

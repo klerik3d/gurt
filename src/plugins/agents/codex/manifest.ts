@@ -60,7 +60,16 @@ export const manifest: AgentManifest = {
   // review") and `agent-full-access` ("Full access"). Its auto-review mode has
   // carried `auto_review` as its kind (nested as `_meta.jetbrains.air.kind`,
   // AIR clients only, at this pin — "Auto review" is found by its name).
-  modes: { autoReviewKinds: ['auto_review'] },
+  //
+  // ACP v2 has no modes. codex-acp@2.7.0 keeps them in its `mode` config
+  // option (`dist/index.js` `AgentMode.toConfigOption`: category `mode`, the
+  // values `read-only`, `workspace-write`, `agent` "Auto review" — its
+  // default — and `agent-full-access` "Full access", grouped under "Sandbox
+  // Modes" when permission profiles are listed beside them as
+  // `permission-profile:<id>`). The kind again rides AIR's `_meta` only:
+  // "Auto review" is found by its name. None of its values reads as manual,
+  // so "manual" leaves a codex session where it is — as in v1.
+  modes: { autoReviewKinds: ['auto_review'], configOption: 'mode' },
   limits: {
     // The @openai/codex@0.160.1 binary's own wording: "You’ve hit your usage
     // limit. Upgrade to Plus…", "…your usage limit for {model}…", with " Try

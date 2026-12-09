@@ -29,7 +29,7 @@ import type { PiiMask } from '../pii'
 import { servePiiRewrite, stopPiiRewrite } from '../piiRewrite'
 import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
-import { nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
+import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
 import { assertNotTemplate } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
@@ -430,14 +430,26 @@ export async function pushConfigOption(mgr: StartCtx, s: Session,
 /** Switch the freshly (re)opened ACP session into the mode it belongs in —
  *  the user's own last pick, or the one implied by the session-start
  *  auto/manual choice (see {@link nextModeId}). Best-effort: unknown mode
- *  sets are left alone. */
+ *  sets are left alone.
+ *
+ *  An agent session without modes (ACP v2) keeps its mode in a config option
+ *  its kind's plugin names (`ModeWords.option`): the same choice is put into
+ *  that option. Without one, nothing is switched — an auto-allowing session
+ *  then has its permission requests answered by gurt (`onPermission`). */
 export async function applyAutoAllow(mgr: StartCtx, s: Session, conn: Connection): Promise<void> {
-  if (!s.acpSessionId || !conn.protocol.capabilities.modes) return
-  const target = nextModeId(s.info, s.modes, mgr.vocabulary(s).modes)
+  if (!s.acpSessionId) return
+  const words = mgr.vocabulary(s).modes
+  const opt = conn.protocol.capabilities.modes ? undefined : modeOption(s.configOptions, words)
+  if (!conn.protocol.capabilities.modes && !opt) return
+  const target = nextModeId(s.info, opt ? modesOfOption(opt) : s.modes, words)
   if (!target) return
   try {
-    await conn.protocol.setMode(s.acpSessionId, target)
-    if (s.modes) s.modes.currentModeId = target
+    if (opt) {
+      await mgr.pushConfigOption(s, conn, opt.id, target)
+    } else {
+      await conn.protocol.setMode(s.acpSessionId, target)
+      if (s.modes) s.modes.currentModeId = target
+    }
     // The mode chips read `modes.currentModeId`; a start/reattach that lands
     // in a different mode than the last snapshot showed has to say so, or the
     // popup keeps highlighting the mode the session left behind. (claude-code
@@ -488,6 +500,17 @@ export async function setConfigOption(mgr: StartCtx, sessionId: string, configId
     throw e
   }
   s.info.configValues = { ...s.info.configValues, [configId]: value }
+  // In an agent session without modes, its mode-like option *is* the mode:
+  // the pick is what a reattach restores, and it keeps the auto/manual
+  // preference in step — exactly what picking an ACP mode does (`setMode`).
+  const words = mgr.vocabulary(s).modes
+  const modeOpt = conn.protocol.capabilities.modes ? undefined : modeOption(s.configOptions, words)
+  if (modeOpt?.id === configId && typeof value === 'string') {
+    s.info.modeId = value
+    const name = modeOpt.options?.find((o) => o.value === value)?.name ?? ''
+    const auto = autoAllowOfMode({ id: value, name }, words)
+    if (auto !== undefined) s.info.autoAllow = auto
+  }
   // Confirm the change in the timeline. Failures already leave system entries
   // ("could not set …"); a success was only visible as the popup's highlight,
   // which is gone the moment the popup closes — and the switch itself is

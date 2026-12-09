@@ -15,6 +15,9 @@ export interface ModeWords {
   autoReviewKinds: readonly string[]
   /** Lowercase words marking a blanket bypass mode. */
   bypass: readonly string[]
+  /** The config option an agent session without modes (ACP v2) keeps them
+   *  in (`ModeVocabulary.configOption`); absent when the kind names none. */
+  option?: string | undefined
 }
 
 /** The plan-limit wording of one kind, beyond the generic patterns
@@ -62,7 +65,8 @@ export function agentVocabulary(kind: string | undefined): Vocabulary {
   const vocab: Vocabulary = {
     modes: {
       autoReviewKinds: def.modes?.autoReviewKinds ?? [],
-      bypass: [BYPASS, ...(def.modes?.bypassWords ?? [])]
+      bypass: [BYPASS, ...(def.modes?.bypassWords ?? [])],
+      ...(def.modes?.configOption ? { option: def.modes.configOption } : {})
     },
     toolTitles: (def.toolTitles ?? []).map((s) => new RegExp(s)),
     limits: {

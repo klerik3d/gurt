@@ -25,6 +25,7 @@ import type {
 } from '../../shared/types'
 import type { CreateAction } from '../../shared/api'
 import type { PlanHold } from '../../shared/planUsage'
+import type { LivePlanState } from '../../shared/agentPlugin'
 import type {
   WakeLate,
   WakeOrigin,
@@ -266,6 +267,10 @@ export interface Session {
   commands?: SessionSnapshot['commands'] | undefined
   /** Latest context-window usage from ACP's `usage_update`, if the adapter sends it. */
   usage?: SessionSnapshot['usage'] | undefined
+  /** The plan state the session's usage reports add up to, where they patch
+   *  each other (ACP v2): what the kind's `usageMeta` merges the next one
+   *  into. Runtime only; a v1 report stands alone and leaves it unset. */
+  planState?: LivePlanState | undefined
   /** Live agent-reported config selectors (model/effort/…), from session/new & updates. */
   configOptions?: SessionConfigOption[] | undefined
   /** The live connection knows this ACP session (created or loaded this run). */

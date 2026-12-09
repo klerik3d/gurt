@@ -337,6 +337,62 @@ export function parseClaudeRateLimitState(body: unknown): LivePlanState {
   }
 }
 
+/** Where claude-agent-acp puts a live rate-limit event: one top-level key of
+ *  `usage_update._meta`, the SDK's `rate_limit_info` whole (v1 and v2 alike;
+ *  claude-agent-acp@0.108.1 `dist/v2/reports.js`). */
+const RATE_LIMIT_KEY = '_claude/rateLimit'
+
+/**
+ * A live rate-limit report merged over the session's plan state so far (ACP
+ * v2, where usage reports patch each other). Windows merge by id, field by
+ * field, so a report of one window keeps the others, and a window reported
+ * without its reset keeps the one already known. Overage and the refusal
+ * change only when the report says something about them: a report without a
+ * `status` neither sets nor clears a refusal, and a repeated refusal without
+ * a reset keeps the reset already known. Returns `prev` itself when the
+ * report changes nothing.
+ */
+export function mergeClaudeRateLimitState(prev: LivePlanState, next: LivePlanState): LivePlanState {
+  const windows = [...prev.windows]
+  for (const w of next.windows) {
+    const at = windows.findIndex((o) => o.id === w.id)
+    if (at < 0) windows.push(w)
+    else windows[at] = { ...windows[at], ...w }
+  }
+  const rejected = next.rejected ?? prev.rejected
+  const rejectedUntil =
+    next.rejected === undefined
+      ? prev.rejectedUntil
+      : next.rejected
+        ? (next.rejectedUntil ?? (prev.rejected ? prev.rejectedUntil : undefined))
+        : undefined
+  const overage = next.overage ?? prev.overage
+  const merged: LivePlanState = {
+    windows,
+    ...(overage !== undefined ? { overage } : {}),
+    ...(rejected !== undefined ? { rejected } : {}),
+    ...(rejected && rejectedUntil ? { rejectedUntil } : {})
+  }
+  return JSON.stringify(merged) === JSON.stringify(prev) ? prev : merged
+}
+
+/**
+ * The `usageMeta` hook (see `AgentMainPlugin.usageMeta`). v1 (no `prev`):
+ * this report's rate-limit event, if it carries one. v2: `meta` is a patch —
+ * a report without the rate-limit key leaves the plan state as it was, the
+ * key `null` (or `meta` `null`) clears it, and a new event merges over it.
+ */
+export function claudeUsageMeta(
+  meta: Readonly<Record<string, unknown>> | null | undefined,
+  prev?: LivePlanState
+): LivePlanState {
+  if (!prev) return parseClaudeRateLimitState(meta?.[RATE_LIMIT_KEY])
+  if (meta === null || meta?.[RATE_LIMIT_KEY] === null)
+    return prev.windows.length || Object.keys(prev).length > 1 ? { windows: [] } : prev
+  if (!meta || !(RATE_LIMIT_KEY in meta)) return prev
+  return mergeClaudeRateLimitState(prev, parseClaudeRateLimitState(meta[RATE_LIMIT_KEY]))
+}
+
 /**
  * Can this account spend past an exhausted window, per a usage poll?
  * `extra_usage: { is_enabled, utilization }` — on, and not itself spent.
@@ -437,7 +493,7 @@ export const main: AgentMainPlugin = {
       o.type === 'select' && o.category === 'model' ? { ...o, options: withFable(o.options ?? []) } : o
     ),
 
-  usageMeta: (meta) => parseClaudeRateLimitState(meta?.['_claude/rateLimit']),
+  usageMeta: claudeUsageMeta,
 
   planUsage: {
     eligible: ({ secret, credential }: AgentLink) => {

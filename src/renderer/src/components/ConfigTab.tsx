@@ -25,7 +25,7 @@ import {
   type McpEntry
 } from '../../../shared/mcp'
 import { resolveSkillSelection, type SkillEntry } from '../../../shared/skills'
-import { agentOptionView, pickerValue, withPickedValues } from '../../../shared/agentConfig'
+import { agentOptionView, pickerValue, shownConfigOptions, withPickedValues } from '../../../shared/agentConfig'
 import { agentVocabulary, isBlanketMode } from '../../../shared/agentVocabulary'
 import { agentDef } from '../../../shared/agents'
 import { agentKind, agentName, useAgentConfig, useAgents } from '../useAgents'
@@ -984,6 +984,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           sessionId={info.id}
           agentKind={agentKind(agents, info.agent)}
           modes={snapshot.modes}
+          modeless={snapshot.modeless}
           configOptions={snapshot.configOptions ?? []}
           configValues={info.configValues}
         />
@@ -999,12 +1000,15 @@ function LiveHarness({
   sessionId,
   agentKind: kind,
   modes,
+  modeless,
   configOptions,
   configValues
 }: {
   sessionId: string
   agentKind?: string | undefined
   modes?: SessionModes | undefined
+  /** No modes (ACP v2): the mode-like config option is shown with the others. */
+  modeless?: boolean | undefined
   configOptions: SessionConfigOption[]
   /** The session's own picks — layered over an agent that never echoes a
    *  choice back, exactly as the composer's gear popup does (`withPickedValues`). */
@@ -1014,11 +1018,7 @@ function LiveHarness({
     window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(String(e)))
   const setConfig = (opt: SessionConfigOption, value: string | boolean) =>
     window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(String(e)))
-  const cfg = withPickedValues(
-    configOptions.filter((o) => o.category !== 'mode'),
-    configValues,
-    kind
-  )
+  const cfg = withPickedValues(shownConfigOptions(configOptions, modeless, kind), configValues, kind)
   const view = agentOptionView(kind)
   const sectionTitle = (o: SessionConfigOption) =>
     o.category === 'model' ? 'MODEL' : o.category === 'thought_level' ? 'EFFORT' : o.name.toUpperCase()

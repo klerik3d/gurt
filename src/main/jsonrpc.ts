@@ -33,8 +33,15 @@ const RPC_FRAME = z.looseObject({
 
 type RpcFrame = z.infer<typeof RPC_FRAME>
 
+/** Which inbound request a handler is answering: its JSON-RPC id, as the
+ *  sender numbered it — what a cancellation of it (ACP v2's
+ *  `$/cancel_request`) names. */
+export interface RequestContext {
+  id: string | number
+}
+
 /** Returns the request's result, or a promise of it. */
-type Handler = (params: unknown) => unknown
+type Handler = (params: unknown, ctx: RequestContext) => unknown
 
 /**
  * The ACP SDK wraps most agent-side errors as a flat "Internal error", with
@@ -268,7 +275,7 @@ export abstract class JsonRpcEndpoint {
         return
       }
       try {
-        const result = await handler(msg.params)
+        const result = await handler(msg.params, { id: msg.id })
         this.send({ jsonrpc: '2.0', id: msg.id, result })
       } catch (e) {
         this.send({

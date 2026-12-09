@@ -107,7 +107,16 @@ export const manifest: AgentManifest = {
   // `_meta.jetbrains.air.kind`, for JetBrains AIR clients only; the top-level
   // `_meta.kind` this matches is what earlier versions sent. `auto` is still
   // found by its id.)
-  modes: { autoReviewKinds: ['auto_review'] },
+  //
+  // ACP v2 has no modes. claude-agent-acp@0.108.1 keeps them in its `mode`
+  // config option (`dist/session-mode.js` `SessionModeManager.configOption`:
+  // category `mode`, a select whose values are the mode ids above —
+  // `default` "Manual", `acceptEdits`, `plan`, `auto` "Auto" unless auto mode
+  // is disabled, `bypassPermissions` unless running as root without
+  // IS_SANDBOX), set with `session/set_config_option` (`dist/v2/config.js`).
+  // The `auto_review` kind rides only AIR clients' `_meta` there too: `auto`
+  // is found by its id.
+  modes: { autoReviewKinds: ['auto_review'], configOption: 'mode' },
   limits: {
     // Claude Code's own wording, verbatim: "You've hit your session limit" (the
     // 5-hour window), "…your weekly limit", "…your Opus limit" (model-specific,

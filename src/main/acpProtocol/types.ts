@@ -173,14 +173,36 @@ export type AgentEvent =
   | { type: 'mode'; currentModeId: string }
   /** `configOptions` in the v1 wire shape (see `OpenedSession`). */
   | { type: 'config_options'; configOptions: unknown }
+  /**
+   * Context-window accounting. `cost` is the session's cost as it stands now
+   * (absent: none reported). `meta` is the report's `_meta`, which a kind's
+   * plugin may read plan state from (`usageMeta`). v1: the report's whole
+   * `_meta`, standing alone. `metaPatch` (v2): `meta` patches what the
+   * session's earlier reports said, by top-level key — a key absent leaves
+   * its value as it was, a key `null` clears it, and `meta: null` clears all.
+   */
   | {
       type: 'usage'
       used: number
       size: number
-      meta?: Record<string, unknown> | undefined
+      meta?: Record<string, unknown> | null | undefined
+      metaPatch?: true | undefined
       cost?: { amount: number; currency: string } | undefined
     }
+  /** v2: a context compaction reached `status` (`in_progress`, `completed`,
+   *  `failed`, `cancelled`, or a future one). Sent when the status changes;
+   *  an update that leaves it out leaves it as it was. */
+  | { type: 'compaction'; compactionId: string; status: string }
   | { type: 'other' }
+
+/**
+ * What a permission request is about, when the agent says (v2 `subject`): a
+ * tool call (its id, and the call's own title and tool name when known), or a
+ * command it would run, and where.
+ */
+export type PermissionSubject =
+  | { type: 'tool_call'; toolCallId: string; title?: string | undefined; name?: string | undefined }
+  | { type: 'command'; command: string; cwd?: string | undefined }
 
 /** The agent asks before it acts. */
 export interface PermissionRequest {
@@ -188,6 +210,20 @@ export interface PermissionRequest {
   sessionId: string
   /** What it wants to do, as the agent titles it; absent when it gave none. */
   title?: string | undefined
+  /** Why it asks, in the agent's words (v2); absent when it gave none. */
+  description?: string | undefined
+  /** What the request is about (v2); absent when the agent did not say. */
+  subject?: PermissionSubject | undefined
+  /**
+   * Whether the request comes from an agent session without modes (ACP v2:
+   * config options only). Where the kind's plugin names no mode-like option
+   * either, an auto-allow session has nothing to put the agent in, so gurt
+   * answers such a request with its allow option itself.
+   */
+  modeless?: true | undefined
+  /** Aborted when the agent withdraws the request (v2 `$/cancel_request`):
+   *  the answer is no longer awaited, and the prompt should close. */
+  signal?: AbortSignal | undefined
   options: PermissionOption[]
 }
 

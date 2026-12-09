@@ -212,6 +212,17 @@ export interface ModeVocabulary {
    *  is gurt's "auto" only when nothing safer exists, and reads as auto-allow
    *  when picked. */
   bypassWords?: string[]
+  /**
+   * The `configId` of the config option the adapter keeps its modes in when
+   * the agent session has none (ACP v2 has no modes, only config options).
+   * Its values are matched as modes are: gurt's auto/manual choice
+   * (`SessionInfo.autoAllow`, `modeId`) is put into it at every start and
+   * reattach, and picking one of its values keeps `autoAllow` in step.
+   * Absent: the adapter has no mode-like option, and a session that
+   * auto-allows has gurt answer the agent's permission requests itself.
+   * Verified against the pinned adapter, as everything here is.
+   */
+  configOption?: string
 }
 
 /**
@@ -301,9 +312,29 @@ export interface AgentMainPlugin {
   sessionMeta?: (configValues: Readonly<Record<string, string | boolean>>) => Record<string, unknown> | undefined
   /** A last pass over every config option list the adapter reports. */
   normalizeConfigOptions?: (options: SessionConfigOption[]) => SessionConfigOption[]
-  /** Plan state riding a `usage_update`'s `_meta` — read on every update of
-   *  this kind's sessions. */
-  usageMeta?: (meta: Readonly<Record<string, unknown>> | undefined) => LivePlanState
+  /**
+   * Plan state riding a `usage_update`'s `_meta` — read on every update of
+   * this kind's sessions.
+   *
+   * Without `prev` (ACP v1) an update stands alone: `meta` is its whole
+   * `_meta`, and the result is what this update says.
+   *
+   * With `prev` (ACP v2) the updates patch each other: `meta` is this
+   * update's patch — a top-level key absent leaves that part of the plan
+   * state as it was, a key `null` clears it, `meta` `null` clears all of it —
+   * and `prev` is what the hook returned for the session's previous update
+   * (`{ windows: [] }` before the first). The result is the session's plan
+   * state after the patch, merged: a patch that touches nothing the hook
+   * reads returns `prev` itself, which tells the core nothing changed. A
+   * partial report must not wipe what an earlier one said, nor set or clear
+   * a refusal it does not mention. The core also reads a patch on its own
+   * (without `prev`) for what that report itself says — only a refusal it
+   * states marks the running turn as refused.
+   */
+  usageMeta?: (
+    meta: Readonly<Record<string, unknown>> | null | undefined,
+    prev?: LivePlanState
+  ) => LivePlanState
   /** Polling the provider's plan usage. Absent: never polled. */
   planUsage?: PlanUsagePoll
 }

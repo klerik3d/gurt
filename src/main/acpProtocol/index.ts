@@ -9,6 +9,12 @@ export { decodeSessionUpdate, type ProtocolOptions, type ProtocolPeer } from './
 export { RespawnAsV1 } from './negotiate'
 export { CANCEL_GRACE_MS } from './v2'
 
+/** Whether an agent session of this ACP version has modes (`session/set_mode`,
+ *  mode updates): v1 does, v2 does not — its mode-like state is a config
+ *  option. What a session shows before (or without) a live connection, whose
+ *  `capabilities.modes` says the same. */
+export const versionHasModes = (version: 1 | 2): boolean => version === 1
+
 export interface CreateProtocolOptions extends ProtocolOptions {
   /** The ACP version to ask the adapter for. Absent = 1. */
   version?: 1 | 2 | undefined

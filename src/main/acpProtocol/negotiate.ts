@@ -18,7 +18,7 @@
 // had a handler installed, so nothing of it is left behind.
 import type { AcpClient } from '../acpClient'
 import * as W from '../acpV2'
-import { RpcError } from '../jsonrpc'
+import { RpcError, type RequestContext } from '../jsonrpc'
 import { ACP_REQUEST_TIMEOUT_MS } from '../sessions/pure'
 import type { AcpProtocol, ProtocolCapabilities, ProtocolSink } from './types'
 import { createV1Protocol, type ProtocolPeer } from './v1'
@@ -39,7 +39,7 @@ export class RespawnAsV1 extends Error {
 /** Methods both versions call on gurt: routed to whichever protocol won. */
 const ROUTED = new Set(['session/update', 'session/request_permission'])
 
-type Handler = (params: unknown) => unknown
+type Handler = (params: unknown, ctx: RequestContext) => unknown
 
 const errorCode = (e: unknown): number | undefined =>
   e && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'number'
@@ -91,11 +91,11 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
     if (settled) notifications.get('session/update')?.(params)
     else void negotiated.then(() => notifications.get('session/update')?.(params))
   })
-  peer.onRequest('session/request_permission', async (params) => {
+  peer.onRequest('session/request_permission', async (params, ctx) => {
     if (!settled) await negotiated
     const handler = requests.get('session/request_permission')
     if (!handler) throw new RpcError(-32601, 'method not found: session/request_permission')
-    return handler(params)
+    return handler(params, ctx)
   })
 
   const need = (): AcpProtocol => {

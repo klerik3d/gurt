@@ -726,7 +726,7 @@ test('updates: item plans, plan removal, commands, config options, usage, replay
   assert.deepEqual(ev[3], { type: 'plan', entries: [] })
   assert.deepEqual(ev[4], { type: 'commands', commands: [{ name: 'c', description: 'd' }] })
   assert.equal(ev[5].configOptions[0].id, 'effort')
-  assert.deepEqual(ev[6], { type: 'usage', used: 5, size: 10, cost: { amount: 1, currency: 'USD' } })
+  assert.deepEqual(ev[6], { type: 'usage', used: 5, size: 10, metaPatch: true, cost: { amount: 1, currency: 'USD' } })
   assert.deepEqual(ev[7], { type: 'replay_complete' })
   assert.deepEqual(ev[8], { type: 'other' })
 })
@@ -753,9 +753,19 @@ test('subagents: announced on the root, their traffic folded into the placeholde
     { type: 'subagent', childSessionId: 'c1' },
     { type: 'subagent', childSessionId: 'c1', state: 'idle' }
   ])
-  // A child's permission request is answered on its root's timeline, by the
-  // tool call's own title, and the answer goes back on the child's request.
-  assert.deepEqual(h.permissions, [{ sessionId: 's1', title: 'Bash', options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] }])
+  // A child's permission request is answered on its root's timeline, with
+  // its own title and the tool call it names, and the answer goes back on
+  // the child's request. (The child's call itself is not applied to the
+  // root's timeline: its placeholder stands for it.)
+  const { signal, ...asked } = h.permissions[0]
+  assert.ok(signal instanceof AbortSignal)
+  assert.deepEqual(asked, {
+    sessionId: 's1',
+    title: 'Allow Bash?',
+    subject: { type: 'tool_call', toolCallId: 't9', title: 'Bash' },
+    modeless: true,
+    options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+  })
   assert.deepEqual(h.sent().find((f) => f.id === 'perm').result, { outcome: { outcome: 'selected', optionId: 'allow' } })
 
   // A resume drops what was known of the session's children, nested ones too:

@@ -148,6 +148,17 @@ export interface DomainEvents {
     /** The refusal's own reset instant (ISO), when it named one. */
     rejectedUntil?: string | undefined
   }
+  /** A session's live plan reports were cleared (ACP v2 `_meta` `null`):
+   *  what they had said — the last `agent.planUsage` they sent — is
+   *  withdrawn. The store drops each part it still holds unchanged from
+   *  them; a part a poll or the limit detector has replaced since stays. */
+  'agent.planUsageCleared': {
+    agent: string
+    windows: PlanWindow[]
+    overage?: boolean | undefined
+    rejected?: boolean | undefined
+    rejectedUntil?: string | undefined
+  }
   /** A turn ended on a provider limit (the session manager's detector): the
    *  account is refusing work until `until` (ISO). */
   'agent.limited': { agent: string; until: string }

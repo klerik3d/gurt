@@ -72,9 +72,32 @@ const metaOf = (setup: SessionSetup): { _meta?: Record<string, unknown> } =>
 
 const setupParams = (setup: SessionSetup): Record<string, unknown> => ({
   cwd: setup.cwd,
-  mcpServers: setup.mcpServers,
+  mcpServers: mcpServers(setup.mcpServers),
   ...metaOf(setup)
 })
+
+/**
+ * The `mcpServers` of a v2 setup request. v2 requires a `type` on every
+ * transport and a unique `name` per server (an agent may refuse the whole
+ * request with `-32602` otherwise), and a stdio server's `command` must be an
+ * absolute path. gurt's own servers are all `type: 'http'`; anything that
+ * breaks those rules is left out rather than costing the session its setup,
+ * and of two servers with one name the first is kept.
+ */
+export function mcpServers(list: readonly unknown[]): unknown[] {
+  const out: unknown[] = []
+  const names = new Set<string>()
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const server = raw as Record<string, unknown>
+    const { type, name } = server
+    if (typeof type !== 'string' || !type || typeof name !== 'string' || names.has(name)) continue
+    if (type === 'stdio' && !(typeof server['command'] === 'string' && server['command'].startsWith('/'))) continue
+    names.add(name)
+    out.push(server)
+  }
+  return out
+}
 
 /** The text of a list of content blocks — what the timeline shows of them. */
 function textOf(blocks: readonly unknown[]): string {
@@ -137,29 +160,74 @@ export function commandsOf(list: readonly unknown[] | null | undefined): Command
 }
 
 /**
- * v2 config options in the v1 wire shape `sessions/modes.ts` normalizes: v2
+ * v2 config options in the v1 wire shape `sessions/modes.ts` normalizes. v2
  * renamed the option's `id` to `configId` and a select group's `group` to
- * `groupId`. Nothing else is touched (stage 3 owns config options proper).
+ * `groupId`, and its `type` is open. Read defensively, since gurt keys
+ * everything by these ids (a pick, a chip, `configValues`):
+ *
+ *  - an option without `configId`, `name` or `type`, or of a type gurt cannot
+ *    render (neither `select` nor `boolean`), is left out;
+ *  - ids must be unique, so of two options with one `configId`, two groups
+ *    with one `groupId`, or two values with one `value` (in one option,
+ *    across its groups too) the first is kept;
+ *  - a boolean's `currentValue` is a boolean, a select's a value id.
+ *
+ * Undefined when the agent reported no list at all ("keep what we had").
  */
 export function v1ConfigOptions(list: readonly unknown[] | null | undefined): unknown[] | undefined {
   if (!list) return undefined
-  return list.map((raw) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
-    const o = raw as Record<string, unknown>
-    const groups = o['options']
-    const options = Array.isArray(groups)
-      ? groups.map((g: unknown) => {
-          if (!g || typeof g !== 'object' || Array.isArray(g)) return g
-          const group = g as Record<string, unknown>
-          return 'groupId' in group && !('group' in group) ? { ...group, group: group['groupId'] } : group
-        })
-      : groups
-    return {
-      ...o,
-      ...(o['id'] === undefined && o['configId'] !== undefined ? { id: o['configId'] } : {}),
-      ...(options !== undefined ? { options } : {})
+  const out: unknown[] = []
+  const ids = new Set<string>()
+  for (const raw of list) {
+    const parsed = W.CONFIG_OPTION.safeParse(raw)
+    if (!parsed.success) continue
+    const o = parsed.data
+    if (ids.has(o.configId) || (o.type !== 'select' && o.type !== 'boolean')) continue
+    ids.add(o.configId)
+    const common = {
+      id: o.configId,
+      name: o.name,
+      ...(o.description ? { description: o.description } : {}),
+      ...(o.category ? { category: o.category } : {})
     }
-  })
+    if (o.type === 'boolean') {
+      out.push({ ...common, type: 'boolean', currentValue: o.currentValue === true })
+      continue
+    }
+    const values = new Set<string>()
+    const valueOf = (item: unknown): Record<string, unknown> | undefined => {
+      const v = W.CONFIG_SELECT_VALUE.safeParse(item)
+      if (!v.success || values.has(v.data.value)) return undefined
+      values.add(v.data.value)
+      return {
+        value: v.data.value,
+        ...(v.data.name ? { name: v.data.name } : {}),
+        ...(v.data.description ? { description: v.data.description } : {})
+      }
+    }
+    const groups = new Set<string>()
+    const options: unknown[] = []
+    for (const item of o.options ?? []) {
+      const group = W.CONFIG_SELECT_GROUP.safeParse(item)
+      if (group.success) {
+        if (groups.has(group.data.groupId)) continue
+        groups.add(group.data.groupId)
+        const inner = (group.data.options ?? []).map(valueOf).filter((v) => v !== undefined)
+        if (inner.length)
+          options.push({ group: group.data.groupId, ...(group.data.name ? { name: group.data.name } : {}), options: inner })
+        continue
+      }
+      const value = valueOf(item)
+      if (value) options.push(value)
+    }
+    out.push({
+      ...common,
+      type: 'select',
+      currentValue: typeof o.currentValue === 'string' ? o.currentValue : '',
+      options
+    })
+  }
+  return out
 }
 
 /** The v2 wire answer to a permission request (the same envelope as v1's). */
@@ -232,6 +300,15 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
   const textTail = new Map<string, boolean>()
   /** The plan each session shows (v2 may report several, gurt shows one). */
   const shownPlan = new Map<string, string>()
+  /** Each session's cost as its usage reports left it: `cost` is a patch
+   *  field (omitted = unchanged, `null` = cleared). */
+  const costs = new Map<string, { amount: number; currency: string }>()
+  /** Each compaction's status, by session and compaction: an update that
+   *  leaves `status` out leaves it as it was. */
+  const compactions = new Map<string, string>()
+  /** The permission requests still waiting for gurt's answer, by JSON-RPC id:
+   *  what `$/cancel_request` withdraws. */
+  const asking = new Map<string | number, AbortController>()
 
   /** The session gurt knows a (possibly nested) child by: its root. */
   const rootOf = (sessionId: string): string => {
@@ -398,13 +475,28 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       case 'usage_update': {
         const u = parseOrDrop(W.USAGE_UPDATE, raw, 'usage_update')
         if (!u) return other
+        // Patch fields: what the update leaves out stands as it was.
+        if (u.cost === null) costs.delete(sessionId)
+        else if (u.cost) costs.set(sessionId, u.cost)
+        const cost = costs.get(sessionId)
         return {
           type: 'usage',
           used: u.used,
           size: u.size,
-          ...(u._meta ? { meta: u._meta } : {}),
-          ...(u.cost ? { cost: u.cost } : {})
+          // The `_meta` patch itself: what it means to a kind is its plugin's
+          // to merge (`usageMeta`), over what the earlier reports said.
+          ...(u._meta !== undefined ? { meta: u._meta } : {}),
+          metaPatch: true,
+          ...(cost ? { cost } : {})
         }
+      }
+      case 'compaction_update': {
+        const u = parseOrDrop(W.COMPACTION_UPDATE, raw, 'compaction_update')
+        if (!u?.status) return other
+        const key = `${sessionId}\0${u.compactionId}`
+        if (compactions.get(key) === u.status) return other
+        compactions.set(key, u.status)
+        return { type: 'compaction', compactionId: u.compactionId, status: u.status }
       }
       case 'session_message':
       case 'session_message_chunk': {
@@ -457,27 +549,70 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     else sink.onEvent(sessionId, decodeVariant(sessionId, raw))
   })
 
-  peer.onRequest('session/request_permission', async (params) => {
+  peer.onRequest('session/request_permission', async (params, ctx) => {
     const p = parseOrDrop(W.PERMISSION_REQUEST, params, 'session/request_permission')
-    // A request we cannot read is one the user can never answer: refuse it.
-    if (!p) return permissionResult({ outcome: 'cancelled' })
+    // A request we cannot read, or one with no option to pick, is one the
+    // user can never answer: refuse it.
+    if (!p?.options.length) return permissionResult({ outcome: 'cancelled' })
     const options: PermissionOption[] = p.options.map((o) => ({
       optionId: o.optionId,
       name: o.name ?? o.optionId,
       ...(o.kind ? { kind: o.kind } : {})
     }))
-    // The tool call's own title first: it is what v1 titled the request with,
-    // and what a kind's `toolTitles` recognize (gurt's own MCP tools are
-    // allowed by it). v2's prompt `title` ("Allow …?") otherwise.
-    const title = p.subject?.toolCall?.title ?? p.title ?? p.subject?.command ?? undefined
-    // A child's request is answered on its root's timeline (its own id stays
-    // on the wire: the answer goes back on the request itself).
-    const answer = await sink.onPermission({
-      sessionId: rootOf(p.sessionId),
-      ...(title !== undefined ? { title } : {}),
-      options
-    })
-    return permissionResult(answer)
+    const root = rootOf(p.sessionId)
+    const subject = p.subject
+    const call = subject?.type === 'tool_call' ? subject.toolCall : undefined
+    // A tool call subject is applied to the stored call exactly like a
+    // `tool_call_update` (creating it when first seen), before the prompt.
+    // A child's calls are its placeholder's, as all its traffic is.
+    const raw = (params as { subject?: { toolCall?: unknown } }).subject?.toolCall
+    if (call && root === p.sessionId && raw && typeof raw === 'object')
+      sink.onEvent(root, decodeVariant(root, { ...raw, sessionUpdate: 'tool_call_update' }))
+    const command =
+      subject?.type === 'command' && subject.command
+        ? { type: 'command' as const, command: subject.command, ...(subject.cwd ? { cwd: subject.cwd } : {}) }
+        : undefined
+    // v2's own prompt title first; the call's, or the command, when the agent
+    // gave none (the spec requires one).
+    const title = p.title || call?.title || subject?.command || undefined
+    const withdrawn = new AbortController()
+    asking.set(ctx.id, withdrawn)
+    try {
+      // A child's request is answered on its root's timeline (its own id stays
+      // on the wire: the answer goes back on the request itself).
+      const answer = await sink.onPermission({
+        sessionId: root,
+        ...(title !== undefined ? { title } : {}),
+        ...(p.description ? { description: p.description } : {}),
+        ...(call
+          ? {
+              subject: {
+                type: 'tool_call' as const,
+                toolCallId: call.toolCallId,
+                ...(call.title ? { title: call.title } : {}),
+                ...(call.name ? { name: call.name } : {})
+              }
+            }
+          : command
+            ? { subject: command }
+            : {}),
+        modeless: true,
+        signal: withdrawn.signal,
+        options
+      })
+      // A withdrawn request is answered `cancelled`, whatever came after.
+      return permissionResult(withdrawn.signal.aborted ? { outcome: 'cancelled' } : answer)
+    } finally {
+      asking.delete(ctx.id)
+    }
+  })
+
+  // The agent no longer waits for one of its permission requests (it was
+  // cancelled, or settled another way): the prompt closes, and the request
+  // is answered `cancelled`.
+  peer.onNotification('$/cancel_request', (params) => {
+    const p = W.CANCEL_REQUEST.safeParse(params)
+    if (p.success) asking.get(p.data.requestId)?.abort()
   })
 
   return {
@@ -596,6 +731,9 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
 
     close(err) {
       turns.closeAll(err)
+      // Nobody is left to answer: every prompt still open closes.
+      for (const withdrawn of asking.values()) withdrawn.abort()
+      asking.clear()
       // The connection is gone: no child's last activity is confirmed any more.
       unconfirm([...parents.keys()])
       parents.clear()

@@ -153,3 +153,40 @@ export function nextModeId(
     return saved === modes.currentModeId ? undefined : saved
   return desiredModeId(info.autoAllow ?? true, modes, words)
 }
+
+/**
+ * The config option an agent session without modes (ACP v2) keeps its mode
+ * in: the select its kind's plugin names (`ModeWords.option`), as the session
+ * reports it. Undefined when the kind names none or the agent does not offer
+ * it — then nothing stands for a mode.
+ */
+export function modeOption(
+  configOptions: readonly SessionConfigOption[] | undefined,
+  words: Pick<ModeWords, 'option'> = PLAIN_MODES
+): SessionConfigOption | undefined {
+  if (!words.option) return undefined
+  const opt = configOptions?.find((o) => o.id === words.option)
+  return opt?.type === 'select' && opt.options?.length ? opt : undefined
+}
+
+/** A mode-like option's values as a mode list, so they are matched exactly as
+ *  ACP modes are (`nextModeId`). The values carry no kind: both adapters send
+ *  `_meta.kind` to JetBrains AIR clients only. */
+export function modesOfOption(opt: SessionConfigOption): SessionModes {
+  return {
+    currentModeId: typeof opt.currentValue === 'string' ? opt.currentValue : '',
+    availableModes: (opt.options ?? []).map((v) => ({ id: v.value, name: v.name }))
+  }
+}
+
+/** What picking a mode says about auto-allow: `true` for an auto(-accepting)
+ *  or blanket mode, `false` for a manual one, undefined for neither (plan,
+ *  read-only, …) — the preference then stays as it was. */
+export function autoAllowOfMode(
+  picked: Pick<SessionMode, 'id' | 'name'>,
+  words: ModeWords = PLAIN_MODES
+): boolean | undefined {
+  if (modeHas(picked, [...words.bypass, ...AUTO_WORDS])) return true
+  if (modeHas(picked, MANUAL_WORDS)) return false
+  return undefined
+}

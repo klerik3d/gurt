@@ -192,14 +192,44 @@ export const COMMANDS_UPDATE = z.looseObject({ availableCommands: LIST })
 
 export const CONFIG_OPTION_UPDATE = z.looseObject({ configOptions: LIST })
 
-/** Context-window accounting, as in v1. `cost` is a patch field in v2
- *  (omitted = unchanged, `null` = cleared); read here as v1 reads it. */
+/**
+ * One v2 `SessionConfigOption`. `configId` (v1: `id`), `name` and `type` carry
+ * its identity: an entry without them is skipped. `type` is open (`select`,
+ * `boolean`, or a future one gurt cannot render). A select's `options` are
+ * values, or groups of them (`groupId`, v1: `group`); items stay `unknown` so
+ * one malformed value is skipped, not the option.
+ */
+export const CONFIG_OPTION = z.looseObject({
+  configId: z.string(),
+  name: z.string(),
+  type: z.string(),
+  description: soft,
+  category: soft,
+  currentValue: z.unknown(),
+  options: LIST
+})
+
+/** A value of a select option. */
+export const CONFIG_SELECT_VALUE = z.looseObject({ value: z.string(), name: soft, description: soft })
+
+/** A group of a select option's values. */
+export const CONFIG_SELECT_GROUP = z.looseObject({ groupId: z.string(), name: soft, options: LIST })
+
+/** Context-window accounting, as in v1, with v2's patch fields: `cost`
+ *  omitted leaves the session's cost as it was, `null` clears it; `_meta`
+ *  patches by top-level key (a key `null` is removed, `_meta: null` clears
+ *  all). A malformed `cost` or `_meta` reads as omitted. */
 export const USAGE_UPDATE = z.looseObject({
   used: z.number(),
   size: z.number(),
   _meta: z.record(z.string(), z.unknown()).nullish().catch(undefined),
   cost: z.looseObject({ amount: z.number(), currency: z.string() }).nullish().catch(undefined)
 })
+
+/** `compaction_update`: an upsert keyed by `compactionId`. `status` is open
+ *  (`in_progress`, `completed`, `failed`, `cancelled`, …); omitted leaves the
+ *  compaction's status as it was. */
+export const COMPACTION_UPDATE = z.looseObject({ compactionId: z.string(), status: soft })
 
 /** `subagent_update`: announces (first time) or patches a child session. */
 export const SUBAGENT_UPDATE = z.looseObject({
@@ -220,18 +250,30 @@ export const SESSION_MESSAGE = z.looseObject({
 // session/request_permission
 // ---------------------------------------------------------------------------
 
-/** v2 asks with its own `title` (required, tolerated absent) and an optional
- *  `subject` — for a tool call, the same patch a `tool_call_update` carries. */
+/**
+ * v2 asks with its own `title` (required, tolerated absent), an optional
+ * `description`, and an optional `subject`, whose `type` is open: a
+ * `tool_call` carries the same patch a `tool_call_update` does (kept raw here:
+ * it is applied as one, `TOOL_CALL_UPDATE` reads it), a `command` the command
+ * line and the directory it would run in. At least one option is required;
+ * none reads as a request the user cannot answer.
+ */
 export const PERMISSION_REQUEST = z.looseObject({
   sessionId: z.string(),
   title: soft,
+  description: soft,
   subject: z
     .looseObject({
       type: soft,
-      toolCall: z.looseObject({ toolCallId: soft, title: soft }).nullish().catch(undefined),
-      command: soft
+      toolCall: z.looseObject({ toolCallId: z.string(), title: soft, name: soft }).nullish().catch(undefined),
+      command: soft,
+      cwd: soft
     })
     .nullish()
     .catch(undefined),
   options: z.array(z.looseObject({ optionId: z.string(), name: soft, kind: soft })).default([])
 })
+
+/** `$/cancel_request`: the sender withdraws a request it sent (here: the
+ *  agent, one of its permission requests), named by its JSON-RPC id. */
+export const CANCEL_REQUEST = z.looseObject({ requestId: z.union([z.string(), z.number()]) })

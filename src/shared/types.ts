@@ -718,15 +718,17 @@ export interface SessionInfo {
    *  `autoAllow` says only auto-or-manual, and deriving a mode from that bool
    *  is guesswork over an agent-defined list — it cannot tell claude-code's
    *  "Accept edits" from its "Auto". So the pick itself is persisted and
-   *  restored verbatim on every `session/new`/`session/load`; the derivation
+   *  restored verbatim on every `session/new`/`session/load` (in an ACP v2
+   *  session, which has no modes: the value of its mode-like config option,
+   *  `ModeVocabulary.configOption`); the derivation
    *  is only the fallback for a session that has never chosen one (or whose
    *  agent no longer offers it). Cleared when the draft's auto/manual chip is
    *  set again — that is the user re-choosing at the coarser level. */
   modeId?: string | undefined
   /** The ACP version picked for this session ("ACP v2 (preview)" on its
    *  Config tab, offered for kinds whose manifest sets `acpV2`). Absent = 1.
-   *  Editable only while a draft, fixed at start; copies carry it.
-   *  TODO(acp-v2 stage 2): nothing reads it yet — every session speaks v1. */
+   *  Editable only while a draft, fixed at start; copies carry it. The
+   *  version actually negotiated is the session's `acpSessionVersion`. */
   acpVersion?: 1 | 2
   state: SessionState
   /** MCP servers to attach when this session starts (empty/undefined = none). */
@@ -956,9 +958,11 @@ export interface ChatPermission {
   options: PermissionOption[]
   /** optionId picked by the user (or 'auto'/'cancelled'). */
   chosen?: string
-  /** What exactly is being confirmed, rendered by the host — set on gurt's own
-   *  confirmations (an operator's `apply_held`, docs/requirements-session-
-   *  operator.md §4.3), never on an agent's ACP permission request. */
+  /** What exactly is being confirmed, shown as text under the title: on
+   *  gurt's own confirmations (an operator's `apply_held`, docs/requirements-
+   *  session-operator.md §4.3) the host's account of it; on an ACP v2 request
+   *  what the agent names as its subject (the command and its cwd, or the
+   *  tool call) and why it asks. Never on a v1 request. */
   detail?: string
 }
 
@@ -1207,6 +1211,10 @@ export interface SessionSnapshot {
    *  included). */
   acpSessionVersion?: 2 | undefined
   modes?: SessionModes | undefined
+  /** The agent session has no modes (ACP v2, or a draft that will start on
+   *  it): no mode picker, and its mode-like state is one of its
+   *  `configOptions` (`category: 'mode'`), shown like the others. */
+  modeless?: true | undefined
   plan?: PlanEntry[] | undefined
   commands?: CommandInfo[] | undefined
   /** Live agent-reported config selectors (model, effort, …). */

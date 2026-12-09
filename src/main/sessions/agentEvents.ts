@@ -14,13 +14,14 @@ import {
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
+import type { LivePlanState } from '../../shared/agentPlugin'
 import type { AcpToolContent } from '../acp'
 import type { AgentEvent, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
 import { logPhase } from '../provision'
-import { normalizeConfigOptions } from './modes'
+import { modeOption, normalizeConfigOptions } from './modes'
 import { isTerminalToolStatus, roleSettlesTurns } from './pure'
 import { assertProposalFits, contractToolFor } from './turnContract'
 import type { RpmTools } from '../../rpm/main'
@@ -269,20 +270,47 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       const agent = s.info.agent
       const usageMeta = agent ? agentMain(mgr.agentKinds.get(agent))?.usageMeta : undefined
       if (agent && usageMeta) {
-        // Plan state some adapters attach to their usage reports.
-        const state = usageMeta(u.meta)
-        if (state.rejected && s.busy) s.turnRejected = true
-        if (state.windows.length || state.overage !== undefined || state.rejected !== undefined)
-          mgr.bus.emit('agent.planUsage', { agent, ...state })
+        // Plan state some adapters attach to their usage reports. Where the
+        // reports patch each other (v2), the plugin merges this one into what
+        // the session's earlier ones said; returning that state unchanged
+        // means the patch said nothing about the plan — nothing to act on.
+        const prev = u.metaPatch ? (s.planState ?? { windows: [] }) : undefined
+        const state = usageMeta(u.metaPatch ? u.meta : (u.meta ?? undefined), prev)
+        // What this report itself says, read on its own: only a refusal it
+        // states is this turn's — the merged state keeps an earlier turn's.
+        const own = u.metaPatch ? usageMeta(u.meta, undefined) : state
+        if (u.metaPatch) s.planState = state
+        // A report stating a refusal marks the turn even when the merged
+        // state already held one (the same refusal, restated).
+        if (own.rejected && s.busy) s.turnRejected = true
+        if (state !== prev) {
+          if (!planSays(state) && prev && planSays(prev))
+            // Cleared (`null`): what the session's reports had told the plan
+            // store is withdrawn there too.
+            mgr.bus.emit('agent.planUsageCleared', { agent, ...prev })
+          else if (planSays(state)) mgr.bus.emit('agent.planUsage', { agent, ...state })
+        }
       }
       s.usage = { used: u.used, size: u.size, ...(u.cost ? { cost: u.cost } : {}) }
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
+      break
+    }
+    case 'compaction': {
+      // The agent compacted the conversation (v2): worth a line once it is
+      // over, since everything after it reads a summary of what came before.
+      const text =
+        ev.status === 'completed' ? 'context compacted' : ev.status === 'failed' ? 'context compaction failed' : undefined
+      if (text) mgr.push(s, { kind: 'system', text })
       break
     }
     default:
       break // `other` — nothing gurt shows
   }
 }
+
+/** Whether a plan state says anything the plan store keeps. */
+const planSays = (p: LivePlanState): boolean =>
+  p.windows.length > 0 || p.overage !== undefined || p.rejected !== undefined
 
 /** Cap on a tool call's preview built from streamed content chunks (v2). */
 const TOOL_DETAIL_MAX = 4000
@@ -314,8 +342,32 @@ const subagentStatus = (state: string): string =>
         ? 'unknown'
         : 'in_progress'
 
-/** Permission requests are always interactive — use session modes (e.g. a
- *  bypass/accept-edits mode) to reduce how often the agent asks. */
+/** What a permission prompt shows under its title: what the agent says the
+ *  request is about (v2) — the command and where it would run, or the tool
+ *  call's own title when the prompt has a title of its own — and why it asks.
+ *  Agent text, shown as text. Undefined when there is nothing beyond the title. */
+export function permissionDetail(req: PermissionRequest): string | undefined {
+  const lines: string[] = []
+  const sub = req.subject
+  if (sub?.type === 'command') {
+    lines.push(`$ ${sub.command}`)
+    if (sub.cwd) lines.push(`in ${sub.cwd}`)
+  } else if (sub?.title && sub.title !== req.title) {
+    lines.push(sub.title)
+  }
+  if (req.description) lines.push(req.description)
+  return lines.length ? lines.join('\n') : undefined
+}
+
+/** The option that says "yes, this once" — or any yes. */
+const allowOption = (options: PermissionRequest['options']): string | undefined =>
+  (options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind?.startsWith('allow')))?.optionId
+
+/** Permission requests are interactive — use session modes (e.g. a
+ *  bypass/accept-edits mode) to reduce how often the agent asks. Two kinds
+ *  are answered without asking: gurt's own tools, and — in an auto-allowing
+ *  session whose agent has neither modes nor a mode-like option to put it
+ *  in — every request. */
 export function onPermission(mgr: AgentEventsCtx, req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer> {
   const s = mgr.bySessionId(req.sessionId)
   const options = req.options
@@ -327,19 +379,48 @@ export function onPermission(mgr: AgentEventsCtx, req: PermissionRequest): Permi
   // to launch — that launch *is* the approval step, so a permission prompt
   // here is pure friction (and a walked-away session would hang on it).
   // Always allow, no timeline entry. Recognized by the session's agent's own
-  // MCP tool-title format (its plugin's `toolTitles`).
-  if (mcpToolOf(title, mgr.vocabulary(s).toolTitles)?.server === 'gurt') {
-    const allow =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind?.startsWith('allow'))
-    if (allow) return { outcome: 'selected', optionId: allow.optionId }
+  // MCP tool-title format (its plugin's `toolTitles`), on the tool's name or
+  // the call's title where the request names its tool call (v2), else on the
+  // request's title.
+  const vocabulary = mgr.vocabulary(s)
+  const sub = req.subject?.type === 'tool_call' ? req.subject : undefined
+  const named = [sub?.name, sub?.title, req.title].filter((t): t is string => !!t)
+  if (named.some((t) => mcpToolOf(t, vocabulary.toolTitles)?.server === 'gurt')) {
+    const allow = allowOption(options)
+    if (allow) return { outcome: 'selected', optionId: allow }
   }
 
-  const entry = mgr.push(s, { kind: 'permission', title, options })
+  // Auto-allow without a mode to carry it (plan decision 9): the agent asks
+  // because it cannot be told not to, so gurt says yes for the user — as
+  // quietly as an auto mode would have let the call through.
+  if (req.modeless && (s.info.autoAllow ?? true) && !modeOption(s.configOptions, vocabulary.modes)) {
+    const allow = allowOption(options)
+    if (allow) return { outcome: 'selected', optionId: allow }
+  }
+
+  const detail = permissionDetail(req)
+  const entry = mgr.push(s, { kind: 'permission', title, options, ...(detail ? { detail } : {}) })
   return new Promise((resolve) => {
-    s.pendingPermissions.set(entry.id, resolve)
+    const settle = (answer: PermissionAnswer): void => {
+      req.signal?.removeEventListener('abort', withdrawn)
+      resolve(answer)
+    }
+    // The agent withdrew the request (v2 `$/cancel_request`), or the
+    // connection is gone: the prompt closes as unanswered.
+    const withdrawn = (): void => {
+      if (s.pendingPermissions.get(entry.id) !== settle) return
+      s.pendingPermissions.delete(entry.id)
+      mgr.append(s, { type: 'patch', id: entry.id, patch: { chosen: 'cancelled' } })
+      settle({ outcome: 'cancelled' })
+      if (s.pendingPermissions.size === 0)
+        mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: false })
+      mgr.bus.emit('session.changed', { sessionId: s.info.id })
+    }
+    s.pendingPermissions.set(entry.id, settle)
     if (s.pendingPermissions.size === 1)
       mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
+    if (req.signal?.aborted) withdrawn()
+    else req.signal?.addEventListener('abort', withdrawn, { once: true })
   })
 }
 
