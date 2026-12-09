@@ -2,7 +2,7 @@ export { relativeTime } from '../../shared/time'
 
 /** Wall clock since something started: `12s`, `1:05`, `1:02:03`. Shown where a
  *  live row has no better progress signal than the time it has been up. */
-export function elapsedClock(seconds: number): string {
+function elapsedClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds))
   const pad = (n: number): string => String(n).padStart(2, '0')
   if (s < 60) return `${s}s`
