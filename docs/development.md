@@ -116,7 +116,13 @@ deb/sudo path above — always test through the actual `.AppImage` file.
 ## Code conventions
 
 **Catch bindings.** The catch binding is `e`; use `catch {` when it is unused. Decision, do not flip back.
-Check (prints nothing when clean): `git grep -nE "catch \((err|error)\)" -- src`
+The one exception: a catch block where an outer `e` is already in scope keeps `catch (err)`, so it does not shadow
+that `e`. This applies to the step-runner methods of the process managers, which take the step entry as a parameter `e`
+(`runCheck`, `runReview` and `sendExecutor` in `src/rpm/main/engine.ts`; `runCommit`, `runPush`, `runOpenPr`, `runRerun`,
+`runFix`, `runForgeUpdate`, `runLocalUpdate`, `runReset`, `runForgeMerge` and `runLocalMerge` in
+`src/dpm/main/engine.ts`).
+Check: `git grep -nE "catch \((err|error)\)" -- src packages scripts`. When clean it prints only matches in those
+methods of `src/rpm/main/engine.ts` and `src/dpm/main/engine.ts`.
 
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 
