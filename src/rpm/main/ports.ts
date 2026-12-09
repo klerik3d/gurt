@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, FileChange, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CheckRun, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -11,6 +11,9 @@ export interface RpmPorts {
   check: CheckPort
   notify: NotifyPort
   store: StorePort
+  /** The forge, through the github MCP server (requirements-rpm-review-entry §8). Optional: without it
+   *  a review entry diffs against the local `origin/<branch>` as it is. */
+  forge?: ForgePort
 }
 
 // --- §4.1 SessionsPort — the session manager -------------------------------------
@@ -28,6 +31,8 @@ export interface SessionFacts {
   planHoldUntil?: string
   /** An RPM reviewer: its executor and the step key it was created for (task 8: `submit_review` finds its run by it). */
   reviewerOf?: { executor: string; key: string }
+  /** The draft's first message (`SessionInfo.startPrompt`): a review entry's goal (requirements-rpm-review-entry §3). */
+  startPrompt?: string
 }
 
 /** Lives in rpm/core (task 8) so src/shared can take it without pulling node-side rpm/main into the renderer's typecheck. */
@@ -61,6 +66,9 @@ export interface SessionsPort {
   onDeleted(fn: (id: string) => void): () => void
   /** A draft was copied (Duplicate/Recreate): RPM copies the config. */
   onCopied(fn: (from: string, to: string) => void): () => void
+  /** A review-entry executor started without running its first message (requirements-rpm-review-entry §6.2):
+   *  RPM opens the run. Emitted after the started session is on disk. */
+  onEntry(fn: (sessionId: string) => void): () => void
 
   /** A host message to the executor. Queued like a typed one, not a user action.
    *  Shows in chat as `line`. Idempotent by key. */
@@ -98,6 +106,19 @@ export interface SessionsPort {
 
 export interface GitPort {
   trees(ws: string, task: string, repos: string[]): Promise<RepoTree[]>
+  /** The branch `origin/HEAD` points at in the clone, else `main` (requirements-rpm-review-entry §6.3). */
+  defaultBranch(ws: string, task: string, repo: string): Promise<string>
+  /**
+   * The review entry's base (§6.3): `merge-base origin/<branch> HEAD`. An unborn HEAD gives the empty
+   * tree (`empty: true`, its id in `commit`); a missing `origin/<branch>` or no common history, an error.
+   */
+  mergeBase(ws: string, task: string, repo: string, branch: string): Promise<{ commit: string; empty?: true } | { error: string }>
+  /**
+   * `merge-base --is-ancestor <commit> HEAD` (requirements-rpm-review-entry §11): is the commit still in the
+   * branch's history? Undefined = not applicable: an unborn HEAD, or a commit the clone does not have as one
+   * (the empty tree). Never throws for those.
+   */
+  isAncestor(ws: string, task: string, repo: string, commit: string): Promise<boolean | undefined>
   /** Diff of the working tree (untracked files included) against the base commit. Cut to maxChars per repo. */
   diff(
     ws: string,
@@ -122,7 +143,42 @@ export interface CheckPort {
 }
 
 export interface NotifyPort {
-  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' } }): void
+  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' | 'executor' } }): void
+}
+
+/** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */
+export interface ForgePort {
+  /**
+   * The PR field, read once at the start (requirements-rpm-review-entry §8.1): parse `input` — `#123` or `123`
+   * (the PR of `repos[0]`), or a PR URL that must name one of `repos` — and read the PR through
+   * `get_pull_request`. An error for: a local repo, a URL that names none of `repos`, a PR that is not open,
+   * a PR from a fork, and any read error. Never throws.
+   */
+  readPr(ws: string, task: string, input: string, repos: string[]): Promise<PrRead | { error: string; refused?: true }>
+  /** Fetch one branch of origin into `origin/<branch>`, with the repo's credentials (§6.3). `missing`: origin
+   *  answered that it has no such branch (not a fetch that failed on the way). Never throws. */
+  refreshBase(ws: string, task: string, repo: string, branch: string): Promise<{ ok: boolean; detail?: string; missing?: true }>
+  /**
+   * The PR's review comments to import (requirements-rpm-review-entry §8.3), through `list_review_threads`:
+   * the threads that are not resolved, not outdated, and opened by a human (not a bot), and each human
+   * reviewer's latest opinionated review, when it requested changes (no thread, no file). A thread on a deleted
+   * line has no `line` (it is no line of the head) and gives `baseLine`. Never throws.
+   */
+  reviewThreads(ws: string, task: string, pr: PrRef): Promise<ImportedThread[] | { error: string }>
+  /** The PR's state (`OPEN`, `CLOSED`, `MERGED`) and head commit now, re-read before publishing (§8.2).
+   *  Never throws. */
+  prHead(ws: string, task: string, pr: PrRef): Promise<{ state: string; headOid: string } | { error: string }>
+  /** Post a GitHub review with event COMMENT (§8.2). `unprocessable`: GitHub refused it with HTTP 422 (a
+   *  comment on a line outside the PR's diff). Never throws. */
+  publishReview(ws: string, task: string, pr: PrRef, review: PublishBody): Promise<{ url?: string } | { error: string; unprocessable?: true }>
+}
+
+/** A GitHub review as `publishReview` posts it (§8.2). */
+export interface PublishBody {
+  /** The PR's head commit now: the commit the inline comments' lines belong to. */
+  commitId: string
+  body: string
+  comments: PublishComment[]
 }
 
 export interface StorePort {

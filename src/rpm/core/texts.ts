@@ -10,7 +10,7 @@
 //   the last comments of the reviewer and yours, your notes. Never the
 //   threshold. On a red check — only the check's output.
 import { allowedReplies, ownerOf } from './machine'
-import type { CheckRun, Finding, FindingState, HistoryItem, ReplyAct, ReviewerInput, RunState } from './model'
+import type { CheckRun, Finding, FindingState, HistoryItem, PrRead, ReplyAct, ReviewerInput, RunBase, RunState } from './model'
 
 // --- shared pieces ------------------------------------------------------------------
 
@@ -49,6 +49,8 @@ function historyLine(h: HistoryItem): string | undefined {
   else if (h.by === 'reviewer') what = h.to === 'closed' || h.to === 'rejected' || h.to === 'deferred' ? 'accepted' : 'not accepted'
   else if (h.by === 'you') what = h.to === 'must' ? 'verdict: must do' : h.to === 'rejected' ? 'verdict: reject' : 'verdict: defer'
   else if (h.by === 'executor' && h.to) what = ACT_WORDS[h.to as ReplyAct] ?? h.to
+  // A PR review comment brought in as a finding (requirements-rpm-review-entry §4.4): the comment names its author.
+  else if (h.by === 'rpm' && h.from === undefined && h.to === 'must') return `  - imported from the PR review: the user requires a fix${h.comment ? ` — ${JSON.stringify(h.comment)}` : ''}`
   else return undefined
   return `  - ${who}: ${what}${h.comment ? ` — ${JSON.stringify(h.comment)}` : ''}`
 }
@@ -73,6 +75,16 @@ export function reviewerPrompt(run: RunState, input: ReviewerInput): string {
   out.push(input.task.length ? input.task.map((t) => t.trim()).join('\n\n---\n\n') : '(the user gave no text — judge the change by itself)')
 
   out.push('', '## Changes', '')
+  // A review entry (requirements-rpm-review-entry §7.1): the diff is a whole branch, not one edit.
+  for (const a of input.against ?? []) {
+    const repo = (input.against?.length ?? 0) > 1 ? `${a.repo}: ` : ''
+    out.push(
+      a.ref
+        ? `${repo}Changes on \`${a.head}\` against \`${a.ref}\` (merge-base \`${a.commit.slice(0, 7)}\`).`
+        : `${repo}Everything on \`${a.head}\`: the repository has no commit yet.`
+    )
+  }
+  if (input.against?.length) out.push('')
   if (input.diffs.length === 0) out.push('No changes.', '')
   for (const d of input.diffs) {
     out.push(`### ${d.repo} (/workspaces/${d.repo})`, '')
@@ -137,10 +149,30 @@ export function reviewerPrompt(run: RunState, input: ReviewerInput): string {
   return out.join('\n')
 }
 
+/**
+ * A review entry's goal with its pull request (requirements-rpm-review-entry §7.1): the user's text, then
+ * the PR's title and description. Fixed in `start.goal` when the run opens. The description is the PR
+ * author's text, not the user's, and says so.
+ */
+export function prGoal(goal: string, pr: Pick<PrRead, 'number' | 'title' | 'owner' | 'name' | 'base' | 'head' | 'body'>): string {
+  const body = pr.body.trim()
+  const block = [
+    '---',
+    `Pull request #${pr.number}: ${pr.title} (${pr.owner}/${pr.name}, ${pr.base} ← ${pr.head})`,
+    ...(body ? ["The PR's description, as its author wrote it:", body] : ['(the PR has no description)'])
+  ].join('\n')
+  return goal.trim() ? `${goal.trim()}\n\n${block}` : block
+}
+
 // --- executor ------------------------------------------------------------------------
 
 function lastComment(run: RunState, id: string, by: 'reviewer' | 'you'): string | undefined {
   return [...(run.history[id] ?? [])].reverse().find((h) => h.by === by && h.comment)?.comment
+}
+
+/** Where an imported finding came from, with the thread's replies (the import's history comment). */
+function imported(run: RunState, id: string): string | undefined {
+  return run.history[id]?.find((h) => h.by === 'rpm' && h.from === undefined && h.to === 'must')?.comment
 }
 
 const ASK: Partial<Record<FindingState, string>> = {
@@ -156,11 +188,39 @@ const ACT_HELP: Record<ReplyAct, string> = {
   documented: 'documented — you wrote it down where asked'
 }
 
-export function executorMessage(run: RunState, items: string[], notes: string[]): string {
+/**
+ * The task of a review-entry run, for the executor's first RPM message
+ * (requirements-rpm-review-entry §7.2): it did not do the work and has seen
+ * nothing yet. `branch` is the branch the executor continues on (the scope).
+ */
+export interface Brief {
+  goal: string
+  base: RunBase[]
+  branch: string
+}
+
+/** What a base is, in words: `origin/main`, else its short commit; the empty tree for an unborn repo. */
+const baseWords = (b: RunBase): string => (b.from === 'empty' ? 'nothing (a repository with no commit yet)' : `\`${b.ref ?? b.commit.slice(0, 7)}\``)
+
+function briefLines(b: Brief): string[] {
+  const one = new Set(b.base.map(baseWords)).size === 1
+  const against = one && b.base[0] ? baseWords(b.base[0]) : b.base.map((x) => `${baseWords(x)} in ${x.repo}`).join(', ')
+  return [
+    'The task (from the user):',
+    '',
+    b.goal.trim() || '(no text: judge the branch by itself)',
+    '',
+    `The branch's changes against ${against} are under review; you continue on \`${b.branch}\`.`,
+    ''
+  ]
+}
+
+export function executorMessage(run: RunState, items: string[], notes: string[], brief?: Brief): string {
   const mine = items
     .map((id) => run.findings.find((f) => f.id === id))
     .filter((f): f is Finding => !!f && ownerOf(f.state) === 'executor')
   const out: string[] = []
+  if (brief) out.push(...briefLines(brief))
   out.push('gurt review: work on these findings.', '')
   for (const f of mine) {
     out.push(`${f.id} · ${f.severity}${where(f)}`, quote(f.claim), `  Scenario: ${f.scenario}`)
@@ -169,6 +229,8 @@ export function executorMessage(run: RunState, items: string[], notes: string[])
     if (r) out.push(`  Reviewer: ${JSON.stringify(r)}`)
     const y = lastComment(run, f.id, 'you')
     if (y) out.push(`  User: ${JSON.stringify(y)}`)
+    const pr = imported(run, f.id)
+    if (pr) out.push(`  From the PR review: ${JSON.stringify(pr)}`)
     out.push('')
   }
   if (notes.length) {
@@ -200,8 +262,9 @@ function checkOutput(runs: CheckRun[]): string {
 
 // Notes are not in it: they wait in pendingNotes (fold keeps them over 3в
 // steps) until the next executorMessage.
-export function checkMessage(runs: CheckRun[]): string {
+export function checkMessage(runs: CheckRun[], brief?: Brief): string {
   return [
+    ...(brief ? briefLines(brief) : []),
     'gurt review: the check failed. Make it pass — nothing else for now.',
     '',
     checkOutput(runs),

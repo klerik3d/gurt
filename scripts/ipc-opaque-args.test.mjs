@@ -190,6 +190,9 @@ const SAFE_ARGS = new Set([
   'rpmOverview',
   'rpmSetConfig',
   'rpmCommand',
+  // The review entry's choice: an id and 'fix' | 'review'.
+  'rpmEntry',
+  'rpmSetEntry',
   // DPM: a session id, scope/repo names, a delivery number, a queue item
   // (`<task>#<n>`), a position, a flag, a settings patch of booleans and a
   // count. Approval and command comments are opaque.
@@ -203,6 +206,8 @@ const SAFE_ARGS = new Set([
   'dpmOverview',
   'dpmQueueMove',
   'dpmQueuePause',
+  // Publishing: an id, a run number and which findings ('must' | 'open'); the texts are built in main.
+  'rpmPublish',
   'envBuildImage',
   // Session and container lifecycle: a session id, sometimes an option id.
   'stopContainer',

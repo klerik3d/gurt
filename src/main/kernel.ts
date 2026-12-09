@@ -44,7 +44,7 @@ import { createWatchers, type WatcherManager } from './watchers'
 import type { PollerClock } from './watchPoller'
 import { createRpm, type Rpm } from '../rpm/main'
 import { catchUpRun, catchUpState, type CatchUpDeps } from './catchUp'
-import { createCheckPort, createGitPort, createNotifyPort, createSessionsPort, createStorePort } from './rpmPorts'
+import { createCheckPort, createForgePort, createGitPort, createNotifyPort, createSessionsPort, createStorePort } from './rpmPorts'
 import { createDpm, type Dpm } from '../dpm/main'
 import {
   createDpmForgePort,
@@ -411,9 +411,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     git: createGitPort(),
     check: createCheckPort(containers, sessions),
     notify: createNotifyPort(notifications),
-    store: createStorePort()
+    store: createStorePort(),
+    forge: createForgePort()
   })
   sessions.setRpmTools(rpm.tools)
+  sessions.setRpmEntryOf((id) => rpm.entryOf(id))
+  sessions.setRpmCopyProblem((id) => rpm.copyProblem(id))
   notifications.setQuiets((id) => rpm.quiets(id))
   // The executor's mark follows its run: check/review going on around an idle
   // session is work, not idleness (`SessionInfo.flow`).

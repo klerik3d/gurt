@@ -2,12 +2,14 @@
 // (verdict, severity, note, command, config), the reads (runs, state, marks),
 // what other parts of the app ask (owns, quiets, stepRunning), the model tools,
 // and the engine (engine.ts): subscriptions, steps, recovery.
+import { randomUUID } from 'node:crypto'
 import {
   fold,
   move,
   view,
   type ChatRef,
   type Entry,
+  type EntryChoice,
   type EntryOf,
   type HistoryItem,
   type ReviewMark,
@@ -168,12 +170,54 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         }
         const next: RpmConfig = { ...cur, ...patch, ...(reviewer && { reviewer }) }
         await journals.writeConfig(executor, next)
+        // Review off on a draft hides the Start switch (requirements-rpm-review-entry §9.1): a *review* left
+        // in entry.json must not swallow the first message, so the choice goes back to *fix*. Once the draft
+        // has left (queued, starting), the choice stands and the start refuses with a line (§6.1 step 2).
+        const entry = journals.entry(executor)
+        if (patch.enabled === false && entry?.start === 'review' && !entry.consumed && ports.sessions.info(executor)?.state === 'draft') {
+          await journals.writeEntry(executor, { ...entry, start: 'fix' })
+        }
         const live = journals.live(executor)
         if (live) await journals.append(executor, live.rec, { by: 'you', kind: 'config', patch: { ...patch, ...(reviewer && { reviewer }) } })
         else journals.emit(executor, journals.last(executor)?.n ?? 0)
       })
       // A patch is your entry: at a boundary it is acted on now (e.g. `end disabled`).
       await engine.boundary(executor)
+    },
+    entry(executor) {
+      if (ports.sessions.info(executor)?.role !== 'executor') return undefined
+      return journals.entry(executor)
+    },
+    async setEntry(executor, patch) {
+      const f = ports.sessions.info(executor)
+      if (f?.role !== 'executor') throw new Error('Only an executor chooses how its review starts.')
+      if (f.state !== 'draft') throw new Error('The entry is chosen on the draft, before it runs.')
+      if (!patch || typeof patch !== 'object') throw new Error('start must be "fix" or "review".')
+      if (patch.start !== undefined && patch.start !== 'fix' && patch.start !== 'review') throw new Error('start must be "fix" or "review".')
+      if (patch.pr !== undefined && (typeof patch.pr !== 'string' || patch.pr.length > 2000)) throw new Error('The pull request is a URL or #number.')
+      if (patch.start === undefined && patch.pr === undefined) throw new Error('start must be "fix" or "review".')
+      await journals.serial(executor, async () => {
+        const cur = journals.entry(executor)
+        // A draft's choice is not consumed yet; a fresh id each time it becomes 'review' is not needed.
+        // Without `pr` the PR field stays as it was. The PR is read once, at the start (§8.1).
+        const next: EntryChoice = { ...cur, id: cur?.id ?? randomUUID(), start: patch.start ?? cur?.start ?? 'review' }
+        if (patch.pr !== undefined) {
+          const pr = patch.pr.trim()
+          if (pr) next.pr = pr
+          else delete next.pr
+        }
+        await journals.writeEntry(executor, next)
+        journals.emit(executor, journals.last(executor)?.n ?? 0)
+      })
+    },
+    copyProblem: (sessionId) => engine.copyProblem(sessionId),
+    entryOf(sessionId) {
+      // The manager asks this at the start (requirements-rpm-review-entry §6.2): a review entry skips the
+      // first message, whether review is still on or not — with it off, `openReview` refuses with a line
+      // (§6.1 step 2) and the goal never becomes a task. A draft's choice is reset by `setConfig` instead.
+      if (ports.sessions.info(sessionId)?.role !== 'executor') return undefined
+      const e = journals.entry(sessionId)
+      return e?.start === 'review' && !e.consumed ? e.id : undefined
     },
     verdict: (executor, id, to: VerdictTo, comment) =>
       yours(executor, (run) => {
@@ -197,6 +241,8 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         return { by: 'you', kind: 'note', text: t }
       }),
     command: (executor, cmd: RpmCommand) =>
+      // Re-base computes the new bases (git, the forge) before anything is journaled: the engine's own write.
+      cmd === 'rebase' ? engine.rebase(executor) :
       yours(executor, (run) => {
         if (cmd === 'pause' && run.paused) throw new Error('The run is already paused.')
         // Resume is also Continue on a call (t3v2 §12, t2v3 B): like any entry of yours it lifts
@@ -206,6 +252,12 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         if (cmd === 'skip-check' && !canSkipCheck(run)) throw new Error('There is no running or failed check to skip.')
         return { by: 'you', kind: 'command', cmd }
       }),
+    publish(executor, run, opts) {
+      const which = opts?.findings ?? 'must'
+      if (which !== 'must' && which !== 'open') return Promise.reject(new Error('findings must be "must" or "open".'))
+      if (!Number.isInteger(run)) return Promise.reject(new Error('run must be a run number.'))
+      return engine.publish(executor, run, which)
+    },
 
     tools: createTools(ports, journals),
     owns: (id) => ports.sessions.info(id)?.role === 'reviewer' || liveFor(id),
@@ -254,6 +306,9 @@ function checkPatch(patch: Partial<RpmConfig>): void {
         break
       case 'reviews':
         if (!REVIEWS.includes(v as number)) throw new Error(`reviews must be one of ${REVIEWS.join(', ')}.`)
+        break
+      case 'afterReview':
+        if (v !== 'continue' && v !== 'hold') throw new Error('afterReview must be "continue" or "hold".')
         break
       case 'reviewer': {
         const r = v as RpmConfig['reviewer']
