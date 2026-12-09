@@ -5320,7 +5320,7 @@ button.chip-x {
   width: auto;
 }
 .sel-list-off {
-  opacity: 0.5;
+  opacity: var(--op-disabled);
 }
 
 /* Watchers (docs/requirements-watchers.md §12): the settings phrase sits above
