@@ -245,6 +245,14 @@ body {
   flex: none;
   background: var(--dot);
 }
+.dot-md {
+  width: 7px;
+  height: 7px;
+}
+.dot-sm {
+  width: 6px;
+  height: 6px;
+}
 .dot-green {
   --dot: var(--green);
 }
