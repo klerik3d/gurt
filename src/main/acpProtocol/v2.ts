@@ -14,6 +14,10 @@
 //    view: each child becomes one placeholder on its root session's timeline.
 //  - No modes (config options only), no client `fs/*` / `terminal/*`, and no
 //    `session/load` — `session/resume`, here without replay.
+//  - Background work. A session may keep work running while it is idle
+//    (`state_update.background`); `session/cancel` leaves it running, so it
+//    is stopped item by item (`tool_call/cancel`, `terminal/cancel`, a
+//    child's `session/cancel`) where the agent advertises `cancel`.
 //
 // This module is only ever built after a successful v2 `initialize` (see
 // `negotiate.ts`), so it installs its handlers on a peer that already speaks v2.
@@ -27,6 +31,7 @@ import { TurnSignal, type OpenTurn } from './turnSignal'
 import type {
   AcpProtocol,
   AgentEvent,
+  BackgroundWork,
   PermissionAnswer,
   ProtocolCapabilities,
   ProtocolSink,
@@ -281,9 +286,10 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     ...(prompt
       ? { prompt: { image: prompt.image, audio: prompt.audio, embeddedContext: prompt.embeddedContext } }
       : {}),
-    // A v2 fork is not wired up yet: rewind falls back to a new session plus
-    // the rewound conversation as a preface (the v1 path without fork).
-    fork: false,
+    // `session/fork` is UNSTABLE in the Preview; both pinned adapters
+    // advertise and serve it. Without it a v2 session cannot be rewound
+    // (plan decision 10: no `session/new` + preface emulation in v2).
+    fork: session?.fork === true,
     modes: false,
     clientFs: false,
     clientTerminal: false,
@@ -309,6 +315,12 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
   /** The permission requests still waiting for gurt's answer, by JSON-RPC id:
    *  what `$/cancel_request` withdraws. */
   const asking = new Map<string | number, AbortController>()
+  /** Each session's latest `background` list, as reported (absent: none
+   *  reported). What `stopBackground` stops. */
+  const backgrounds = new Map<string, BackgroundWork[]>()
+  /** The entities that currently advertise `cancel`: tool calls and terminals
+   *  by session and id, children by their session id. */
+  const cancellable = new Set<string>()
 
   /** The session gurt knows a (possibly nested) child by: its root. */
   const rootOf = (sessionId: string): string => {
@@ -366,6 +378,7 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
   const announce = (parent: string, u: ReturnType<typeof W.SUBAGENT_UPDATE.parse>): void => {
     if (u.sessionId === parent || rootOf(parent) === u.sessionId) return // no cycles
     parents.set(u.sessionId, parent)
+    noteControls(`child\0${u.sessionId}`, u.capabilities, false)
     if (u.state?.state) states.set(u.sessionId, u.state.state)
     sink.onEvent(rootOf(parent), {
       type: 'subagent',
@@ -385,6 +398,32 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       if (state === 'idle') continue
       sink.onEvent(rootOf(child), { type: 'subagent', childSessionId: child, state: 'unknown' })
     }
+  }
+
+  /** A `background` list as gurt keeps it: each item's kind and the id of
+   *  the entity it names. An unreadable item is still running work. */
+  const backgroundOf = (list: readonly unknown[]): BackgroundWork[] =>
+    list.map((raw) => {
+      const p = W.BACKGROUND_WORK.safeParse(raw)
+      const item = p.success ? p.data : {}
+      const kind = ('type' in item && item.type) || 'other'
+      const id =
+        kind === 'terminal'
+          ? item.terminalId
+          : kind === 'tool_call'
+            ? item.toolCallId
+            : kind === 'subagent'
+              ? item.sessionId
+              : undefined
+      return { kind, ...(id ? { id } : {}) }
+    })
+
+  /** Record what an update says about an entity's `cancel` control (patch
+   *  semantics: omitted keeps it, `null` or an object without it clears it).
+   *  A final status or an exit ends it: there is nothing left to stop. */
+  const noteControls = (key: string, controls: { cancel: boolean } | null | undefined, over: boolean): void => {
+    if (over || controls === null || (controls && !controls.cancel)) cancellable.delete(key)
+    else if (controls?.cancel) cancellable.add(key)
   }
 
   /** One update of a root session (not a child's), as an internal event. */
@@ -421,8 +460,10 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         if (!u) return other
         const content = u.content !== undefined ? toolContent(u.content ?? []) : undefined
         const key = `${sessionId}\0${u.toolCallId}`
+        const final = u.status === 'completed' || u.status === 'failed' || u.status === 'cancelled'
+        noteControls(`tool\0${key}`, u.capabilities, final)
         if (content) textTail.set(key, isText(content.at(-1)))
-        if (u.status === 'completed' || u.status === 'failed' || u.status === 'cancelled') textTail.delete(key)
+        if (final) textTail.delete(key)
         // Omitted leaves a field as it is, `null` resets it to its default.
         return {
           type: 'tool_upsert',
@@ -508,6 +549,13 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       }
       case 'replay_complete':
         return { type: 'replay_complete' }
+      case 'terminal_update': {
+        // Agent-owned terminals are not shown (deferred); only whether one
+        // can be stopped is kept, for `stopBackground`.
+        const u = parseOrDrop(W.TERMINAL_UPDATE, raw, 'terminal_update')
+        if (u) noteControls(`terminal\0${sessionId}\0${u.terminalId}`, u.capabilities, !!u.exitStatus)
+        return other
+      }
       default:
         // `user_message(_chunk)` — gurt adds its own copy of the prompt;
         // agent-owned terminals (display only, not shown yet), notices,
@@ -534,12 +582,21 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         // thing its placeholder shows.
         const u = parseOrDrop(W.STATE_UPDATE, raw, 'state_update')
         if (u) onState(sessionId, u)
-        sink.onEvent(
-          root,
-          root === sessionId
-            ? { type: 'other' }
-            : { type: 'subagent', childSessionId: sessionId, ...(u ? { state: u.state } : {}) }
-        )
+        if (root !== sessionId) {
+          sink.onEvent(root, { type: 'subagent', childSessionId: sessionId, ...(u ? { state: u.state } : {}) })
+          return
+        }
+        if (!u) {
+          sink.onEvent(root, { type: 'other' })
+          return
+        }
+        // The root's own: its foreground state and background work, which
+        // decide whether the session is idle for the auto-stop policy and
+        // whether it waits on the user (`requires_action`).
+        const background = u.background ? backgroundOf(u.background) : undefined
+        if (background) backgrounds.set(sessionId, background)
+        else backgrounds.delete(sessionId)
+        sink.onEvent(root, { type: 'state', state: u.state, ...(background ? { background } : {}) })
         return
       }
     }
@@ -655,8 +712,24 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       return { configOptions: v1ConfigOptions(r.configOptions), commands: commandsOf(r.availableCommands) ?? [] }
     },
 
-    forkSession() {
-      return Promise.reject(new Error('this agent session cannot fork'))
+    async forkSession(sessionId, messageId, setup) {
+      if (!capabilities.fork) throw new Error('this agent session cannot fork')
+      // The fork point rides JetBrains' `_meta` convention, which both pinned
+      // adapters read on v2's `session/fork` as on v1's (the Preview's own
+      // fork-at-a-cursor is not served by them). Their v2 message ids are the
+      // ones their v1 side matches against.
+      const meta = { ...(setup.meta ?? {}), jetbrains: { air: { fork: { version: 1, messageId } } } }
+      const r = await peer.request(
+        'session/fork',
+        { sessionId, cwd: setup.cwd, mcpServers: mcpServers(setup.mcpServers), _meta: meta },
+        W.SESSION_NEW_RESULT,
+        CONTROL
+      )
+      return {
+        sessionId: r.sessionId,
+        configOptions: v1ConfigOptions(r.configOptions),
+        commands: commandsOf(r.availableCommands) ?? []
+      }
     },
 
     prompt(sessionId, blocks, submission) {
@@ -718,6 +791,24 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       for (const w of sent) void w.turn.done.then(() => clearTimeout(timer))
     },
 
+    stopBackground(sessionId) {
+      // `session/cancel` leaves the latest `background` list running. Each
+      // listed item that advertises `cancel` is stopped on its own; the agent
+      // confirms with a final status or an exit (and drops it from the list).
+      // An item that is unknown or already over by now is refused (-32602):
+      // nothing to do either way.
+      const quiet = (): void => {}
+      for (const item of backgrounds.get(sessionId) ?? []) {
+        if (!item.id) continue
+        if (item.kind === 'tool_call' && cancellable.has(`tool\0${sessionId}\0${item.id}`))
+          peer.request('tool_call/cancel', { sessionId, toolCallId: item.id }, W.ANY_RESULT, CONTROL).catch(quiet)
+        else if (item.kind === 'terminal' && cancellable.has(`terminal\0${sessionId}\0${item.id}`))
+          peer.request('terminal/cancel', { sessionId, terminalId: item.id }, W.ANY_RESULT, CONTROL).catch(quiet)
+        else if (item.kind === 'subagent' && cancellable.has(`child\0${item.id}`))
+          peer.notify('session/cancel', { sessionId: item.id })
+      }
+    },
+
     setMode() {
       return Promise.reject(new Error('this agent session has no modes'))
     },
@@ -737,6 +828,9 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       // The connection is gone: no child's last activity is confirmed any more.
       unconfirm([...parents.keys()])
       parents.clear()
+      // Nor is any background work: it went with the adapter.
+      backgrounds.clear()
+      cancellable.clear()
     }
   }
 }

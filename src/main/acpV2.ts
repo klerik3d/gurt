@@ -47,7 +47,9 @@ export const INITIALIZE_RESULT = z.looseObject({
             .looseObject({ image: marker, audio: marker, embeddedContext: marker })
             .nullish()
             .catch(undefined),
-          fork: opaque
+          // `session/fork` (UNSTABLE in the Preview, served by both pinned
+          // adapters): a marker like the others.
+          fork: marker
         })
         .nullish()
         .catch(undefined)
@@ -94,6 +96,10 @@ export const PROMPT_RESULT = z.looseObject({ messageId: soft })
 
 export const SET_CONFIG_OPTION_RESULT = z.looseObject({ configOptions: LIST })
 
+/** An answer gurt only awaits (`tool_call/cancel`, `terminal/cancel`): its
+ *  content says nothing the agent's later updates do not. */
+export const ANY_RESULT = z.unknown()
+
 // ---------------------------------------------------------------------------
 // session/update
 // ---------------------------------------------------------------------------
@@ -127,13 +133,45 @@ const ERROR_OBJECT = z.looseObject({
   data: opaque
 })
 
+/**
+ * One item of a `background` list: work running independently of the
+ * session's foreground, referencing an entity the client already tracks — a
+ * `terminal` (`terminalId`), a `tool_call` (`toolCallId`), a detached
+ * `subagent` (`sessionId`), or a custom/future `type` (still running work,
+ * even when gurt cannot say what it is). Malformed items still count.
+ */
+export const BACKGROUND_WORK = z.looseObject({
+  type: soft,
+  terminalId: soft,
+  toolCallId: soft,
+  sessionId: soft
+})
+
 /** `state_update`: the session's foreground activity. `state` is open
- *  (`running`, `idle`, `requires_action`, `unknown`, or a future one). */
+ *  (`running`, `idle`, `requires_action`, `unknown`, or a future one).
+ *  `background` is a complete snapshot of the session's background work:
+ *  omitted or `null` means the agent does not report it (not "nothing runs"),
+ *  `[]` means nothing runs. A malformed list reads as not reported. */
 export const STATE_UPDATE = z.looseObject({
   state: z.string(),
   stopReason: soft,
-  error: ERROR_OBJECT.nullish().catch(undefined)
+  error: ERROR_OBJECT.nullish().catch(undefined),
+  background: z
+    .array(z.unknown())
+    .nullish()
+    .catch(undefined)
 })
+
+/**
+ * A client-initiated control an entity currently supports (`capabilities` on
+ * a `tool_call_update`, a `terminal_update` or a `subagent_update`). Patch
+ * semantics: omitted leaves the stored value, `null` clears it, an object
+ * replaces the whole of it. Only `cancel` is read (a marker).
+ */
+const CONTROLS = z
+  .looseObject({ cancel: marker })
+  .nullish()
+  .catch(undefined)
 
 /** One v2 `ToolCallContent` item. `type` is open; the members below are the
  *  ones the timeline preview reads. */
@@ -160,7 +198,17 @@ export const TOOL_CALL_UPDATE = z.looseObject({
   title: soft,
   kind: soft,
   status: soft,
-  content: z.array(z.unknown()).nullish().catch(undefined)
+  content: z.array(z.unknown()).nullish().catch(undefined),
+  capabilities: CONTROLS
+})
+
+/** `terminal_update`: an upsert of an agent-owned terminal. gurt shows no
+ *  terminal; it reads only whether the terminal can be cancelled now and
+ *  whether it has exited (`exitStatus` present = exited). */
+export const TERMINAL_UPDATE = z.looseObject({
+  terminalId: z.string(),
+  exitStatus: opaque,
+  capabilities: CONTROLS
 })
 
 /** `tool_call_content_chunk`: appends one content item to the call. */
@@ -236,6 +284,9 @@ export const SUBAGENT_UPDATE = z.looseObject({
   sessionId: z.string(),
   title: soft,
   description: soft,
+  /** Client-initiated mutations the child permits (`cancel`: `session/cancel`
+   *  of its work without ending it). Unset permits none. */
+  capabilities: CONTROLS,
   state: z.looseObject({ state: soft }).nullish().catch(undefined)
 })
 

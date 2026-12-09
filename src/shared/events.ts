@@ -96,6 +96,10 @@ export interface DomainEvents {
    *  started is over" (the notifications subscriber's `turn-ended`) must not. */
   'session.turn': { sessionId: string; ref: EnvRef; phase: 'started' | 'ended'; final?: boolean }
   'session.awaiting': { sessionId: string; ref: EnvRef; awaiting: boolean }
+  /** ACP v2: the agent started (`working`) or stopped doing work of its own
+   *  outside gurt's turns — background work, or a foreground cycle it began
+   *  itself. While it works, the session is not idle for auto-stop. */
+  'session.agentWork': { sessionId: string; working: boolean }
   /** Coarse "snapshot changed" — the UI's re-render trigger. */
   'session.changed': { sessionId: string }
   /** A prompt landed in a started session's queue instead of running — the

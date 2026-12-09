@@ -27,7 +27,8 @@ export interface ProtocolCapabilities {
   /** Prompt content the agent accepts (agent-level); absent when the agent
    *  reported none. */
   prompt?: PromptCapabilities | undefined
-  /** The agent can fork a session at a message (rewind without a preface). */
+  /** The agent can fork a session at a message (rewind without a preface).
+   *  v1 and v2 alike: the agent advertised `session.fork`. */
   fork: boolean
   /** Session modes exist (`setMode`, mode updates). v1: always; v2: never. */
   modes: boolean
@@ -168,6 +169,13 @@ export type AgentEvent =
     }
   /** v2: the history replay a `session/resume` asked for is over. */
   | { type: 'replay_complete' }
+  /**
+   * v2: the session's foreground state as the agent reports it (`running`,
+   * `idle`, `requires_action`, `unknown`, or a future one) and, when it
+   * reports one, its background work (a complete snapshot; `[]` = none).
+   * `background` absent: the agent does not report background work.
+   */
+  | { type: 'state'; state: string; background?: BackgroundWork[] | undefined }
   | { type: 'plan'; entries: PlanEntry[] }
   | { type: 'commands'; commands: CommandInfo[] }
   | { type: 'mode'; currentModeId: string }
@@ -194,6 +202,18 @@ export type AgentEvent =
    *  an update that leaves it out leaves it as it was. */
   | { type: 'compaction'; compactionId: string; status: string }
   | { type: 'other' }
+
+/**
+ * One piece of a session's background work (v2 `state_update.background`):
+ * work that runs on while the session is idle — a process (`terminal`), a
+ * tool call's detached work (`tool_call`), a detached subagent (`subagent`),
+ * or something gurt cannot name (another `kind`). `id` is the entity's id
+ * when the item names one.
+ */
+export interface BackgroundWork {
+  kind: string
+  id?: string | undefined
+}
 
 /**
  * What a permission request is about, when the agent says (v2 `subject`): a
@@ -260,7 +280,9 @@ export interface AcpProtocol {
    *  (`Session.loading`); v2: `session/resume`. */
   resumeSession(sessionId: string, setup: SessionSetup): Promise<ResumedSession>
   /** Fork `sessionId` at the agent message `messageId`. Only when
-   *  `capabilities.fork`. */
+   *  `capabilities.fork`. The fork point rides JetBrains' `_meta` convention
+   *  (`jetbrains.air.fork`), the one the pinned adapters read on both
+   *  versions. */
   forkSession(sessionId: string, messageId: string, setup: SessionSetup): Promise<OpenedSession>
   /**
    * Send one prompt and wait for the turn it starts to end: settles with the
@@ -272,8 +294,14 @@ export interface AcpProtocol {
   prompt(sessionId: string, blocks: unknown[], submission?: PromptSubmission): Promise<TurnEnd>
   /** Ask the agent to stop the running turn; its end still arrives as the
    *  turn's `TurnEnd` (`stopReason: 'cancelled'`, in v2 also when the prompt
-   *  was dropped before it was inserted). */
+   *  was dropped before it was inserted). It does not stop background work
+   *  (v2): see `stopBackground`. */
   cancel(sessionId: string): void
+  /** Ask the agent to stop the session's background work (v2): every item of
+   *  its latest `background` list that currently advertises `cancel`. Items
+   *  that do not run on; each one stopped is confirmed by the agent's own
+   *  updates (a final status, an exit), not here. v1 has none: a no-op. */
+  stopBackground(sessionId: string): void
   /** Switch the session's mode. Only when `capabilities.modes` (v1). */
   setMode(sessionId: string, modeId: string): Promise<void>
   /** Set one config option; answers with the full option set the agent now

@@ -33,7 +33,14 @@ import type { LaunchContext } from '../containers'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
 import { normalizeConfigOptions, normalizeModes } from './modes'
-import { assertNotManagerOwned, isDefaultSessionTitle } from './pure'
+import {
+  agentWorking,
+  assertNotManagerOwned,
+  dropAgentState,
+  isDefaultSessionTitle,
+  noteConnection,
+  REWIND_NEEDS_FORK
+} from './pure'
 import type {
   Connection,
   CreateAction,
@@ -214,8 +221,8 @@ export function editDraft(mgr: DraftsCtx, sessionId: string, patch: SessionDraft
     // chip it was just given and come back up in the old mode.
     s.info.modeId = undefined
   }
-  // Fixed at start; absent on the record means 1. Inert for now —
-  // TODO(acp-v2 stage 2): the start reads it to pick the protocol.
+  // Fixed at start (the start asks for it, `acpVersionToAsk`); absent on the
+  // record means 1.
   if (patch.acpVersion === 2) s.info.acpVersion = 2
   else if (patch.acpVersion !== undefined) delete s.info.acpVersion
   if (patch.mcp !== undefined) s.info.mcp = patch.mcp
@@ -368,7 +375,10 @@ export function recreateSession(mgr: DraftsCtx, sessionId: string): SessionInfo 
  * it forks its own session at the last agent message that is kept, and this
  * session carries on in the fork. Anything else — an adapter without fork, or
  * a fork point it does not know — gets a fresh `session/new` and the kept
- * conversation as text ahead of the next prompt (`preface`).
+ * conversation as text ahead of the next prompt (`preface`). That emulation
+ * is ACP v1's only: a v2 agent session is forked or not rewound at all (plan
+ * decision 10), and one whose adapter cannot fork refuses the rewind with
+ * {@link REWIND_NEEDS_FORK} (the UI disables it with the same reason).
  *
  * Writable clones are restored from pre-prompt snapshots when available.
  */
@@ -379,6 +389,12 @@ export async function rewindSession(mgr: DraftsCtx, sessionId: string, entryId: 
   if (s.info.state !== 'started') throw new Error('only a started session can be rewound')
   if (s.busy || s.promptRunning || s.draining || s.pending.length || s.pendingPermissions.size)
     throw new Error('stop the current turn and clear the queued messages first')
+  // ACP v2: work the agent runs on its own would carry on in the abandoned
+  // agent session, unseen.
+  if (agentWorking(s)) throw new Error('the agent is still working in the background — stop it first')
+  // Known from its last connection (plan decision 10); checked again below
+  // on the live one.
+  if (s.acpSessionVersion === 2 && s.forkless) throw new Error(REWIND_NEEDS_FORK)
   if (writeRepos(s.info).length && (!mgr.isActive(s) || mgr.repoHolder(s)))
     throw new Error('Rewind requires this session to hold its writable clones; resume it after the current holder releases them')
   const target = s.entries.find((e) => e.id === entryId)
@@ -398,19 +414,48 @@ export async function rewindSession(mgr: DraftsCtx, sessionId: string, entryId: 
     let result: OpenedSession | undefined
     let preface: string | undefined
     const messageId = lastAgent?.kind === 'agent' ? lastAgent.acpMessageId : undefined
-    if (conn.protocol.capabilities.fork && messageId && s.acpSessionId) {
-      try {
-        result = await conn.protocol.forkSession(s.acpSessionId, messageId, setup)
-      } catch (e) {
-        log.warn('session.rewind.fork-failed', { s: sessionId, err: e })
+    if (conn.protocol.version === 2) {
+      // v2 rewinds natively or not at all (plan decision 10): no new session
+      // with the kept conversation as a preface.
+      if (!conn.protocol.capabilities.fork) {
+        noteConnection(s, conn.protocol)
+        mgr.schedulePersist(s.ref)
+        mgr.bus.emit('session.changed', { sessionId })
+        throw new Error(REWIND_NEEDS_FORK)
       }
-    }
-    if (!result) {
-      result = await conn.protocol.newSession(setup)
-      if (hasSpeech) preface = rewindPreface(kept)
+      if (messageId && s.acpSessionId) {
+        try {
+          result = await conn.protocol.forkSession(s.acpSessionId, messageId, setup)
+        } catch (e) {
+          log.warn('session.rewind.fork-failed', { s: sessionId, err: e })
+          throw new Error(`the agent could not fork its session there: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
+        }
+      } else if (hasSpeech) {
+        // Nothing of the agent's is kept to fork after, yet there is talk to
+        // keep: only a preface could carry it.
+        throw new Error('no reply of the agent is kept before this message, so there is nothing to fork at')
+      } else {
+        // Back to the very start: a fresh agent session is exact.
+        result = await conn.protocol.newSession(setup)
+      }
+    } else {
+      if (conn.protocol.capabilities.fork && messageId && s.acpSessionId) {
+        try {
+          result = await conn.protocol.forkSession(s.acpSessionId, messageId, setup)
+        } catch (e) {
+          log.warn('session.rewind.fork-failed', { s: sessionId, err: e })
+        }
+      }
+      if (!result) {
+        result = await conn.protocol.newSession(setup)
+        if (hasSpeech) preface = rewindPreface(kept)
+      }
     }
     s.acpSessionId = result.sessionId
     s.acpSessionVersion = conn.protocol.version === 2 ? 2 : undefined
+    noteConnection(s, conn.protocol)
+    // Whatever the agent reported of the old agent session is not this one's.
+    dropAgentState(s)
     s.preface = preface
     s.modes = normalizeModes(result.modes) ?? s.modes
     if (result.commands) s.commands = result.commands

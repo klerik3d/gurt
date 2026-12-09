@@ -36,7 +36,7 @@ import type { ContainerStatusReason } from '../../shared/events'
 import type { ProxyConfig } from '../../shared/proxy'
 import type { LaunchContext } from '../containers'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
-import type { AcpProtocol, PermissionAnswer } from '../acpProtocol'
+import type { AcpProtocol, BackgroundWork, PermissionAnswer } from '../acpProtocol'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
 import type { RpmChatLine } from '../../rpm/core'
@@ -302,6 +302,34 @@ export interface Session {
   limitStrikes: number
   /** entry id -> resolver of a pending permission request. */
   pendingPermissions: Map<number, (answer: PermissionAnswer) => void>
+  /** entry id -> the tool call a pending permission request is about, where
+   *  the agent named one (v2 `subject`): a request for background work
+   *  outlives a cancel of the foreground. */
+  permissionCalls?: Map<number, string> | undefined
+  /** v2: the agent's last reported foreground state of this session
+   *  (`state_update`), this run. Absent: none reported (v1 always) — the
+   *  agent is idle as far as gurt knows. Runtime only. */
+  agentState?: string | undefined
+  /** v2: the background work the agent's latest `state_update` listed; absent
+   *  when none runs or the agent reports none. Runtime only. */
+  background?: BackgroundWork[] | undefined
+  /** v2: the agent has reported its foreground blocked on the user
+   *  (`requires_action`) for longer than `REQUIRES_ACTION_GRACE_MS` — one of
+   *  the two things that make the session await the user (see
+   *  `syncAwaiting`). `actionTimer` runs the grace. Runtime only. */
+  agentAwaiting?: boolean | undefined
+  actionTimer?: ReturnType<typeof setTimeout> | undefined
+  /** What `session.awaiting` last said for this session — so a transition is
+   *  emitted once, whichever of its causes flips it. */
+  awaitingSaid?: boolean | undefined
+  /** The ACP version the connection the session last attached over speaks,
+   *  as negotiated (a resume can fall back to v1 under a v2 agent session).
+   *  For the run's log records. Runtime only. */
+  acpSpoken?: 1 | 2 | undefined
+  /** v2: the agent session was last attached over a connection that cannot
+   *  fork (no `session.fork`): it cannot be rewound (plan decision 10).
+   *  Persisted, so the UI knows while the agent is asleep. */
+  forkless?: true | undefined
 }
 
 /** Capabilities the session manager needs from the container/mcp/store layers.

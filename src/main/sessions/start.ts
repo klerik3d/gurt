@@ -30,7 +30,7 @@ import { servePiiRewrite, stopPiiRewrite } from '../piiRewrite'
 import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
 import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
-import { assertNotTemplate } from './pure'
+import { assertNotTemplate, noteConnection } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
 // Starting a session: the MCP servers and skills it gets, the config the agent is
@@ -321,6 +321,7 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     s.acpSessionId = result.sessionId
     // The version it was created under, for every later resume.
     s.acpSessionVersion = conn.protocol.version === 2 ? 2 : undefined
+    noteConnection(s, conn.protocol)
     s.modes = normalizeModes(result.modes) ?? s.modes
     s.configOptions = normalizeConfigOptions(result.configOptions, ctx.agent.id)
     if (result.commands) s.commands = result.commands
@@ -377,7 +378,8 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
   }
 }
 
-/** Build the `_meta` passed to `session/new` and `session/load` from a
+/** Build the `_meta` passed to `session/new`, the resume (`session/load` /
+ *  `session/resume`) and a rewind's `session/fork` from a
  *  draft's chosen config — the kind's plugin says what its adapter reads
  *  (`sessionMeta`). Returns undefined when there is nothing to forward. */
 export function startMeta(agent: AgentManifest,

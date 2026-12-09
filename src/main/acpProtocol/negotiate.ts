@@ -1,7 +1,7 @@
 // Asking an adapter for ACP v2, and falling back to v1 when it refuses.
 //
 // What the spec and the two adapters gurt offers v2 for do with `initialize`
-// (checked in step 0 of stage 2, see the plan's stage notes):
+// (checked against the spec and the pinned adapters, docs/requirements-acp-v2.md §4):
 //
 //  - An adapter that supports no version at or below 2 refuses with `-32022`.
 //    That leaves the connection uninitialized, and the client may send
@@ -170,6 +170,7 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
     forkSession: (sessionId, messageId, setup) => need().forkSession(sessionId, messageId, setup),
     prompt: (sessionId, blocks, submission) => need().prompt(sessionId, blocks, submission),
     cancel: (sessionId) => need().cancel(sessionId),
+    stopBackground: (sessionId) => need().stopBackground(sessionId),
     setMode: (sessionId, modeId) => need().setMode(sessionId, modeId),
     setConfigOption: (sessionId, configId, value) => need().setConfigOption(sessionId, configId, value),
     close(err) {

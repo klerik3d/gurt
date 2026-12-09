@@ -399,6 +399,10 @@ export function Chat({
   // and while any modal/dialog is open — there Esc means "dismiss it", and both
   // listeners live on window, so this one must stand down explicitly.
   const busy = snapshot?.busy ?? false
+  // ACP v2: the agent works on its own outside gurt's turn — background work,
+  // or a cycle it started itself (`requires_action` with nothing to answer
+  // included). Stop applies to it as to a turn.
+  const agentActive = snapshot?.agentWorking ?? false
   const pending = snapshot?.pending ?? []
   const pendingCount = pending.length
   /** Text (and chips) handed back to the composer when a queued prompt is
@@ -406,7 +410,7 @@ export function Chat({
    *  registers as a second hand-back. */
   const [restore, setRestore] = useState<{ text: string; context: PromptContext[]; at: number } | null>(null)
   useEffect(() => {
-    if (!busy && !pendingCount) return
+    if (!busy && !pendingCount && !agentActive) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       const t = e.target as HTMLElement | null
@@ -428,11 +432,13 @@ export function Chat({
           })
         })
         .catch(logErr('sessionClearPending'))
-      if (busy) window.gurt.sessionCancel(sessionId).catch(logErr('sessionCancel'))
+      // Stopping also stops the agent's own work (ACP v2): its foreground
+      // cycle and, where the agent allows it, its background work.
+      if (busy || agentActive) window.gurt.sessionCancel(sessionId).catch(logErr('sessionCancel'))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, pendingCount, sessionId])
+  }, [busy, pendingCount, agentActive, sessionId])
 
   if (!snapshot) return <div className="placeholder">loading session…</div>
 
@@ -457,9 +463,14 @@ export function Chat({
         ? null
         : 'thinking…'
 
-  // Rewind needs an agent that is idle: the turn in flight, a queued message or
-  // an unanswered permission would each be cut off mid-sentence.
-  const canRewind = info.state === 'started' && !busy && !pendingCount && !info.awaitingInput
+  // Rewind needs an agent that is idle: the turn in flight, a queued message,
+  // an unanswered permission or work the agent runs on its own (ACP v2:
+  // background work, a cycle it started) would each be cut off mid-sentence. An ACP v2 agent
+  // that cannot fork cannot be rewound at all: the action stays, disabled,
+  // with the reason.
+  const background = snapshot?.backgroundWork ?? 0
+  const rewindUnavailable = snapshot?.rewindUnavailable
+  const canRewind = info.state === 'started' && !busy && !pendingCount && !info.awaitingInput && !agentActive
   const rewindTo = async (entryId: number) => {
     if (
       !(await confirmDialog(
@@ -509,7 +520,14 @@ export function Chat({
             is noticed — duplicate/delete belong on this header, not only on the
             draft pane the session has left behind. */}
         <SessionMenu info={info} onSelect={onSelect} onDeleted={onDeleted} />
-        {(busy || pendingCount > 0) && <span className="chat-hint mono">esc to stop</span>}
+        {/* ACP v2: the agent keeps work running on its own (terminals, detached
+            tool calls, subagents) — the session is not idle, and Esc stops it. */}
+        {!busy && agentActive && (
+          <span className="chat-hint mono" title="the agent works on its own, outside a turn of yours; the container stays up while it does">
+            {background > 0 ? `background work running (${background})` : 'agent working on its own'}
+          </span>
+        )}
+        {(busy || pendingCount > 0 || agentActive) && <span className="chat-hint mono">esc to stop</span>}
       </div>
 
       {/* A local MCP server that would not start does not fail the session
@@ -580,6 +598,7 @@ export function Chat({
                       entry={b.entry}
                       sessionId={sessionId}
                       {...(canRewind ? { onRewind: (id: number) => void rewindTo(id) } : {})}
+                      {...(canRewind && rewindUnavailable ? { rewindDisabled: rewindUnavailable } : {})}
                       {...(snapshot.info.role !== 'watcher' ? { onBranch: (id: number) => void branchAt(id) } : {})}
                     />
                   )
@@ -741,6 +760,7 @@ function Msg({
   sessionId,
   readOnly = false,
   onRewind,
+  rewindDisabled,
   onBranch
 }: {
   entry: ChatEntry
@@ -748,6 +768,8 @@ function Msg({
   readOnly?: boolean
   /** Offered on a user message while the session can be rewound. */
   onRewind?: (entryId: number) => void
+  /** Why Rewind is shown disabled (an ACP v2 agent that cannot fork). */
+  rewindDisabled?: string
   /** Offered on a user message: a new draft carrying the conversation before it. */
   onBranch?: (entryId: number) => void
 }) {
@@ -765,7 +787,8 @@ function Msg({
               {onRewind && (
                 <button
                   className="msg-action"
-                  title="remove this message and everything after it, and let the agent forget them"
+                  disabled={!!rewindDisabled}
+                  title={rewindDisabled ?? 'remove this message and everything after it, and let the agent forget them'}
                   onClick={() => onRewind(entry.id)}
                 >
                   Rewind

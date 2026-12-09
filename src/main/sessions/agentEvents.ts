@@ -16,13 +16,19 @@ import {
 } from '../../shared/types'
 import type { LivePlanState } from '../../shared/agentPlugin'
 import type { AcpToolContent } from '../acp'
-import type { AgentEvent, PermissionAnswer, PermissionRequest } from '../acpProtocol'
+import type { AgentEvent, BackgroundWork, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
 import { logPhase } from '../provision'
 import { modeOption, normalizeConfigOptions } from './modes'
-import { isTerminalToolStatus, roleSettlesTurns } from './pure'
+import {
+  agentWorking,
+  isTerminalToolStatus,
+  REQUIRES_ACTION_GRACE_MS,
+  roleSettlesTurns,
+  syncAwaiting
+} from './pure'
 import { assertProposalFits, contractToolFor } from './turnContract'
 import type { RpmTools } from '../../rpm/main'
 import type { NewLogRecord, Session, SessionEvents } from './types'
@@ -295,6 +301,10 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
+    case 'state': {
+      onAgentState(mgr, s, ev.state, ev.background)
+      break
+    }
     case 'compaction': {
       // The agent compacted the conversation (v2): worth a line once it is
       // over, since everything after it reads a summary of what came before.
@@ -306,6 +316,55 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
     default:
       break // `other` — nothing gurt shows
   }
+}
+
+/**
+ * The agent's report of its own activity (v2 `state_update`): its foreground
+ * state, and the background work it lists. gurt's turn ends on the protocol's
+ * own signal; this is what the rest of gurt reads —
+ *
+ *  - whether the agent works on its own (background work, or a cycle outside
+ *    gurt's turn): such a session is not idle, so its container stays up
+ *    (`session.agentWork` on each change; `isSessionIdle`);
+ *  - whether it waits on the user (`requires_action`), which joins the open
+ *    permission prompts in `session.awaiting` after a grace.
+ */
+function onAgentState(mgr: AgentEventsCtx,
+  s: Session,
+  state: string,
+  background: BackgroundWork[] | undefined): void {
+  const wasWorking = agentWorking(s)
+  const before = s.background?.length ?? 0
+  s.agentState = state
+  // Not reported reads as none known: gurt cannot hold a container for work
+  // it is never told the end of.
+  s.background = background?.length ? background : undefined
+  if (state === 'requires_action') {
+    // Repeated snapshots of the same state keep the running grace.
+    if (!s.agentAwaiting && !s.actionTimer) {
+      const timer = setTimeout(() => {
+        // Cleared since, or the session was deleted meanwhile.
+        if (s.actionTimer !== timer || mgr.sessions.get(s.info.id) !== s) return
+        s.actionTimer = undefined
+        s.agentAwaiting = true
+        syncAwaiting(mgr.bus, s)
+        mgr.bus.emit('session.changed', { sessionId: s.info.id })
+      }, REQUIRES_ACTION_GRACE_MS)
+      timer.unref?.()
+      s.actionTimer = timer
+    }
+  }
+  const awaitingEnded = state !== 'requires_action' && !!s.agentAwaiting
+  if (state !== 'requires_action') {
+    clearTimeout(s.actionTimer)
+    s.actionTimer = undefined
+    s.agentAwaiting = undefined
+    if (awaitingEnded) syncAwaiting(mgr.bus, s)
+  }
+  const working = agentWorking(s)
+  if (working !== wasWorking) mgr.bus.emit('session.agentWork', { sessionId: s.info.id, working })
+  if (awaitingEnded || working !== wasWorking || (s.background?.length ?? 0) !== before)
+    mgr.bus.emit('session.changed', { sessionId: s.info.id })
 }
 
 /** Whether a plan state says anything the plan store keeps. */
@@ -410,15 +469,17 @@ export function onPermission(mgr: AgentEventsCtx, req: PermissionRequest): Permi
     const withdrawn = (): void => {
       if (s.pendingPermissions.get(entry.id) !== settle) return
       s.pendingPermissions.delete(entry.id)
+      s.permissionCalls?.delete(entry.id)
       mgr.append(s, { type: 'patch', id: entry.id, patch: { chosen: 'cancelled' } })
       settle({ outcome: 'cancelled' })
-      if (s.pendingPermissions.size === 0)
-        mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: false })
+      syncAwaiting(mgr.bus, s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
     }
     s.pendingPermissions.set(entry.id, settle)
-    if (s.pendingPermissions.size === 1)
-      mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
+    // What the request is about, so a cancel of the foreground can tell a
+    // request for background work (which stays) from the rest.
+    if (sub) (s.permissionCalls ??= new Map()).set(entry.id, sub.toolCallId)
+    syncAwaiting(mgr.bus, s)
     if (req.signal?.aborted) withdrawn()
     else req.signal?.addEventListener('abort', withdrawn, { once: true })
   })

@@ -1204,12 +1204,26 @@ export interface SessionSnapshot {
   logSeq: number
   /** Agent is processing a prompt right now. */
   busy: boolean
-  /** `session/load` in flight — the UI shows a live "resuming" indicator. */
+  /** A resume in flight (ACP v1 `session/load`, v2 `session/resume`) — the
+   *  UI shows a live "resuming" indicator. */
   resuming?: boolean | undefined
   /** The ACP version the session's agent session speaks, as negotiated —
    *  `2` when it runs on ACP v2, absent for v1 (a v2 pick the adapter refused
    *  included). */
   acpSessionVersion?: 2 | undefined
+  /** Why this session cannot be rewound, when the reason is its agent: an
+   *  ACP v2 agent session whose adapter does not advertise fork (plan
+   *  decision 10 — no emulation). Absent: rewind is up to the usual checks. */
+  rewindUnavailable?: string | undefined
+  /** ACP v2: how many pieces of background work the agent reports running
+   *  (terminals, detached tool calls and subagents). Absent: none, or the
+   *  agent reports none. While any runs the session is not idle (auto-stop). */
+  backgroundWork?: number | undefined
+  /** ACP v2: the agent is doing work of its own outside gurt's turns — the
+   *  background work above, or a foreground cycle it started itself
+   *  (`running`, `requires_action`, `unknown`). The session is not idle, and
+   *  Stop (Esc) applies to it. Absent: nothing of the kind. */
+  agentWorking?: true | undefined
   modes?: SessionModes | undefined
   /** The agent session has no modes (ACP v2, or a draft that will start on
    *  it): no mode picker, and its mode-like state is one of its
@@ -1276,6 +1290,9 @@ export interface PersistedSession {
   /** The ACP version `acpSessionId` was created under, as negotiated (not the
    *  pick, `info.acpVersion`). Absent = 1. */
   acpSessionVersion?: 2 | undefined
+  /** ACP v2 only: the agent session's last connection did not advertise
+   *  `session.fork`, so the session cannot be rewound. */
+  acpForkless?: true | undefined
   /** Rewound conversation owed to the agent ahead of its next prompt. */
   preface?: string | undefined
   /** Latest change proposal (outcome=changes) submitted via `complete`; last one wins. */

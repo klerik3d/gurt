@@ -307,7 +307,8 @@ export interface AgentMainPlugin {
    *  whether the provider accepts a pasted token. The core makes the request
    *  and reads the status. Absent: "not checked". */
   probeToken?: (token: string) => TokenProbeRequest
-  /** `_meta` for `session/new` and `session/load`, from the session's own
+  /** `_meta` for `session/new`, the resume (v1 `session/load`, v2
+   *  `session/resume`) and a rewind's `session/fork`, from the session's own
    *  config picks. Undefined: none sent. */
   sessionMeta?: (configValues: Readonly<Record<string, string | boolean>>) => Record<string, unknown> | undefined
   /** A last pass over every config option list the adapter reports. */

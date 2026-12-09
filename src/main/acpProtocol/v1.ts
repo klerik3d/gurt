@@ -254,6 +254,9 @@ export function createV1Protocol(peer: ProtocolPeer, sink: ProtocolSink, opts: P
       peer.notify('session/cancel', { sessionId })
     },
 
+    // v1 reports no background work.
+    stopBackground() {},
+
     async setMode(sessionId, modeId) {
       await peer.request('session/set_mode', { sessionId, modeId })
     },

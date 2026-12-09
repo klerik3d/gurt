@@ -21,7 +21,7 @@ import { scopeKeeper } from '../oauth/keeper'
 import type { PiiMask } from '../pii'
 import { lineBuffer, spawnAcpAdapter, spawnInContainer } from '../provision'
 import { normalizeConfigOptions, normalizeModes } from './modes'
-import { adapterExitCode } from './pure'
+import { adapterExitCode, agentWorking, dropAgentState, noteConnection, syncAwaiting } from './pure'
 import type { Connection, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
@@ -234,19 +234,17 @@ async function openConnection(mgr: ConnectionCtx,
     // something" at the moment the adapter actually died, for §2's "while
     // running/waiting" rule (an idle session's container going down
     // out-of-band is not a crash mid-work).
-    const wasLive = !!dead && (dead.busy || dead.pendingPermissions.size > 0)
+    const wasLive = !!dead && (dead.busy || dead.pendingPermissions.size > 0 || agentWorking(dead))
     if (dead) {
       dead.attached = false
-      const wasAwaiting = dead.pendingPermissions.size > 0
       for (const resolve of dead.pendingPermissions.values())
         resolve({ outcome: 'cancelled' })
       dead.pendingPermissions.clear()
-      if (wasAwaiting)
-        mgr.bus.emit('session.awaiting', {
-          sessionId: dead.info.id,
-          ref: dead.ref,
-          awaiting: false
-        })
+      dead.permissionCalls = undefined
+      // Whatever the agent was doing on its own went with it (v2); the
+      // `session.adapterExited` below re-runs the idle policy.
+      dropAgentState(dead)
+      syncAwaiting(mgr.bus, dead)
       if (dead.busy) {
         dead.busy = false
         mgr.push(dead, { kind: 'system', text: 'agent process exited' })
@@ -303,7 +301,7 @@ async function openConnection(mgr: ConnectionCtx,
   // and says so once, where the user reads what happened to it.
   const refused = fallback ?? conn.protocol.fallback
   if (refused) {
-    log.info('acp.fallback', { s: key, agent: ctx.agent.id })
+    log.info('acp.fallback', { s: key, agent: ctx.agent.id, acp: conn.protocol.version })
     mgr.push(s, { kind: 'system', text: `ACP v2 is not available (${refused}) — this session speaks ACP v1.` })
   }
   mgr.cacheAgentConfig(s)
@@ -373,6 +371,7 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
         s.configOptions =
           normalizeConfigOptions(result.configOptions, ctx.agent.id) ?? s.configOptions
         s.commands = result.commands ?? s.commands
+        noteConnection(s, conn.protocol)
         s.attached = true
         // Same reconciliation a start does, for picks `_meta` above can't
         // carry (e.g. fast mode): a resumed adapter otherwise comes back on

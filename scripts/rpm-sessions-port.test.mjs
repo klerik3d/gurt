@@ -303,7 +303,7 @@ test('hold keeps the clone from another session, even with the container down; r
 })
 
 test('cancelTurn, stopContainer, keepAlive', async () => {
-  mgr['connections'].set('e1', { protocol: { cancel: (sessionId) => notified.push({ method: 'cancel', sessionId }) } })
+  mgr['connections'].set('e1', { protocol: { cancel: (sessionId) => notified.push({ method: 'cancel', sessionId }), stopBackground: () => {} } })
   await port.cancelTurn('e1')
   mgr['connections'].delete('e1')
   assert.deepEqual(notified.at(-1), { method: 'cancel', sessionId: 'acp-e1' })

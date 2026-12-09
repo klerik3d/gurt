@@ -57,7 +57,12 @@ import { errCtx } from '../log'
 
 import {
   pendingInfo,
+  acpVersionOf,
+  agentWorking,
   assertNotTemplate,
+  awaitingUser,
+  REWIND_NEEDS_FORK,
+  syncAwaiting,
 } from './pure'
 import {
   proposalForRepo,
@@ -187,6 +192,7 @@ export class SessionManager {
       assertSessionWritable: (id) => m.assertSessionWritable(id),
       get bus() { return m.bus },
       clearCheckpoints: (s) => m.clearCheckpoints(s),
+      get connections() { return m.connections },
       detach: (sessionId) => m.detach(sessionId),
       get events() { return m.events },
       get mask() { return m.mask },
@@ -382,7 +388,7 @@ export class SessionManager {
     return {
       ...s.info,
       busy: s.busy || undefined,
-      awaitingInput: s.pendingPermissions.size > 0 || undefined,
+      awaitingInput: awaitingUser(s) || undefined,
       flow: this.flows.get(s.info.id),
       pending: s.pending.length ? s.pending.map(pendingInfo) : undefined,
       queueWaiting: s.recovering ? 'waiting for resume' : this.pendingBlocked(s) ?? (s.info.state === 'queued' ? this.queuedWaiting(s) : undefined)
@@ -419,6 +425,9 @@ export class SessionManager {
       busy: s.busy,
       resuming: s.loading || undefined,
       ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
+      ...(s.acpSessionVersion === 2 && s.forkless ? { rewindUnavailable: REWIND_NEEDS_FORK } : {}),
+      ...(s.background?.length ? { backgroundWork: s.background.length } : {}),
+      ...(agentWorking(s) ? { agentWorking: true as const } : {}),
       ...(modeless ? { modeless: true as const } : { modes: s.modes ?? cached?.modes }),
       plan: s.plan,
       commands: s.commands ?? cached?.commands,
@@ -764,11 +773,20 @@ export class SessionManager {
     return best
   }
 
+  /** The ACP version the session's run speaks (its log records'), or
+   *  undefined for an unknown session. */
+  acpVersion(sessionId: string): 1 | 2 | undefined {
+    const s = this.sessions.get(sessionId)
+    return s ? acpVersionOf(s) : undefined
+  }
+
   /** No session sharing this env is busy or mid-start. */
   isSessionIdle(sessionId: string): boolean {
     const s = this.sessions.get(sessionId)
     if (!s) return false
-    return !s.busy && !s.nudgePending && s.info.state !== 'starting'
+    // An agent at work of its own (ACP v2: background work, or a cycle it
+    // started itself) is not idle either: its container must stay up.
+    return !s.busy && !s.nudgePending && s.info.state !== 'starting' && !agentWorking(s)
   }
 
   /** Ping from the UI (e.g. typing in the composer) — postpones a pending auto-stop. */
@@ -841,8 +859,7 @@ export class SessionManager {
       s.pendingPermissions.set(entry.id, (answer) => {
         resolve({ ok: answer.outcome === 'selected' && answer.optionId === 'apply', entryId: entry.id })
       })
-      if (s.pendingPermissions.size === 1)
-        this.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
+      syncAwaiting(this.bus, s)
     })
   }
 
@@ -852,12 +869,12 @@ export class SessionManager {
     const resolve = s.pendingPermissions.get(entryId)
     if (!resolve) return
     s.pendingPermissions.delete(entryId)
+    s.permissionCalls?.delete(entryId)
     const entry = s.entries.find((e) => e.id === entryId)
     if (entry && entry.kind === 'permission')
       this.append(s, { type: 'patch', id: entryId, patch: { chosen: optionId } })
     resolve({ outcome: 'selected', optionId })
-    if (s.pendingPermissions.size === 0)
-      this.bus.emit('session.awaiting', { sessionId, ref: s.ref, awaiting: false })
+    syncAwaiting(this.bus, s)
     this.bus.emit('session.changed', { sessionId })
     this.schedulePersist(s.ref)
   }

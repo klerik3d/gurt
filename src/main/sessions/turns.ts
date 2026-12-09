@@ -25,7 +25,7 @@ import type { PiiMask } from '../pii'
 import type { SettledTurn } from '../../rpm/main'
 import { chatLineSummary, type RpmChatLine } from '../../rpm/core'
 import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
-import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, isChange, roleSettlesTurns, turnOriginOf } from './pure'
+import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, acpVersionOf, isChange, roleSettlesTurns, turnOriginOf } from './pure'
 import { contractToolFor, nudgePromptFor, postTurnDecision } from './turnContract'
 import type {
   Connection,
@@ -339,7 +339,7 @@ export function withLimit(mgr: TurnsCtx, s: Session, outcome: TurnResult, detail
         : undefined
   if (!signal) return outcome
   const resetAt = limitResetAt(detail, limits) ?? limitResetAt(reply, limits)
-  log.info('turn.limited', { s: s.info.id, agent: s.info.agent, signal, resetAt })
+  log.info('turn.limited', { s: s.info.id, agent: s.info.agent, acp: acpVersionOf(s), signal, resetAt })
   return { ...outcome, limit: { ...(resetAt ? { resetAt } : {}) } }
 }
 
