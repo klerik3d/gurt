@@ -173,7 +173,7 @@ try {
   assert.equal((await list()).length, 1, 'workspace removal closes its terminals')
   assert.deepEqual(errors, [])
   console.log('PASS terminal UI, PTY state, shortcuts, resize, scope/workspace cleanup')
-} catch (error) {
+} catch (e) {
   if (page) {
     fs.mkdirSync(path.join(scratch, 'shots'), { recursive: true })
     await page.screenshot({ path: path.join(scratch, 'shots', 'terminal-failure.png') }).catch(() => {})
@@ -181,7 +181,7 @@ try {
     fs.writeFileSync(path.join(scratch, 'shots', 'terminal-snapshots.json'), JSON.stringify(snapshots, null, 2))
   }
   console.error(`Smoke artifacts: ${scratch}`)
-  throw error
+  throw e
 } finally {
   await app.close()
 }

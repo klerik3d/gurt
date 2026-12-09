@@ -75,8 +75,8 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
   const tool = (id, name, input) => {
     try {
       return [{ name, payload: w.rpm.tools.call(id, name, input).payload }]
-    } catch (err) {
-      w.errors.push(`${name}: ${err.message}`)
+    } catch (e) {
+      w.errors.push(`${name}: ${e.message}`)
       return []
     }
   }
