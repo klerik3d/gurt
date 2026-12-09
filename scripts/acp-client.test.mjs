@@ -12,6 +12,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const outfile = path.join(os.tmpdir(), `gurt-acp-client-${process.pid}.mjs`)
@@ -154,15 +155,24 @@ const outputOf = (terminalId) => h['terminal/output']({ sessionId: 'x', terminal
 {
   // A running process has a half-written last line; only whole lines go to the
   // detector, so half a value is never shown to the agent.
+  const release = file('release-terminal-output')
   const { terminalId } = await h['terminal/create']({
     sessionId: 'x',
     command: 'sh',
-    args: ['-c', `printf 'first\\njane@exa'; sleep 0.4; printf 'mple.com\\n'`]
+    args: ['-c', `printf 'first\\njane@exa'; while [ ! -f "$1" ]; do sleep 0.05; done; printf 'mple.com\\n'`, 'sh', release]
   })
-  await new Promise((r) => setTimeout(r, 150))
-  const mid = await outputOf(terminalId)
-  assert.equal(mid.output, 'first\n', 'the unfinished line is held back')
-  assert.equal(mid.exitStatus, undefined)
+  try {
+    const deadline = Date.now() + 30_000
+    let mid = await outputOf(terminalId)
+    while (!mid.output && !mid.exitStatus && Date.now() < deadline) {
+      await delay(50)
+      mid = await outputOf(terminalId)
+    }
+    assert.equal(mid.output, 'first\n', 'the unfinished line is held back')
+    assert.equal(mid.exitStatus, undefined)
+  } finally {
+    fs.writeFileSync(release, '')
+  }
   await waitExit(terminalId)
   assert.equal((await outputOf(terminalId)).output, `first\n${TOKEN}\n`)
 }
