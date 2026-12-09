@@ -16,6 +16,8 @@ Rules:
   (`cursor`, `background`).
 - A control that is not a `<button>` (`.input:disabled`) sets
   `opacity: var(--op-disabled)` itself. No raw number.
+  `.sel-list-off` (the disabled `PickerField` wrapper) is another example: a
+  non-button disabled wrapper that uses the token, not `0.5`.
 - An override that equals the base value is deleted, not repeated.
 - No inline `style={{ opacity }}` on disabled controls in TSX; the token
   covers them.
