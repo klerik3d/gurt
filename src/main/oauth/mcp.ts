@@ -32,10 +32,6 @@ import type { AuthorizeContext, OAuthProvider, TokenSet } from './provider'
 /** The `providerId` of an `oauth` credential signed in to an MCP server. */
 export const MCP_PROVIDER_ID = 'mcp'
 
-/** `data` keys this provider owns, beyond the core fields (§2: extras are
- *  named by the provider). All plaintext — none is a secret. */
-export const MCP_DATA_KEYS = ['serverUrl', 'tokenEndpoint', 'clientId', 'scopes'] as const
-
 const splitScopes = (raw: string | undefined): string[] => (raw ?? '').split(/\s+/).filter(Boolean)
 
 /** The display identity of an MCP sign-in. The protocol defines none, so: what
