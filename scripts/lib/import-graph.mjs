@@ -49,12 +49,13 @@ export function imports(file) {
 }
 
 /** Every file reachable at runtime from `entry`, each with one path that reaches it. */
-export function closure(entry) {
+export function closure(entry, edges = new Map()) {
   const via = new Map([[entry, [entry]]])
   const queue = [entry]
   while (queue.length) {
     const file = queue.shift()
-    for (const next of imports(file))
+    if (!edges.has(file)) edges.set(file, imports(file))
+    for (const next of edges.get(file))
       if (!next.typeOnly && !via.has(next.file)) {
         via.set(next.file, [...via.get(file), next.file])
         queue.push(next.file)
@@ -72,8 +73,9 @@ export const filesUnder = (dir) =>
 /** The chains from `entries` that reach a file `bad` accepts, spelled out. */
 export function leaks(entries, bad) {
   const out = []
+  const edges = new Map()
   for (const entry of entries)
-    for (const [file, chain] of closure(entry))
+    for (const [file, chain] of closure(entry, edges))
       if (bad(file)) out.push(chain.map((f) => path.relative(ROOT, f)).join(' → '))
   return [...new Set(out)]
 }
