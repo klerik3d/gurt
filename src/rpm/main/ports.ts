@@ -161,7 +161,8 @@ export interface ForgePort {
   /**
    * The PR's review comments to import (requirements-rpm-review-entry §8.3), through `list_review_threads`:
    * the threads that are not resolved, not outdated, and opened by a human (not a bot), and each human
-   * reviewer's latest review body that requested changes (no thread, no file). Never throws.
+   * reviewer's latest opinionated review, when it requested changes (no thread, no file). A thread on a deleted
+   * line has no `line` (it is no line of the head) and gives `baseLine`. Never throws.
    */
   reviewThreads(ws: string, task: string, pr: PrRef): Promise<ImportedThread[] | { error: string }>
   /** The PR's state (`OPEN`, `CLOSED`, `MERGED`) and head commit now, re-read before publishing (§8.2).

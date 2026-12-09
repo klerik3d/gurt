@@ -5520,6 +5520,14 @@ button.chip-x {
 .rpm-hist-row {
   display: contents;
 }
+/* A first history line with both the finding's text and a comment (an imported PR comment and its provenance):
+   both shown, line breaks kept, so reproduction steps on later lines stay readable. */
+.rpm-hist-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: pre-wrap;
+}
 .rpm-t {
   color: var(--faint);
   font-family: var(--mono);

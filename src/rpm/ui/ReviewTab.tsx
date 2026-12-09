@@ -654,7 +654,17 @@ function FindingRow({
                     {' · '}
                     {historyMove(h, i === 0)}
                   </span>
-                  <span>{i === 0 && !h.comment ? f.scenario : h.comment}</span>
+                  {/* The finding's own text (the scenario) on its first line, always: an imported finding's first
+                      history item carries its provenance and the thread's replies, which must not hide the
+                      PR comment itself. */}
+                  {i === 0 && h.comment ? (
+                    <span className="rpm-hist-text">
+                      <span>{f.scenario}</span>
+                      <span className="faint">{h.comment}</span>
+                    </span>
+                  ) : (
+                    <span>{i === 0 ? f.scenario : h.comment}</span>
+                  )}
                 </div>
               ))}
               {!f.history.length && <span className="faint">{f.scenario}</span>}

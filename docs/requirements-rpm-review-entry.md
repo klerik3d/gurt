@@ -1476,20 +1476,34 @@ and keeps the intent. One subsection per phase.
   - A named repo goes as raw `-f` fields (an all-digit owner stays a string). Without one, gh fills
     `{owner}`/`{repo}` from the clone (`-F`). The number and repo are checked before any credential, as
     the other PR tools do.
-  - Pages of 100 threads, at most 10. A PR with more is an error, not a partial read.
+  - Every connection is read to its end, in pages of 100, at most 10 pages each: the threads, the
+    comments of a thread longer than 100 (through `node(id)`), and the latest reviews (a PR with more
+    than 100 reviewers). More than that is an error, not a partial read: a partial read would import
+    less than the PR asks for without saying so. The paging is `pagedReviewThreads`, over an injected
+    query function, so it is tested without gh.
 - **`ForgePort.reviewThreads(ws, task, pr)`** takes `task` like the other port methods (the doc's
   signature had none): the tools run in the clone. `keptThreads` (`rpmPorts/forge.ts`) keeps:
   - threads that are not resolved, not outdated, and whose first comment is not a bot's. A bot's reply
     inside a human's thread stays, as a reply.
-  - the latest review of each human reviewer whose state is `CHANGES_REQUESTED`, with a non-empty body, as
-    a thread with no file (the *proposal* is taken). `latestReviews`, not every review: a reviewer who
-    requested changes and later approved is not imported.
+  - the latest opinionated review of each human reviewer whose state is `CHANGES_REQUESTED`, with a
+    non-empty body, as a thread with no file (the *proposal* is taken). `latestOpinionatedReviews`, not
+    every review: a reviewer who requested changes and later approved is not imported. It is not
+    `latestReviews` either, where a later comment-only review would hide a change request that still
+    stands.
+  - A thread on a deleted line (`diffSide` `LEFT`) keeps its path but gets no `line`, because its number
+    is a line of the base, not of the head. It gets `baseLine`, and the scenario starts with "(On line N
+    of the base, a line this PR deletes.)". The executor is then not pointed at an unrelated head line,
+    and a publish puts the finding in the review's body instead of on that line.
 - **The findings** come from `importedFindings` (`rpm/core/imports.ts`, pure). `ImportedThread` and
   `ImportedFinding` live in `model.ts`.
   - The claim is the opening comment's first line, or its first sentence when that line is over 200
     characters. The scenario is the whole text. Both are capped at `submit_review`'s 4000.
   - The replies ride in the finding's `origin.replies` (`@author: text`, 2000 each). `origin` has
     `replies` beyond the doc's `{ url, author }`.
+  - The replies are bounded: 4000 characters per finding (`REPLIES_PER_FINDING`) and 40,000 for the
+    whole import (`REPLIES_TOTAL`), in thread order. What does not fit is replaced by "(k more replies on
+    GitHub: <url>)". This stops a long discussion with pasted logs from crowding the diff out of the
+    reviewer's prompt.
   - Over `IMPORT_MAX` (50) threads kept, the import takes none.
 - **The `import` entry** is written once per run with a PR, right after `start`, **whether or not** it
   brings findings. With none, `comment` says why: a failed read, the cap, or a restart (row 3). A PR with no
@@ -1515,6 +1529,9 @@ and keeps the intent. One subsection per phase.
   with no findings and the comment "PR comments were not imported: gurt restarted before they were". A chat
   line (`chatLines.imported`) says the same. Because this is journaled, a later boot says nothing more.
   The comments are never read late.
+- **The expanded finding** shows the finding's scenario on its first history line even when that line
+  has a comment, with line breaks kept (`.rpm-hist-text`). Before, a first line with a comment showed only
+  the comment, which for an imported finding hid the PR comment's text behind its provenance.
 - **History tab.** `entryLine` shows "imported from the PR review · F1 F2", or "nothing imported from the
   PR review · <why>".
 - **Masking.** Nothing was added, as §14 decided. The comment texts reach the agents only inside the

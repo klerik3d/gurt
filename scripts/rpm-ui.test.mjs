@@ -449,3 +449,26 @@ test('while Run is under way nothing in the switch can change what it starts (re
   const html = render(h(m.EntrySwitch, { entry, onPick: () => {}, onAfter: () => {}, onPr: () => {}, disabled: true }))
   assert.equal((html.match(/disabled=""/g) ?? []).length, 5, 'fix, review, go on, hold, and the PR field')
 })
+
+test('an imported PR comment, expanded: the comment itself and its provenance both show (phase 3)', () => {
+  const pr = { repo: 'app', host: 'github.com', owner: 'o', name: 'app', number: 7, url: 'https://github.com/o/app/pull/7', title: 'Export', base: 'main', head: 'feature/export' }
+  const j = [
+    { seq: 1, at: '2026-12-09T10:00:00Z', by: 'rpm', kind: 'start', executor: 'e1', run: 1, origin: 'manual', goal: 'g', pr, base: [{ repo: 'app', commit: 'mb0', from: 'pr-base', ref: 'origin/main' }], config: CFG },
+    { seq: 2, at: '2026-12-09T10:00:01Z', by: 'rpm', kind: 'import', source: { pr: pr.url, fetchedAt: 'x' }, findings: [{
+      id: 'F1', severity: 'major', file: 'app/src/export.ts', line: 3,
+      claim: 'Please fix the export',
+      scenario: 'Please fix the export\nSteps: export an empty table\nExpected: a header row',
+      origin: { url: 'https://github.com/o/app/pull/7#discussion_r1', author: 'alice', replies: ['@bob: +1'] }
+    }] }
+  ]
+  const state = m.view(m.fold(j), j)
+  const html = render(h(m.ReviewTabView, {
+    executor: 'e1',
+    data: { loaded: true, state, runs: RUNS, config: state.config, error: undefined },
+    onRun: () => {},
+    focus: { finding: 'F1' }
+  }))
+  assert.match(html, /Steps: export an empty table\nExpected: a header row/, 'the reproduction steps are readable')
+  assert.match(html, /from PR #7 review by @alice: https:\/\/github\.com\/o\/app\/pull\/7#discussion_r1\nReplies:\n@bob: \+1/)
+  assert.match(html, /class="rpm-hist-text"/)
+})

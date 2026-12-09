@@ -216,7 +216,10 @@ export interface PrRef {
 export interface ImportedThread {
   /** The file in the PR's repository; absent for a review body. */
   path?: string
+  /** A line of the PR's head. */
   line?: number
+  /** A thread on a deleted line: its line in the base, which is no line of the head (no `line` then). */
+  baseLine?: number
   comments: { author: string; body: string; url: string }[]
 }
 

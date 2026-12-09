@@ -27,6 +27,7 @@ await bundle({
       `export { validateName } from ${S('src/main/store.ts')}`,
       `export { NOTIFICATION_DEFAULTS } from ${S('src/shared/notifications.ts')}`,
       `export { makeMcpServer } from ${S('src/main/mcp/githubServer.ts')}`,
+      `export { pagedReviewThreads } from ${S('src/main/git/pullRequest.ts')}`,
       `export { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'`,
       `export { z } from 'zod'`,
       `export { Client } from '@modelcontextprotocol/sdk/client/index.js'`,
@@ -726,7 +727,8 @@ test('ForgePort.reviewThreads over list_review_threads: unresolved, current, hum
       { resolved: false, outdated: true, path: 'src/c.ts', line: null, comments: [c('alice', 'outdated one')] },
       { resolved: false, outdated: false, path: 'src/d.ts', line: 9, comments: [c('lint-bot', 'bot one', true)] },
       { resolved: false, outdated: false, path: 'src/e.ts', line: null, comments: [c('carol', 'File-level remark.')] },
-      { resolved: false, outdated: false, path: 'src/f.ts', line: 2, comments: [] }
+      { resolved: false, outdated: false, path: 'src/f.ts', line: 2, comments: [] },
+      { resolved: false, outdated: false, path: 'src/g.ts', line: 42, side: 'LEFT', comments: [c('gina', 'Why drop this check?')] }
     ],
     reviews: [
       { state: 'CHANGES_REQUESTED', ...c('dave', 'Needs a migration.') },
@@ -753,6 +755,7 @@ test('ForgePort.reviewThreads over list_review_threads: unresolved, current, hum
   assert.deepEqual(got, [
     { path: 'src/a.ts', line: 3, comments: [plain(c('alice', 'Off by one.')), plain(c('dependabot', 'noted')), plain(c('bob', 'Yes.'))] },
     { path: 'src/e.ts', comments: [plain(c('carol', 'File-level remark.'))] },
+    { path: 'src/g.ts', baseLine: 42, comments: [plain(c('gina', 'Why drop this check?'))] },
     { comments: [plain(c('dave', 'Needs a migration.'))] }
   ])
   assert.deepEqual(await forge.reviewThreads(ws, task, { ...pr, number: 8 }), { error: 'pull request #8 was not found' })
@@ -766,4 +769,37 @@ test('github MCP: list_review_threads refuses a bad repository before any creden
   const forge = m.createForgePort((ref, repo, dir) => m.makeMcpServer(ref, repo, dir, 'read-only'))
   const pr = { repo: 'alpha', host: 'github.com', owner: '-x y', name: 'alpha', number: 7, url: 'u', title: 't', base: 'main', head: 'f' }
   assert.deepEqual(await forge.reviewThreads(ws, task, pr), { error: 'not a repository: "github.com/-x y/alpha"' })
+})
+
+test('readReviewThreads pages every connection to its end: threads, a long thread\'s comments, the latest reviews; too many is an error', async () => {
+  const cm = (i) => ({ body: `c${i}`, url: `u${i}`, author: { login: `p${i}`, __typename: 'User' } })
+  const page = (nodes, next) => ({ pageInfo: { hasNextPage: !!next, endCursor: next ?? null }, nodes })
+  const calls = []
+  /** A fake GitHub: 2 pages of threads (the first thread with 150 comments), 2 pages of latest reviews. */
+  const gql = async (query, vars, after) => {
+    calls.push({ q: /node\(id/.test(query) ? 'comments' : /latestOpinionatedReviews/.test(query) ? 'reviews' : 'threads', vars, after })
+    if (/node\(id/.test(query)) return { data: { node: { comments: page(Array.from({ length: 50 }, (_, i) => cm(100 + i))) } } }
+    if (/latestOpinionatedReviews/.test(query)) {
+      return after === 'r1'
+        ? { data: { repository: { pullRequest: { latestOpinionatedReviews: page([{ state: 'CHANGES_REQUESTED', ...cm('late') }]) } } } }
+        : { data: { repository: { pullRequest: { latestOpinionatedReviews: page(Array.from({ length: 100 }, (_, i) => ({ state: 'APPROVED', ...cm(`r${i}`) })), 'r1') } } } }
+    }
+    const thread = (id, comments) => ({ id, isResolved: false, isOutdated: false, path: 'a.ts', line: 1, comments })
+    return after === 't1'
+      ? { data: { repository: { pullRequest: { reviewThreads: page([thread('T2', page([cm('x')]))]) } } } }
+      : { data: { repository: { pullRequest: { reviewThreads: page([thread('T1', page(Array.from({ length: 100 }, (_, i) => cm(i)), 'c1'))], 't1') } } } }
+  }
+  const r = await m.pagedReviewThreads(7, ['-f', 'owner=o', '-f', 'name=app', '-F', 'number=7'], gql)
+  assert.equal(r.ok, true)
+  assert.deepEqual(r.read.threads.map((t) => t.comments.length), [150, 1], 'the 101st comment and on are read')
+  assert.equal(r.read.threads[0].comments[149].body, 'c149')
+  assert.equal(r.read.reviews.length, 101)
+  assert.deepEqual(r.read.reviews.at(-1), { author: 'plate', bot: false, body: 'clate', url: 'ulate', state: 'CHANGES_REQUESTED' }, 'a reviewer past the first page is read')
+  assert.deepEqual(calls.filter((c) => c.q === 'comments'), [{ q: 'comments', vars: ['-f', 'id=T1'], after: 'c1' }])
+  assert.deepEqual(calls.filter((c) => c.q === 'threads').map((c) => c.after), [undefined, 't1'])
+  // Never-ending pages: refused, not read in part.
+  const endless = async () => ({ data: { repository: { pullRequest: { reviewThreads: page([], 'more') } } } })
+  assert.deepEqual(await m.pagedReviewThreads(7, [], endless), { ok: false, text: 'pull request #7 has more than 1000 review threads' })
+  assert.deepEqual(await m.pagedReviewThreads(7, [], async () => ({ text: 'gh: HTTP 502' })), { ok: false, text: 'gh: HTTP 502' })
+  assert.deepEqual(await m.pagedReviewThreads(7, [], async () => ({ data: { repository: null } })), { ok: false, text: 'pull request #7 was not found' })
 })

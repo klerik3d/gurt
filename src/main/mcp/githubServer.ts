@@ -141,9 +141,10 @@ export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpM
     'list_review_threads',
     {
       description:
-        'Read the review threads of a pull request: whether each is resolved or outdated, its file ' +
-        'and line, and its comments (author, whether the author is a bot, text, url); plus each ' +
-        'reviewer\'s latest review (state and body). Returns JSON.',
+        'Read the review threads of a pull request: whether each is resolved or outdated, its file, ' +
+        'line and diff side (LEFT = a deleted line of the base), and its comments (author, whether ' +
+        'the author is a bot, text, url); plus each reviewer\'s latest approval or change request ' +
+        '(state and body). Returns JSON.',
       inputSchema: {
         number: z.number().int().positive().describe('The pull request number'),
         repo: prRepo

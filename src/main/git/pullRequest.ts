@@ -239,6 +239,8 @@ export interface ReviewThread {
   path: string | null
   /** The line on the PR's side; null for a file-level comment or an outdated one. */
   line: number | null
+  /** The diff side the line is on: `LEFT` is the base (a deleted line), `RIGHT` the PR's head. */
+  side: 'LEFT' | 'RIGHT' | null
   comments: ReviewComment[]
 }
 
@@ -250,7 +252,9 @@ export interface ReviewComment {
   url: string
 }
 
-/** The latest review of each reviewer: its own body (a "changes requested" summary has no thread). */
+/** The latest opinionated review of each reviewer (`latestOpinionatedReviews`: approve or request changes, so a
+ *  later comment-only review does not hide a change request still standing): its own body (a "changes
+ *  requested" summary has no thread). */
 export interface ReviewSummary extends ReviewComment {
   /** APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED, PENDING. */
   state: string
@@ -261,26 +265,44 @@ export interface ReviewThreadsRead {
   reviews: ReviewSummary[]
 }
 
-/** Pages of 100 threads read at most: a PR with more is refused rather than read in part. */
-const THREAD_PAGES = 10
+/** Pages of 100 read at most per connection (threads, one thread's comments, the latest opinionated reviews): a PR with more
+ *  is refused rather than read in part — a partial read would import less than the PR asks for, and say nothing. */
+const MAX_PAGES = 10
+
+const PAGE = 'pageInfo { hasNextPage endCursor }'
+const AUTHOR = 'author { login __typename }'
 
 const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
-        pageInfo { hasNextPage endCursor }
+        ${PAGE}
         nodes {
-          isResolved isOutdated path line
-          comments(first: 100) { nodes { body url author { login __typename } } }
+          id isResolved isOutdated path line diffSide
+          comments(first: 100) { ${PAGE} nodes { body url ${AUTHOR} } }
         }
       }
-      latestReviews(first: 100) { nodes { state body url author { login __typename } } }
+    }
+  }
+}`
+
+/** The rest of one thread's comments, past its first page. */
+const COMMENTS_QUERY = `query($id: ID!, $after: String) {
+  node(id: $id) { ... on PullRequestReviewThread { comments(first: 100, after: $after) { ${PAGE} nodes { body url ${AUTHOR} } } } }
+}`
+
+const REVIEWS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      latestOpinionatedReviews(first: 100, after: $after) { ${PAGE} nodes { state body url ${AUTHOR} } }
     }
   }
 }`
 
 interface GqlAuthor { login?: unknown; __typename?: unknown }
 interface GqlComment { body?: unknown; url?: unknown; author?: GqlAuthor | null }
+interface GqlPage<T> { pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }; nodes?: T[] }
+interface GqlThread { id?: unknown; isResolved?: unknown; isOutdated?: unknown; path?: unknown; line?: unknown; diffSide?: unknown; comments?: GqlPage<GqlComment> }
 
 const comment = (c: GqlComment): ReviewComment => ({
   author: typeof c.author?.login === 'string' ? c.author.login : 'ghost',
@@ -289,10 +311,15 @@ const comment = (c: GqlComment): ReviewComment => ({
   url: typeof c.url === 'string' ? c.url : ''
 })
 
+/** The cursor of the next page, or undefined when the connection is read to its end. */
+const nextCursor = (p: GqlPage<unknown> | undefined): string | undefined =>
+  p?.pageInfo?.hasNextPage === true && typeof p.pageInfo.endCursor === 'string' ? p.pageInfo.endCursor : undefined
+
 /**
- * `gh api graphql`: the PR's review threads (resolved or not, outdated or not, their path, line and comments)
- * and its reviewers' latest reviews. The REST `pulls/<n>/comments` cannot tell a resolved thread from an open
- * one. Without `repo`, gh fills `{owner}`/`{repo}` from the clone's remote.
+ * `gh api graphql`: the PR's review threads (resolved or not, outdated or not, their path, line and every
+ * comment) and each reviewer's latest opinionated review. The REST `pulls/<n>/comments` cannot tell a resolved thread from
+ * an open one. Every connection is read to its end, page by page, up to `MAX_PAGES` each. Without `repo`, gh
+ * fills `{owner}`/`{repo}` from the clone's remote.
  */
 export async function readReviewThreads(ws: string, repo: string, dir: string, t: PrTarget): Promise<{ ok: true; read: ReviewThreadsRead } | { ok: false; text: string }> {
   const bad = checkTarget(t)
@@ -303,37 +330,65 @@ export async function readReviewThreads(ws: string, repo: string, dir: string, t
   const host = parts.length === 3 ? parts[0] : undefined
   // A named repo goes as raw strings (-f: an all-digit owner stays a string); the placeholders need -F.
   const [owner, name] = parts.length ? parts.slice(-2) : ['{owner}', '{repo}']
-  const read: ReviewThreadsRead = { threads: [], reviews: [] }
-  let after: string | undefined
-  for (let page = 0; page < THREAD_PAGES; page++) {
-    const args = ['api', 'graphql', ...(host ? ['--hostname', host] : []), '-f', `query=${THREADS_QUERY}`, parts.length ? '-f' : '-F', `owner=${owner}`, parts.length ? '-f' : '-F', `name=${name}`, '-F', `number=${t.number}`, ...(after ? ['-f', `after=${after}`] : [])]
+  const field = parts.length ? '-f' : '-F'
+  const prVars = [field, `owner=${owner}`, field, `name=${name}`, '-F', `number=${t.number}`]
+  const gql: Gql = async (query, vars, after) => {
+    const args = ['api', 'graphql', ...(host ? ['--hostname', host] : []), '-f', `query=${query}`, ...vars, ...(after ? ['-f', `after=${after}`] : [])]
     const r = await runHost('gh', args, dir, env.env)
-    if (!r.ok) return { ok: false, text: r.text }
-    let pr: {
-      reviewThreads?: { pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }; nodes?: { isResolved?: unknown; isOutdated?: unknown; path?: unknown; line?: unknown; comments?: { nodes?: GqlComment[] } }[] }
-      latestReviews?: { nodes?: (GqlComment & { state?: unknown })[] }
-    } | null | undefined
+    if (!r.ok) return { text: r.text }
     try {
-      pr = (JSON.parse(r.stdout) as { data?: { repository?: { pullRequest?: typeof pr } | null } }).data?.repository?.pullRequest
+      return { data: (JSON.parse(r.stdout) as { data?: unknown }).data }
     } catch {
-      return { ok: false, text: `gh answered something that is not JSON: ${r.text.slice(0, 200)}` }
+      return { text: `gh answered something that is not JSON: ${r.text.slice(0, 200)}` }
     }
-    if (!pr?.reviewThreads) return { ok: false, text: `pull request #${t.number} was not found` }
-    for (const n of pr.reviewThreads.nodes ?? []) {
-      read.threads.push({
-        resolved: n.isResolved === true,
-        outdated: n.isOutdated === true,
-        path: typeof n.path === 'string' && n.path ? n.path : null,
-        line: typeof n.line === 'number' ? n.line : null,
-        comments: (n.comments?.nodes ?? []).map(comment)
-      })
-    }
-    if (page === 0) {
-      for (const v of pr.latestReviews?.nodes ?? []) read.reviews.push({ ...comment(v), state: typeof v.state === 'string' ? v.state : '' })
-    }
-    const info = pr.reviewThreads.pageInfo
-    if (info?.hasNextPage !== true || typeof info.endCursor !== 'string') return { ok: true, read }
-    after = info.endCursor
   }
-  return { ok: false, text: `pull request #${t.number} has more than ${THREAD_PAGES * 100} review threads` }
+  return pagedReviewThreads(t.number, prVars, gql)
+}
+
+/** One GraphQL query with its variables (gh's `-f`/`-F` pairs) and a page cursor: its `data`, or the failure. */
+export type Gql = (query: string, vars: string[], after: string | undefined) => Promise<{ data: unknown } | { text: string }>
+
+/** The reading behind `readReviewThreads`, over any `gql`: every connection to its end (tested without gh). */
+export async function pagedReviewThreads(number: number, prVars: string[], gql: Gql): Promise<{ ok: true; read: ReviewThreadsRead } | { ok: false; text: string }> {
+  /** Every node of one connection, page after page; `pick` finds the connection in a page's data. */
+  const all = async <T>(what: string, query: string, vars: string[], pick: (data: unknown) => GqlPage<T> | undefined, first?: GqlPage<T>): Promise<T[] | { text: string }> => {
+    const nodes: T[] = [...(first?.nodes ?? [])]
+    let after = first ? nextCursor(first) : undefined
+    if (first && !after) return nodes
+    for (let page = first ? 1 : 0; page < MAX_PAGES; page++) {
+      const got = await gql(query, vars, after)
+      if ('text' in got) return got
+      const conn = pick(got.data)
+      if (!conn) return { text: `pull request #${number} was not found` }
+      nodes.push(...(conn.nodes ?? []))
+      after = nextCursor(conn)
+      if (!after) return nodes
+    }
+    return { text: `pull request #${number} has more than ${MAX_PAGES * 100} ${what}` }
+  }
+  type PrData = { repository?: { pullRequest?: { reviewThreads?: GqlPage<GqlThread>; latestOpinionatedReviews?: GqlPage<GqlComment & { state?: unknown }> } | null } | null } | undefined
+
+  const threads = await all('review threads', THREADS_QUERY, prVars, (d) => (d as PrData)?.repository?.pullRequest?.reviewThreads)
+  if (!Array.isArray(threads)) return { ok: false, ...threads }
+  const read: ReviewThreadsRead = { threads: [], reviews: [] }
+  for (const n of threads) {
+    // A long discussion: the comments past the first page, so a late reply is not lost.
+    if (nextCursor(n.comments) && typeof n.id !== 'string') return { ok: false, text: `a review thread of pull request #${number} has more comments than can be read` }
+    const comments = nextCursor(n.comments)
+      ? await all(`comments in one review thread`, COMMENTS_QUERY, ['-f', `id=${String(n.id)}`], (d) => (d as { node?: { comments?: GqlPage<GqlComment> } | null } | undefined)?.node?.comments, n.comments)
+      : n.comments?.nodes ?? []
+    if (!Array.isArray(comments)) return { ok: false, ...comments }
+    read.threads.push({
+      resolved: n.isResolved === true,
+      outdated: n.isOutdated === true,
+      path: typeof n.path === 'string' && n.path ? n.path : null,
+      line: typeof n.line === 'number' ? n.line : null,
+      side: n.diffSide === 'LEFT' || n.diffSide === 'RIGHT' ? n.diffSide : null,
+      comments: comments.map(comment)
+    })
+  }
+  const reviews = await all('reviewers', REVIEWS_QUERY, prVars, (d) => (d as PrData)?.repository?.pullRequest?.latestOpinionatedReviews)
+  if (!Array.isArray(reviews)) return { ok: false, ...reviews }
+  for (const v of reviews) read.reviews.push({ ...comment(v), state: typeof v.state === 'string' ? v.state : '' })
+  return { ok: true, read }
 }

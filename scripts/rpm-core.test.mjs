@@ -942,3 +942,21 @@ test('fold: an import with no findings (a failed read, the cap, a restart) chang
   s.step({ do: 'review', full: true, verify: [] })
   s.mark()
 })
+
+test('importedFindings: a deleted line gets no head line, its words say where it was; replies are bounded per finding and per import', () => {
+  const [del] = m.importedFindings([{ path: 'src/a.ts', baseLine: 42, comments: [{ author: 'gina', body: 'Why drop this check?', url: 'u' }] }], PR_REF)
+  assert.equal(del.file, 'app/src/a.ts')
+  assert.equal(del.line, undefined, 'line 42 of the base is no line of the head')
+  assert.equal(del.claim, 'Why drop this check?')
+  assert.equal(del.scenario, '(On line 42 of the base, a line this PR deletes.)\nWhy drop this check?')
+  // 20 threads × 40 replies of ~2000 characters: each finding keeps what fits its budget, the import stops at its own.
+  const reply = (i) => ({ author: 'r', body: 'x'.repeat(1990) + i, url: `r${i}` })
+  const threads = Array.from({ length: 20 }, (_, t) => ({ path: 'a.ts', line: t + 1, comments: [{ author: 'o', body: `thread ${t}`, url: `https://x/${t}` }, ...Array.from({ length: 40 }, (_, i) => reply(i))] }))
+  const got = m.importedFindings(threads, PR_REF)
+  const size = (f) => (f.origin.replies ?? []).reduce((n, r) => n + r.length, 0)
+  assert.ok(got.every((f) => size(f) <= m.REPLIES_PER_FINDING + 100))
+  assert.ok(got.reduce((n, f) => n + size(f), 0) <= m.REPLIES_TOTAL + 20 * 100)
+  assert.equal(got[0].origin.replies.at(-1), '(38 more replies on GitHub: https://x/0)')
+  assert.equal(got[19].origin.replies.join('\n'), '(40 more replies on GitHub: https://x/19)', 'the import budget spent: only the count')
+})
+

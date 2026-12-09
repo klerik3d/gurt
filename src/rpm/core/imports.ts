@@ -7,6 +7,10 @@ import { IMPORT_MAX, type ImportedFinding, type ImportedThread, type PrRef, type
 const CLAIM_MAX = 4000
 const SCENARIO_MAX = 4000
 const REPLY_MAX = 2000
+/** What one finding's replies may take, and the whole import's: past either, the rest are counted and left on
+ *  GitHub (the finding's url). A PR's discussion must not crowd the diff out of the reviewer's prompt. */
+export const REPLIES_PER_FINDING = 4000
+export const REPLIES_TOTAL = 40000
 
 /** The severity an imported finding starts with (decided, §14); you change it by hand as usual. */
 export const IMPORT_SEVERITY: Severity = 'major'
@@ -28,21 +32,35 @@ function claimOf(text: string): string {
 export function importedFindings(threads: readonly ImportedThread[], pr: Pick<PrRef, 'repo'>, first = 1): ImportedFinding[] | undefined {
   if (threads.length > IMPORT_MAX) return undefined
   const out: ImportedFinding[] = []
+  let budget = REPLIES_TOTAL
   for (const t of threads) {
-    const [open, ...replies] = t.comments
+    const [open, ...rest] = t.comments
     if (!open) continue
-    const text = open.body.trim()
+    const body = open.body.trim()
+    // A comment on a deleted line: no head line to point at, so the words say where it was.
+    const text = t.baseLine !== undefined && t.path ? `(On line ${t.baseLine} of the base, a line this PR deletes.)\n${body}` : body
+    const replies: string[] = []
+    let room = Math.min(REPLIES_PER_FINDING, budget)
+    for (const r of rest) {
+      const line = cap(`@${r.author}: ${r.body.trim()}`, REPLY_MAX)
+      if (line.length > room) break
+      replies.push(line)
+      room -= line.length
+      budget -= line.length
+    }
+    const left = rest.length - replies.length
+    if (left) replies.push(`(${left} more ${left === 1 ? 'reply' : 'replies'} on GitHub: ${open.url})`)
     out.push({
       id: `F${first + out.length}`,
       severity: IMPORT_SEVERITY,
       ...(t.path && { file: `${pr.repo}/${t.path}` }),
       ...(t.path && t.line !== undefined && { line: t.line }),
-      claim: claimOf(text) || '(a review comment with no text)',
+      claim: claimOf(body) || '(a review comment with no text)',
       scenario: cap(text || '(no text)', SCENARIO_MAX),
       origin: {
         url: open.url,
         author: open.author,
-        ...(replies.length && { replies: replies.map((r) => cap(`@${r.author}: ${r.body.trim()}`, REPLY_MAX)) })
+        ...(replies.length && { replies })
       }
     })
   }
