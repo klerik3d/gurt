@@ -183,3 +183,21 @@ test('a draft config pick keeps the picks before it; another client starts from 
   kernel.sessions.editDraft(d.id, { agent: 'a1', configValues: { model: 'opus' } })
   assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'opus' })
 })
+
+// --- the ACP version pick (inert until ACP v2 stage 2): a draft's, carried by copies ---
+test('the ACP version: editable while a draft, absent means 1, copies carry it', async () => {
+  const d = kernel.sessions.createSession(ref, ['alpha'], 'a1', '', 'draft', [], true, {}, 'executor')
+  assert.equal(kernel.sessions.snapshot(d.id).info.acpVersion, undefined, 'absent = v1')
+  await kernel.editDraft(d.id, { acpVersion: 2 })
+  assert.equal(kernel.sessions.snapshot(d.id).info.acpVersion, 2)
+  const dup = kernel.sessions.duplicateSession(d.id)
+  assert.equal(kernel.sessions.snapshot(dup.id).info.acpVersion, 2, 'the copy carries the pick')
+  // Back to v1 drops the field rather than storing a 1.
+  await kernel.editDraft(d.id, { acpVersion: 1 })
+  assert.equal('acpVersion' in kernel.sessions.snapshot(d.id).info, false)
+  assert.equal(kernel.sessions.snapshot(dup.id).info.acpVersion, 2, 'the copy keeps its own')
+  // The IPC boundary refuses anything else.
+  await assert.rejects(kernel.editDraft(d.id, { acpVersion: 3 }), /unknown ACP version/)
+  const v1copy = kernel.sessions.duplicateSession(d.id)
+  assert.equal('acpVersion' in kernel.sessions.snapshot(v1copy.id).info, false, 'a v1 source copies as v1')
+})

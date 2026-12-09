@@ -27,13 +27,13 @@ import {
   type SessionRole,
   type SkillSelection
 } from '../../shared/types'
-import { SESSION_FORK_RESULT, SESSION_NEW_RESULT } from '../acp'
+import type { OpenedSession } from '../acpProtocol'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
 import { normalizeConfigOptions, normalizeModes } from './modes'
-import { ACP_REQUEST_TIMEOUT_MS, assertNotManagerOwned, isDefaultSessionTitle } from './pure'
+import { assertNotManagerOwned, isDefaultSessionTitle } from './pure'
 import type {
   Connection,
   CreateAction,
@@ -214,6 +214,10 @@ export function editDraft(mgr: DraftsCtx, sessionId: string, patch: SessionDraft
     // chip it was just given and come back up in the old mode.
     s.info.modeId = undefined
   }
+  // Fixed at start; absent on the record means 1. Inert for now —
+  // TODO(acp-v2 stage 2): the start reads it to pick the protocol.
+  if (patch.acpVersion === 2) s.info.acpVersion = 2
+  else if (patch.acpVersion !== undefined) delete s.info.acpVersion
   if (patch.mcp !== undefined) s.info.mcp = patch.mcp
   // Takes effect at the next start: the network flag decides how the session's
   // own network is created, and a live one cannot be edited in place (§7.2).
@@ -390,34 +394,19 @@ export async function rewindSession(mgr: DraftsCtx, sessionId: string, entryId: 
     const ctx = await mgr.events.resolveLaunch(s.info.id)
     const mcpServers = await mgr.attachMcp(s, ctx)
     const meta = mgr.startMeta(ctx.agent, s.info.configValues)
-    const open = { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-    let result: { sessionId: string; modes?: unknown; configOptions?: unknown } | undefined
+    const setup = { cwd: ctx.remoteWorkspaceFolder, mcpServers, meta }
+    let result: OpenedSession | undefined
     let preface: string | undefined
     const messageId = lastAgent?.kind === 'agent' ? lastAgent.acpMessageId : undefined
-    if (conn.canFork && messageId && s.acpSessionId) {
+    if (conn.protocol.capabilities.fork && messageId && s.acpSessionId) {
       try {
-        result = await conn.peer.request(
-          'session/fork',
-          {
-            sessionId: s.acpSessionId,
-            cwd: ctx.remoteWorkspaceFolder,
-            mcpServers,
-            _meta: { ...(meta ?? {}), jetbrains: { air: { fork: { version: 1, messageId } } } }
-          },
-          SESSION_FORK_RESULT,
-          open
-        )
+        result = await conn.protocol.forkSession(s.acpSessionId, messageId, setup)
       } catch (e) {
         log.warn('session.rewind.fork-failed', { s: sessionId, err: e })
       }
     }
     if (!result) {
-      result = await conn.peer.request(
-        'session/new',
-        { cwd: ctx.remoteWorkspaceFolder, mcpServers, ...(meta ? { _meta: meta } : {}) },
-        SESSION_NEW_RESULT,
-        open
-      )
+      result = await conn.protocol.newSession(setup)
       if (hasSpeech) preface = rewindPreface(kept)
     }
     s.acpSessionId = result.sessionId
@@ -504,6 +493,9 @@ export function draftFrom(mgr: DraftsCtx, source: SessionInfo): SessionInfo {
     sanitizeSessionNetwork(source.network),
     Object.fromEntries(source.repos.map((r) => [r, repoMode(source, r)]))
   )
+  // The protocol pick is configuration too. Set before any persist runs: the
+  // record `createSession` scheduled is written from this same object.
+  if (source.acpVersion === 2) copy.acpVersion = 2
   return copy
 }
 

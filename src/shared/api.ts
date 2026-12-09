@@ -102,6 +102,9 @@ export interface SessionDraftPatch {
    *  the current modes; a repo without one takes the default. */
   repoModes?: Record<string, RepoMode>
   autoAllow?: boolean
+  /** The ACP version to speak once started (`SessionInfo.acpVersion`); 1
+   *  clears the pick. Editable only while a draft. */
+  acpVersion?: 1 | 2
   mcp?: McpSelection[]
   /** Skills to mount when the session starts. Absent leaves them unchanged;
    *  `[]` clears the selection. A change releases the draft's container — the

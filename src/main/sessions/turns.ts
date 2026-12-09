@@ -18,7 +18,6 @@ import {
   watcherTurnSatisfied,
   withoutWatch
 } from '../../shared/watchers'
-import { PROMPT_RESULT } from '../acp'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
@@ -106,9 +105,12 @@ export function promptBlocks(s: Session,
 
 /**
  * Run one prompt turn end-to-end: push its timeline entry (a `user` message or,
- * for the nudge, a `system` line), reset the turn-complete flag, run
- * `session/prompt`, and surface a non-`end_turn` stop or a thrown error. Returns
- * the raw turn outcome the enforcement decision consumes.
+ * for the nudge, a `system` line), reset the turn-complete flag, send the
+ * prompt and wait for the protocol's "turn ended" signal (`AcpProtocol.prompt`),
+ * and surface a non-`end_turn` stop or a failed turn. Returns the raw turn
+ * outcome the enforcement decision consumes — every turn-end reaction (the
+ * contract and its nudge, watcher wakes, limits, `session.turn`, auto-stop)
+ * hangs off this return.
  */
 export async function sendTurn(mgr: TurnsCtx, s: Session,
   text: string,
@@ -209,23 +211,18 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     // The start's own prompt: the end-to-end start phase ends at the first
     // update the agent sends back for it (`onSessionUpdate`).
     if (s.startTiming) s.startTiming.promptSent = true
-    const result = await conn.peer.request(
-      'session/prompt',
-      {
-        sessionId: s.acpSessionId,
-        prompt: [
-          ...(preface ? [{ type: 'text', text: preface }] : []),
-          ...mgr.promptBlocks(s, outbound, context, images)
-        ]
-      },
-      PROMPT_RESULT
-    )
+    // `attach` saw to the agent session: it throws for one never started.
+    const ended = await conn.protocol.prompt(s.acpSessionId!, [
+      ...(preface ? [{ type: 'text', text: preface }] : []),
+      ...mgr.promptBlocks(s, outbound, context, images)
+    ])
+    if (ended.error) throw ended.error
     // Only once the agent has taken it: a failed send keeps it for the retry.
     if (preface && s.preface === preface) {
       s.preface = undefined
       mgr.schedulePersist(s.ref)
     }
-    const reason = result.stopReason ?? undefined
+    const reason = ended.stopReason
     s.lastStopReason = reason
     if (reason && reason !== 'end_turn') {
       mgr.push(s, { kind: 'system', text: `stopped: ${reason}` })

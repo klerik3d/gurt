@@ -46,7 +46,7 @@ export function deleteSession(mgr: LifecycleCtx, sessionId: string): void {
   const s = mgr.sessions.get(sessionId)
   if (!s) return
   for (const resolve of s.pendingPermissions.values())
-    resolve({ outcome: { outcome: 'cancelled' } })
+    resolve({ outcome: 'cancelled' })
   // The container is bound to this session — take it down with the session.
   // Before the record goes: the container manager finds the container through
   // this map, so a session dropped first would leave its container orphaned

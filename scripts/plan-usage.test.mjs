@@ -45,7 +45,8 @@ await bundle({
       `    return Sessions.prototype.withLimit.apply(manager, args)`,
       `  }`,
       `}`,
-      `export { createBus } from ${S('src/main/bus.ts')}`
+      `export { createBus } from ${S('src/main/bus.ts')}`,
+      `export { decodeSessionUpdate } from ${S('src/main/acpProtocol/index.ts')}`
     ].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
@@ -54,7 +55,7 @@ await bundle({
   outfile
 })
 
-const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, cleanHoldPercent, cleanSessionCap, holdThreshold, LIMIT_DEFAULT_PERCENT, SessionManager, isOauthToken, tightest, createPlanUsage, createBus } = await import(
+const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, cleanHoldPercent, cleanSessionCap, holdThreshold, LIMIT_DEFAULT_PERCENT, SessionManager, isOauthToken, tightest, createPlanUsage, createBus, decodeSessionUpdate } = await import(
   pathToFileURL(outfile).href
 )
 
@@ -341,11 +342,14 @@ test('ACP usage metadata reaches dashboard cache with a token and no profile pol
     agentKinds: new Map([['work', 'claude-code']]),
     bus
   }
-  const update = (metadata) => SessionManager.prototype.onSessionUpdate.call(manager, {
-    sessionId: 's1', update: {
-      sessionUpdate: 'usage_update', used: 100, size: 200000, _meta: metadata
-    }
-  })
+  const update = (metadata) => {
+    const u = decodeSessionUpdate({
+      sessionId: 's1', update: {
+        sessionUpdate: 'usage_update', used: 100, size: 200000, _meta: metadata
+      }
+    })
+    SessionManager.prototype.onAgentEvent.call(manager, u.sessionId, u.event)
+  }
   update({ '_claude/rateLimit': LIVE_LIMIT })
   const first = (await store.get()).work
   assert.deepEqual(first.windows.map((w) => w.utilization), [70, 41])

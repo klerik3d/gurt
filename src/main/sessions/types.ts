@@ -10,7 +10,6 @@ import type {
   EnvRef,
   McpSelection,
   PersistedSession,
-  PromptCapabilities,
   PromptContext,
   PromptImage,
   RepoMode,
@@ -36,7 +35,7 @@ import type { ContainerStatusReason } from '../../shared/events'
 import type { ProxyConfig } from '../../shared/proxy'
 import type { LaunchContext } from '../containers'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
-import type { JsonRpcPeer } from '../jsonrpc'
+import type { AcpProtocol, PermissionAnswer } from '../acpProtocol'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
 import type { RpmChatLine } from '../../rpm/core'
@@ -49,16 +48,13 @@ import type { DpmChatLine } from '../../dpm/core'
  * to a container that no longer exists.
  */
 export interface Connection {
-  peer: JsonRpcPeer
+  /** The adapter's protocol — every call to the agent goes through it, and
+   *  what the connection supports is its `capabilities` (prompt content, fork,
+   *  modes, client methods), meaningful once `initialize` answered. */
+  protocol: AcpProtocol
   sessionId: string
   containerId: string
   agent: string
-  /** Prompt content the agent accepts, from the `initialize` response
-   *  (agent-level). Unset until `initialize` answers, and an agent may report
-   *  none at all. */
-  promptCapabilities?: PromptCapabilities | undefined
-  /** The adapter can `session/fork` (`sessionCapabilities.fork` in `initialize`). */
-  canFork?: boolean | undefined
   kill: () => void
   /** The `fs/*` + `terminal/*` handlers, for a session that masks. Their
    *  processes die with the connection. */
@@ -67,7 +63,7 @@ export interface Connection {
    *  resulting 'close' is expected, not a crash. Lives on the connection
    *  (not the session) so a session that has since reconnected to a
    *  *replacement* adapter can't have its own crash misclassified by a
-   *  flag meant for the old, still-closing one — see the peer identity
+   *  flag meant for the old, still-closing one — see the connection identity
    *  check the close handler already does below. */
   expectedExit?: boolean
 }
@@ -283,7 +279,7 @@ export interface Session {
   /** Consecutive turns that ended on a limit — what `limitBackoffMs` doubles on. */
   limitStrikes: number
   /** entry id -> resolver of a pending permission request. */
-  pendingPermissions: Map<number, (outcome: unknown) => void>
+  pendingPermissions: Map<number, (answer: PermissionAnswer) => void>
 }
 
 /** Capabilities the session manager needs from the container/mcp/store layers.
@@ -448,7 +444,7 @@ export interface PreparedDraft {
 
 export type PostTurnAction = 'none' | 'nudge' | 'incomplete'
 
-/** How one `session/prompt` round-trip ended, as `sendTurn` reports it. */
+/** How one prompt round-trip ended, as `sendTurn` reports it. */
 export interface TurnResult {
   stopReason?: string | undefined
   threw: boolean

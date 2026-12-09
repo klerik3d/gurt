@@ -98,15 +98,14 @@ function wire(kernel) {
   const scripts = {}
   kernel.sessions.attach = async (s) => ({
     promptCapabilities: undefined,
-    peer: {
-      request: async (method, params) => {
-        if (method !== 'session/prompt') return {}
+    protocol: {
+      prompt: async (_sessionId, prompt) => {
         const sc = scripts[s.info.id]
         sc.n = (sc.n ?? 0) + 1
-        sc.texts.push(params.prompt[0].text)
+        sc.texts.push(prompt[0].text)
         return { stopReason: 'end_turn', ...(await sc.run(sc.n)) }
       },
-      notify() {}
+      cancel() {}
     }
   })
   const agent = (id, run) => (scripts[id] = { run, texts: [] })

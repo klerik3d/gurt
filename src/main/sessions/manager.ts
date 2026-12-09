@@ -58,6 +58,7 @@ import type { resolveProxyPlan, ResolvedProxyPlan } from '../proxy/config'
 import type {
   AcpToolContent
 } from '../acp'
+import type { AgentEvent, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { errCtx } from '../log'
 
 import {
@@ -349,7 +350,7 @@ export class SessionManager {
     if (!agentId) return
     const prev = this.agentConfigs.get(agentId)
     const modes = s.modes ?? prev?.modes
-    const promptCapabilities = this.connections.get(s.info.id)?.promptCapabilities ?? prev?.promptCapabilities
+    const promptCapabilities = this.connections.get(s.info.id)?.protocol.capabilities.prompt ?? prev?.promptCapabilities
     const cfg: AgentConfig = {
       configOptions: s.configOptions ?? prev?.configOptions ?? [],
       commands: s.commands ?? prev?.commands ?? [],
@@ -422,7 +423,7 @@ export class SessionManager {
       commands: s.commands ?? cached?.commands,
       configOptions:
         s.configOptions ?? cached?.configOptions ?? (kind ? defaultAgentConfig(kind).configOptions : undefined),
-      promptCapabilities: this.connections.get(sessionId)?.promptCapabilities ?? cached?.promptCapabilities,
+      promptCapabilities: this.connections.get(sessionId)?.protocol.capabilities.prompt ?? cached?.promptCapabilities,
       startError: s.startError,
       queuePosition: this.queuePosition(sessionId),
       waiting: s.info.state === 'queued' ? this.queuedWaiting(s) : undefined,
@@ -798,8 +799,9 @@ export class SessionManager {
     const s = this.sessions.get(sessionId)
     if (!s) throw new Error('unknown session')
     const conn = this.connections.get(s.info.id)
-    if (!conn) throw new Error('agent is not running — send a prompt first')
-    await conn.peer.request('session/set_mode', { sessionId: s.acpSessionId, modeId })
+    if (!conn || !s.acpSessionId) throw new Error('agent is not running — send a prompt first')
+    if (!conn.protocol.capabilities.modes) throw new Error('this agent session has no modes')
+    await conn.protocol.setMode(s.acpSessionId, modeId)
     if (s.modes) s.modes.currentModeId = modeId
     // The pick itself is what a reattach restores — the bool below only drives
     // the auto/manual tag and is far too coarse to rebuild a mode from.
@@ -836,9 +838,8 @@ export class SessionManager {
       ]
     })
     return new Promise((resolve) => {
-      s.pendingPermissions.set(entry.id, (outcome) => {
-        const o = (outcome as { outcome?: { outcome?: string; optionId?: string } }).outcome
-        resolve({ ok: o?.outcome === 'selected' && o.optionId === 'apply', entryId: entry.id })
+      s.pendingPermissions.set(entry.id, (answer) => {
+        resolve({ ok: answer.outcome === 'selected' && answer.optionId === 'apply', entryId: entry.id })
       })
       if (s.pendingPermissions.size === 1)
         this.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
@@ -854,7 +855,7 @@ export class SessionManager {
     const entry = s.entries.find((e) => e.id === entryId)
     if (entry && entry.kind === 'permission')
       this.append(s, { type: 'patch', id: entryId, patch: { chosen: optionId } })
-    resolve({ outcome: { outcome: 'selected', optionId } })
+    resolve({ outcome: 'selected', optionId })
     if (s.pendingPermissions.size === 0)
       this.bus.emit('session.awaiting', { sessionId, ref: s.ref, awaiting: false })
     this.bus.emit('session.changed', { sessionId })
@@ -900,8 +901,8 @@ export class SessionManager {
   setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<void> { return start.setConfigOption(SessionManager.startCtx(this), sessionId, configId, value) }
   private applyAutoAllow(s: Session, conn: Connection): Promise<void> { return start.applyAutoAllow(SessionManager.startCtx(this), s, conn) }
   private toolDetail(content: AcpToolContent | undefined): string | undefined { return agentEvents.toolDetail(content) }
-  private onSessionUpdate(params: unknown): void { return agentEvents.onSessionUpdate(SessionManager.agentEventsCtx(this), params) }
-  private onPermission(params: unknown): unknown { return agentEvents.onPermission(SessionManager.agentEventsCtx(this), params) }
+  private onAgentEvent(acpSessionId: string, event: AgentEvent): void { return agentEvents.onAgentEvent(SessionManager.agentEventsCtx(this), acpSessionId, event) }
+  private onPermission(req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer> { return agentEvents.onPermission(SessionManager.agentEventsCtx(this), req) }
 
   // --- what the modules are given of this manager ---------------------------------
 
@@ -1122,8 +1123,8 @@ export class SessionManager {
       get events() { return m.events },
       get mask() { return m.mask },
       maskEnabled: () => m.maskEnabled(),
-      onPermission: (params) => m.onPermission(params),
-      onSessionUpdate: (params) => m.onSessionUpdate(params),
+      onAgentEvent: (acpSessionId, event) => m.onAgentEvent(acpSessionId, event),
+      onPermission: (req) => m.onPermission(req),
       push: (s, entry) => m.push(s, entry),
       repoConflict: (s) => m.repoConflict(s),
       get sessions() { return m.sessions },

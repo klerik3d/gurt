@@ -10,24 +10,12 @@ import {
   type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
-  type PermissionOption,
   type RepoMode,
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
-import {
-  COMMANDS_UPDATE,
-  CONFIG_OPTION_UPDATE,
-  MODE_UPDATE,
-  PERMISSION_REQUEST,
-  PLAN_UPDATE,
-  SESSION_UPDATE,
-  TEXT_CHUNK,
-  TOOL_CALL,
-  USAGE_UPDATE,
-  parseOrDrop,
-  type AcpToolContent
-} from '../acp'
+import type { AcpToolContent } from '../acp'
+import type { AgentEvent, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
@@ -38,8 +26,9 @@ import { assertProposalFits, contractToolFor } from './turnContract'
 import type { RpmTools } from '../../rpm/main'
 import type { NewLogRecord, Session, SessionEvents } from './types'
 
-// What the agent says back: ACP `session/update` notifications and permission
-// requests, and the calls its `gurt` tools make into the host (`complete`, ...).
+// What the agent says back: session events and permission requests (decoded by
+// the connection's protocol, `../acpProtocol`), and the calls its `gurt`
+// tools make into the host (`complete`, ...).
 
 /** What agentEvents.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
@@ -83,34 +72,28 @@ export function toolDetail(content: AcpToolContent | undefined): string | undefi
 }
 
 /**
- * A `session/update` notification. The envelope says which session and which
- * variant; each variant parses its own payload, so an adapter that changes
- * the shape of one update (or sends one gurt has never heard of) costs that
- * update only — the timeline around it keeps flowing.
+ * What the agent says about a session (`AgentEvent`, decoded by the
+ * connection's protocol). A variant the protocol could not read, or one gurt
+ * does not handle, arrives as `other`: it still counts as the agent speaking.
  */
-export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
-  const p = parseOrDrop(SESSION_UPDATE, params, 'session/update')
-  if (!p?.update) return
-  const s = mgr.bySessionId(p.sessionId)
+export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: AgentEvent): void {
+  const s = mgr.bySessionId(acpSessionId)
   if (!s || s.loading) return
   if (s.startTiming?.promptSent) {
     logPhase(s.info.id, 'start-to-first-update', Date.now() - s.startTiming.since)
     s.startTiming = undefined
   }
-  const raw = p.update
-  switch (raw.sessionUpdate) {
-    case 'agent_message_chunk':
-    case 'agent_thought_chunk': {
-      const u = parseOrDrop(TEXT_CHUNK, raw, raw.sessionUpdate)
-      const kind = raw.sessionUpdate === 'agent_message_chunk' ? 'agent' : 'thought'
-      const received = u?.content?.type === 'text' ? (u.content.text ?? '') : ''
+  switch (ev.type) {
+    case 'message_chunk': {
+      const kind = ev.kind
+      const received = ev.text
       if (!received) return
       // Inbound text goes onto the timeline exactly as the agent wrote it,
       // tokens included: a token split across two chunks is whole again in the
       // accumulated entry, and the chat view reveals it at render time.
       const text = received
       const last = s.entries[s.entries.length - 1]
-      const messageId = kind === 'agent' && u?.messageId ? u.messageId : undefined
+      const messageId = kind === 'agent' && ev.messageId ? ev.messageId : undefined
       // A new message id starts a new entry, so each entry names exactly one
       // fork point; chunks without ids (or of one message) still merge.
       if (last && last.kind === kind && (!messageId || messageId === last.acpMessageId)) {
@@ -121,8 +104,7 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     case 'tool_call': {
-      const u = parseOrDrop(TOOL_CALL, raw, 'tool_call')
-      if (!u) return
+      const u = ev
       const detail = mgr.toolDetail(u.content)
       mgr.push(s, {
         kind: 'tool',
@@ -136,8 +118,7 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     case 'tool_call_update': {
-      const u = parseOrDrop(TOOL_CALL, raw, 'tool_call_update')
-      if (!u) return
+      const u = ev
       const entry = s.entries.find((e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
       if (entry && entry.kind === 'tool') {
         const detail = mgr.toolDetail(u.content)
@@ -155,54 +136,38 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     case 'plan': {
-      const u = parseOrDrop(PLAN_UPDATE, raw, 'plan')
-      if (!u) return
-      s.plan = u.entries.map((e) => ({
-        content: e.content,
-        ...(e.priority ? { priority: e.priority } : {}),
-        status: e.status
-      }))
+      s.plan = ev.entries
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'available_commands_update': {
-      const u = parseOrDrop(COMMANDS_UPDATE, raw, 'available_commands_update')
-      if (!u) return
-      s.commands = u.availableCommands.map((c) => ({
-        name: c.name,
-        ...(c.description ? { description: c.description } : {})
-      }))
+    case 'commands': {
+      s.commands = ev.commands
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'current_mode_update': {
-      const u = parseOrDrop(MODE_UPDATE, raw, 'current_mode_update')
-      if (!u) return
-      if (s.modes) s.modes.currentModeId = u.currentModeId
-      else s.modes = { currentModeId: u.currentModeId, availableModes: [] }
+    case 'mode': {
+      if (s.modes) s.modes.currentModeId = ev.currentModeId
+      else s.modes = { currentModeId: ev.currentModeId, availableModes: [] }
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'config_option_update': {
-      const u = parseOrDrop(CONFIG_OPTION_UPDATE, raw, 'config_option_update')
-      if (!u) return
+    case 'config_options': {
       s.configOptions =
-        normalizeConfigOptions(u.configOptions, mgr.agentKinds.get(s.info.agent ?? '')) ??
+        normalizeConfigOptions(ev.configOptions, mgr.agentKinds.get(s.info.agent ?? '')) ??
         s.configOptions
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'usage_update': {
-      const u = parseOrDrop(USAGE_UPDATE, raw, 'usage_update')
-      if (!u) return
+    case 'usage': {
+      const u = ev
       const agent = s.info.agent
       const usageMeta = agent ? agentMain(mgr.agentKinds.get(agent))?.usageMeta : undefined
       if (agent && usageMeta) {
         // Plan state some adapters attach to their usage reports.
-        const state = usageMeta(u._meta ?? undefined)
+        const state = usageMeta(u.meta)
         if (state.rejected && s.busy) s.turnRejected = true
         if (state.windows.length || state.overage !== undefined || state.rejected !== undefined)
           mgr.bus.emit('agent.planUsage', { agent, ...state })
@@ -212,25 +177,17 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     default:
-      break // user_message_chunk — we add our own copy of the prompt
+      break // `other` — nothing gurt shows
   }
 }
 
 /** Permission requests are always interactive — use session modes (e.g. a
  *  bypass/accept-edits mode) to reduce how often the agent asks. */
-export function onPermission(mgr: AgentEventsCtx, params: unknown): unknown {
-  const p = parseOrDrop(PERMISSION_REQUEST, params, 'session/request_permission')
-  // A request we cannot read is one the user can never answer: refuse it
-  // rather than leave the agent waiting on a prompt that was never shown.
-  if (!p) return { outcome: { outcome: 'cancelled' } }
-  const s = mgr.bySessionId(p.sessionId)
-  const options: PermissionOption[] = p.options.map((o) => ({
-    optionId: o.optionId,
-    name: o.name ?? o.optionId,
-    ...(o.kind ? { kind: o.kind } : {})
-  }))
-  const title = p.toolCall?.title ?? 'permission request'
-  if (!s) return { outcome: { outcome: 'cancelled' } }
+export function onPermission(mgr: AgentEventsCtx, req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer> {
+  const s = mgr.bySessionId(req.sessionId)
+  const options = req.options
+  const title = req.title ?? 'permission request'
+  if (!s) return { outcome: 'cancelled' }
 
   // The gurt tools are our own plumbing: every turn must end with `complete`,
   // and `create_session` only ever produces an inert draft the user still has
@@ -242,7 +199,7 @@ export function onPermission(mgr: AgentEventsCtx, params: unknown): unknown {
     const allow =
       options.find((o) => o.kind === 'allow_once') ??
       options.find((o) => o.kind?.startsWith('allow'))
-    if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+    if (allow) return { outcome: 'selected', optionId: allow.optionId }
   }
 
   const entry = mgr.push(s, { kind: 'permission', title, options })

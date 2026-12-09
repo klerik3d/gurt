@@ -78,15 +78,14 @@ const scripts = {}
 const notified = []
 kernel.sessions.attach = async (s) => ({
   promptCapabilities: undefined,
-  peer: {
-    request: async (method, params) => {
-      if (method !== 'session/prompt') return {}
+  protocol: {
+    prompt: async (_sessionId, prompt) => {
       const sc = scripts[s.info.id]
       sc.n = (sc.n ?? 0) + 1
-      sc.texts.push(params.prompt[0].text)
+      sc.texts.push(prompt[0].text)
       return { stopReason: 'end_turn', ...(await sc.run(sc.n)) }
     },
-    notify: (method, params) => notified.push({ method, params })
+    cancel: (sessionId) => notified.push({ method: 'cancel', sessionId })
   }
 })
 const agent = (id, run) => (scripts[id] = { run, texts: [] })
@@ -304,10 +303,10 @@ test('hold keeps the clone from another session, even with the container down; r
 })
 
 test('cancelTurn, stopContainer, keepAlive', async () => {
-  mgr['connections'].set('e1', { peer: { notify: (method, params) => notified.push({ method, params }) } })
+  mgr['connections'].set('e1', { protocol: { cancel: (sessionId) => notified.push({ method: 'cancel', sessionId }) } })
   await port.cancelTurn('e1')
   mgr['connections'].delete('e1')
-  assert.deepEqual(notified.at(-1), { method: 'session/cancel', params: { sessionId: 'acp-e1' } })
+  assert.deepEqual(notified.at(-1), { method: 'cancel', sessionId: 'acp-e1' })
   await port.stopContainer('e1')
   assert.deepEqual(stopped, ['e1'])
   let pings = 0

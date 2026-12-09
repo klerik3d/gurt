@@ -455,6 +455,12 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
   // switching to a supporting agent and back loses nothing.
   const draftAgentDef = agentDef(agentKind(agents, info.agent) ?? '')
   const skillsUnsupported = !!draftAgentDef && draftAgentDef.skillsDir === null
+  // ACP v2 (preview) is offered only for a kind whose pinned adapter serves it
+  // (`AgentManifest.acpV2`). The pick is saved like any other draft setting.
+  // TODO(acp-v2 stage 2): the start does not read it yet — every session
+  // still speaks v1.
+  const acpV2Supported = !!draftAgentDef?.acpV2
+  const acpV2 = info.acpVersion === 2
 
   const setSkill = (name: string, on: boolean): void =>
     patch({
@@ -837,6 +843,37 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
         {advancedOpen && (
           <>
             {advancedOptions.map(configBlock)}
+            <div className="hc-block">
+              <div className="seclabel-row">
+                <span className="seclabel">ACP V2 (PREVIEW)</span>
+                <InfoDot text="speak the preview version 2 of the Agent Client Protocol with this session's agent. Fixed once the session starts." />
+              </div>
+              <div className="chip-row">
+                <button
+                  type="button"
+                  className={`chip-btn ${acpV2 ? 'on' : ''}`}
+                  disabled={!acpV2Supported}
+                  onClick={() => patch({ acpVersion: 2 })}
+                >
+                  on
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn ${!acpV2 ? 'on' : ''}`}
+                  disabled={!acpV2Supported}
+                  onClick={() => patch({ acpVersion: 1 })}
+                >
+                  off
+                </button>
+              </div>
+              {!acpV2Supported && (
+                <div className="hc-note">
+                  {draftAgentDef
+                    ? `${draftAgentDef.label}'s adapter does not support ACP v2 yet.`
+                    : 'Pick an agent first.'}
+                </div>
+              )}
+            </div>
             <div className="hc-foot">
               <span className="spacer" />
               <button

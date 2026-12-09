@@ -1,0 +1,176 @@
+// The per-connection ACP protocol layer: what the session manager says to an
+// adapter, and what it hears back, in gurt's own terms.
+//
+// The manager never names an ACP method. It asks a connection's `AcpProtocol`
+// to start, resume or fork an agent session, to prompt, cancel or set an
+// option, and it receives normalized `AgentEvent`s, `PermissionRequest`s and —
+// as the settling of `prompt()` — one "turn ended" signal. Which wire version
+// sits behind that is the protocol implementation's business:
+//
+//   - `v1.ts` speaks ACP v1 (schemas in `../acp.ts`) — today's only one.
+//   - A v2 implementation (stage 2, schemas in its own module) plugs in behind
+//     the same interface; `index.ts` is where the version is picked.
+//
+// Payloads stay as untrusted as before: an implementation parses everything it
+// hands upward (tolerantly, `acp.ts`'s philosophy) and never logs values.
+import type { CommandInfo, PermissionOption, PlanEntry, PromptCapabilities } from '../../shared/types'
+import type { AcpToolContent } from '../acp'
+
+/**
+ * What the connection supports, as negotiated by `initialize`. Callers ask
+ * this instead of assuming v1: a v2 adapter may offer no modes, no fork, and
+ * never the client `fs/*` / `terminal/*` methods.
+ */
+export interface ProtocolCapabilities {
+  /** Prompt content the agent accepts (agent-level); absent when the agent
+   *  reported none. */
+  prompt?: PromptCapabilities | undefined
+  /** The agent can fork a session at a message (rewind without a preface). */
+  fork: boolean
+  /** Session modes exist (`setMode`, mode updates). v1: always; v2: never. */
+  modes: boolean
+  /** gurt serves the agent's file reads/writes (advertised to it). */
+  clientFs: boolean
+  /** gurt serves the agent's terminals (advertised to it). */
+  clientTerminal: boolean
+}
+
+/** One MCP server descriptor handed to the agent at session setup. Opaque
+ *  here: it comes from the MCP layer in the shape the wire version needs. */
+export type McpServerDescriptor = unknown
+
+/** What every session setup carries: the agent's cwd, its MCP servers, and the
+ *  `_meta` the kind's plugin asks to forward (see `startMeta`). */
+export interface SessionSetup {
+  cwd: string
+  mcpServers: McpServerDescriptor[]
+  meta?: Record<string, unknown> | undefined
+}
+
+/**
+ * What opening (or reopening) an agent session reports. `modes` and
+ * `configOptions` are in the ACP v1 wire shape that `sessions/modes.ts`
+ * normalizes (`normalizeModes`, `normalizeConfigOptions`): an implementation
+ * for another version maps its own shapes onto these before handing them up.
+ */
+export interface OpenedSession {
+  sessionId: string
+  modes?: unknown
+  configOptions?: unknown
+}
+
+/** A resumed session reports the same, minus the id it was resumed under. */
+export type ResumedSession = Omit<OpenedSession, 'sessionId'>
+
+/**
+ * The one "turn ended" signal. `prompt()` settles with it when the agent's
+ * turn is over, however the version reports that — v1: the `session/prompt`
+ * response, or its rejection when the adapter dies; v2: the `idle`
+ * `state_update`. Everything gurt does at a turn's end (the turn contract and
+ * its nudge, watcher wakes, limits, `session.turn`, auto-stop) hangs off the
+ * caller awaiting it.
+ *
+ * `error` set means the turn failed (the adapter died, the request was
+ * refused, the agent reported a failure); `stopReason` is the agent's own
+ * reason otherwise (`end_turn`, `cancelled`, …), absent when it gave none.
+ */
+export interface TurnEnd {
+  stopReason?: string | undefined
+  error?: Error | undefined
+}
+
+/**
+ * Everything the agent tells gurt about a session, normalized. Kinds the
+ * version adds that gurt does not handle (and malformed variants, dropped by
+ * their parse) arrive as `other`: the manager still sees *that* the agent
+ * spoke (the start-to-first-update phase reads it), never what.
+ */
+export type AgentEvent =
+  | { type: 'message_chunk'; kind: 'agent' | 'thought'; text: string; messageId?: string | undefined }
+  | {
+      type: 'tool_call'
+      toolCallId: string
+      title?: string | undefined
+      kind?: string | undefined
+      status?: string | undefined
+      content?: AcpToolContent | undefined
+    }
+  | {
+      type: 'tool_call_update'
+      toolCallId: string
+      title?: string | undefined
+      status?: string | undefined
+      content?: AcpToolContent | undefined
+    }
+  | { type: 'plan'; entries: PlanEntry[] }
+  | { type: 'commands'; commands: CommandInfo[] }
+  | { type: 'mode'; currentModeId: string }
+  /** `configOptions` in the v1 wire shape (see `OpenedSession`). */
+  | { type: 'config_options'; configOptions: unknown }
+  | {
+      type: 'usage'
+      used: number
+      size: number
+      meta?: Record<string, unknown> | undefined
+      cost?: { amount: number; currency: string } | undefined
+    }
+  | { type: 'other' }
+
+/** The agent asks before it acts. */
+export interface PermissionRequest {
+  /** The agent's session id (`Session.acpSessionId`). */
+  sessionId: string
+  /** What it wants to do, as the agent titles it; absent when it gave none. */
+  title?: string | undefined
+  options: PermissionOption[]
+}
+
+/** gurt's answer to a permission request (the user's, or its own). */
+export type PermissionAnswer = { outcome: 'cancelled' } | { outcome: 'selected'; optionId: string }
+
+/** Where a protocol delivers what the agent says. */
+export interface ProtocolSink {
+  /** A session event; `acpSessionId` names the agent's session. */
+  onEvent(acpSessionId: string, event: AgentEvent): void
+  /** A permission request; the agent waits for the answer. */
+  onPermission(req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer>
+}
+
+/**
+ * One adapter connection's protocol. Built over a live JSON-RPC peer before
+ * `initialize`, so the agent's first notifications already find their
+ * handlers; `capabilities` is meaningful once `initialize` resolved.
+ */
+export interface AcpProtocol {
+  /** The wire version this connection speaks (the negotiated one). */
+  readonly version: 1 | 2
+  readonly capabilities: ProtocolCapabilities
+  /** The handshake. Rejects when the adapter never became a peer. */
+  initialize(): Promise<void>
+  /** Open a new agent session. */
+  newSession(setup: SessionSetup): Promise<OpenedSession>
+  /** Reopen an agent session this adapter does not know yet (after a restart
+   *  or a container wake). v1: `session/load`, whose replay the manager drops
+   *  (`Session.loading`); v2: `session/resume`. */
+  resumeSession(sessionId: string, setup: SessionSetup): Promise<ResumedSession>
+  /** Fork `sessionId` at the agent message `messageId`. Only when
+   *  `capabilities.fork`. */
+  forkSession(sessionId: string, messageId: string, setup: SessionSetup): Promise<OpenedSession>
+  /**
+   * Send one prompt and wait for the turn it starts to end: settles with the
+   * {@link TurnEnd} signal, never rejects. Never timed out — a turn takes as
+   * long as it takes. gurt never prompts a session whose turn is running.
+   */
+  prompt(sessionId: string, blocks: unknown[]): Promise<TurnEnd>
+  /** Ask the agent to stop the running turn; its end still arrives as the
+   *  turn's `TurnEnd` (v1: `stopReason: 'cancelled'`). */
+  cancel(sessionId: string): void
+  /** Switch the session's mode. Only when `capabilities.modes`. */
+  setMode(sessionId: string, modeId: string): Promise<void>
+  /** Set one config option; answers with the full option set the agent now
+   *  reports (v1 wire shape, see `OpenedSession`), when it reports one. */
+  setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<{ configOptions?: unknown }>
+  /** The adapter is gone: every turn still waiting ends with `err`. Idempotent;
+   *  a turn that already ended is not touched. */
+  close(err: Error): void
+}

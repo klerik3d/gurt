@@ -5,7 +5,7 @@ import type {
   ChatEntryBase,
   SessionInfo
 } from '../../shared/types'
-import { INITIALIZE_RESULT, SESSION_LOAD_RESULT } from '../acp'
+import { createProtocol, type AgentEvent, type PermissionAnswer, type PermissionRequest } from '../acpProtocol'
 import { createAcpClient } from '../acpClient'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
@@ -15,7 +15,7 @@ import { scopeKeeper } from '../oauth/keeper'
 import type { PiiMask } from '../pii'
 import { lineBuffer, spawnAcpAdapter, spawnInContainer } from '../provision'
 import { normalizeConfigOptions, normalizeModes } from './modes'
-import { ACP_REQUEST_TIMEOUT_MS, adapterExitCode } from './pure'
+import { adapterExitCode } from './pure'
 import type { Connection, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
@@ -42,8 +42,8 @@ export interface ConnectionCtx {
   readonly events: SessionEvents
   readonly mask: PiiMask
   maskEnabled(): boolean
-  onPermission(params: unknown): unknown
-  onSessionUpdate(params: unknown): void
+  onAgentEvent(acpSessionId: string, event: AgentEvent): void
+  onPermission(req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer>
   push(s: Session, entry: ChatEntryBase): ChatEntry
   repoConflict(s: Session): { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string } | undefined
   readonly sessions: Map<string, Session>
@@ -115,12 +115,35 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     (err) => log.error('internal.fail', { site: 'agent-process', s: key, pid: child.pid, err }),
     key
   )
+  // The client methods — only for a session that masks. Advertising them is
+  // what makes an agent route its file access and commands through gurt, where
+  // the PII barrier can reach them (docs/requirements-pii-mask.md §9); a
+  // session that does not mask keeps its agent doing both for itself, exactly
+  // as before. The protocol installs (and advertises) them.
+  const client = mgr.maskEnabled()
+    ? createAcpClient({
+        session: key,
+        agent: ctx.agent.id,
+        cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder,
+        exec: (argv, env) => spawnInContainer(ctx.exec, argv, env),
+        encode: (text) => mgr.mask.encode(key, text),
+        reveal: (text) => mgr.mask.decode(key, text)
+      })
+    : undefined
   // Built now (not after `initialize` resolves) so the close handler below —
   // which can fire before `initialize` ever comes back — closes over the
   // same object `detach()` marks, rather than reading a variable that may
   // not be assigned yet.
   const conn: Connection = {
-    peer,
+    protocol: createProtocol(
+      peer,
+      {
+        onEvent: (acpSessionId, event) => mgr.onAgentEvent(acpSessionId, event),
+        onPermission: (req) => mgr.onPermission(req)
+      },
+      { client }
+    ),
+    client,
     sessionId: key,
     containerId: ctx.containerId,
     agent: ctx.agent.id,
@@ -140,8 +163,11 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     })
     // Only clear the slot if it still holds *this* process — a replaced
     // container's adapter must not evict its successor on its way out.
-    if (mgr.connections.get(key)?.peer === peer) mgr.connections.delete(key)
+    if (mgr.connections.get(key) === conn) mgr.connections.delete(key)
     conn.client?.dispose()
+    // Every turn still waiting ends here (v1's in-flight `session/prompt`
+    // also rejects with the peer — whichever comes first ends it, once).
+    conn.protocol.close(new Error('agent process exited'))
     const expected = conn.expectedExit === true
     const dead = mgr.sessions.get(key)
     // Captured before anything below resets it — "was this session doing
@@ -153,7 +179,7 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
       dead.attached = false
       const wasAwaiting = dead.pendingPermissions.size > 0
       for (const resolve of dead.pendingPermissions.values())
-        resolve({ outcome: { outcome: 'cancelled' } })
+        resolve({ outcome: 'cancelled' })
       dead.pendingPermissions.clear()
       if (wasAwaiting)
         mgr.bus.emit('session.awaiting', {
@@ -165,8 +191,9 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
         dead.busy = false
         mgr.push(dead, { kind: 'system', text: 'agent process exited' })
       }
-      // The in-flight `session/prompt` of a busy session rejects with the peer,
-      // so its runPrompt still emits the `session.turn` ended the idle policy needs.
+      // The turn in flight of a busy session ends with the adapter (the
+      // protocol's "turn ended" signal, as an error), so its runPrompt still
+      // emits the `session.turn` ended the idle policy needs.
       // The adapter is what makes a session live: its exit ends this run, and
       // the record carries the run's shape (turns, wall time, how it died).
       log.info('session.end', {
@@ -182,45 +209,8 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     mgr.bus.emit('session.adapterExited', { sessionId: key, expected, wasLive })
   })
 
-  peer.onNotification('session/update', (params) => mgr.onSessionUpdate(params))
-  peer.onRequest('session/request_permission', (params) => mgr.onPermission(params))
-
-  // The client methods — only for a session that masks. Advertising them is
-  // what makes an agent route its file access and commands through gurt, where
-  // the PII barrier can reach them (docs/requirements-pii-mask.md §9); a
-  // session that does not mask keeps its agent doing both for itself, exactly
-  // as before.
-  const barrier = mgr.maskEnabled()
-  if (barrier) {
-    conn.client = createAcpClient({
-      session: key,
-      agent: ctx.agent.id,
-      cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder,
-      exec: (argv, env) => spawnInContainer(ctx.exec, argv, env),
-      encode: (text) => mgr.mask.encode(key, text),
-      reveal: (text) => mgr.mask.decode(key, text)
-    })
-    for (const [method, handler] of Object.entries(conn.client.handlers))
-      peer.onRequest(method, handler)
-  }
-
-  let init
   try {
-    init = await peer.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: barrier, writeTextFile: barrier },
-          terminal: barrier,
-          // Opt in to boolean config options so agents may expose native toggles
-          // (e.g. Claude's "Fast mode") instead of degrading them to a select.
-          session: { configOptions: { boolean: {} } }
-        }
-      },
-      INITIALIZE_RESULT,
-      { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-    )
+    await conn.protocol.initialize()
   } catch (e) {
     // The process is up but never became an ACP peer (hung, or spoke garbage)
     // — it would outlive this failed connect as an orphan inside the
@@ -230,8 +220,6 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     throw e
   }
 
-  conn.promptCapabilities = init.agentCapabilities?.promptCapabilities
-  conn.canFork = init.agentCapabilities?.sessionCapabilities?.fork != null
   // The session may have been deleted while the adapter was coming up. Its
   // `detach` found no connection to kill (this one did not exist yet), so
   // this process is the one thing that would outlive it — and caching it
@@ -246,7 +234,7 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
   return conn
 }
 
-/** Reconnect a session: spawn the adapter if needed and session/load.
+/** Reconnect a session: spawn the adapter if needed and resume its agent session.
  *  Concurrent callers share one in-flight attach — a prompt and a config
  *  change on a detached session would otherwise both `session/load`. */
 export function attach(mgr: ConnectionCtx, s: Session): Promise<Connection> {
@@ -299,17 +287,11 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
         // the pin, and the next `session/set_config_option` for it is
         // rejected as an invalid value.
         const meta = mgr.startMeta(ctx.agent, s.info.configValues)
-        const result = await conn.peer.request(
-          'session/load',
-          {
-            sessionId: s.acpSessionId,
-            cwd: ctx.remoteWorkspaceFolder,
-            mcpServers,
-            ...(meta ? { _meta: meta } : {})
-          },
-          SESSION_LOAD_RESULT,
-          { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-        )
+        const result = await conn.protocol.resumeSession(s.acpSessionId, {
+          cwd: ctx.remoteWorkspaceFolder,
+          mcpServers,
+          meta
+        })
         s.modes = normalizeModes(result.modes) ?? s.modes
         s.configOptions =
           normalizeConfigOptions(result.configOptions, ctx.agent.id) ?? s.configOptions

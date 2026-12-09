@@ -746,6 +746,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     async editDraft(sessionId: string, patch: SessionDraftPatch): Promise<void> {
       if (patch.role !== undefined && !isSessionRole(patch.role))
         throw new Error(`unknown session role "${String(patch.role)}"`)
+      if (patch.acpVersion !== undefined && patch.acpVersion !== 1 && patch.acpVersion !== 2)
+        throw new Error(`unknown ACP version "${String(patch.acpVersion)}"`)
       assertRepoModes(patch.repoModes)
       const info = sessions.snapshot(sessionId)?.info
       // A watcher or a reviewer is its manager's alone (docs/requirements-watchers.md

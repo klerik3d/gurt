@@ -179,10 +179,10 @@ export function cancel(mgr: PromptsCtx, sessionId: string, by: 'user' | 'host' =
   if (!s) return
   if (by === 'user' && s.info.watcher) s.cancelledAt = Date.now()
   const conn = mgr.connections.get(s.info.id)
-  if (s.acpSessionId) conn?.peer.notify('session/cancel', { sessionId: s.acpSessionId })
+  if (s.acpSessionId) conn?.protocol.cancel(s.acpSessionId)
   const wasAwaiting = s.pendingPermissions.size > 0
   for (const resolve of s.pendingPermissions.values())
-    resolve({ outcome: { outcome: 'cancelled' } })
+    resolve({ outcome: 'cancelled' })
   s.pendingPermissions.clear()
   if (wasAwaiting)
     mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: false })

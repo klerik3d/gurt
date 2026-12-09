@@ -285,8 +285,8 @@ for (const completes of [false, true]) {
     let release
     let held
     sess.attach = async () => ({
-      peer: {
-        request: async () => {
+      protocol: {
+        prompt: async () => {
           calls++
           seen.push(`request${calls}`)
           if (calls === 2 && completes) c.turnComplete = true

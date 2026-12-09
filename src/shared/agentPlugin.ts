@@ -143,6 +143,11 @@ export interface AgentManifest {
    *  Absent = it does. `false` is a kind that never sees gurt's tools: its
    *  turns end in the nudge and then `incomplete`. */
   acpMcp?: boolean
+  /** The pinned adapter serves ACP v2 (preview): a session of this kind may
+   *  be switched to it on its Config tab (`SessionInfo.acpVersion`). Absent =
+   *  v1 only, and the switch is disabled. Verified against the *pinned*
+   *  adapter, same rule as `skillsDir` — a pin bump re-checks it. */
+  acpV2?: boolean
 
   /** The CLI's native settings file, written from an instance's config JSON
    *  on every adapter launch. Absent: the kind takes no config JSON, and

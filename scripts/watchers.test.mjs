@@ -854,7 +854,7 @@ test('Stop between taking a wake and its session/prompt: the prompt is never sen
   sm['attach'] = async () => {
     // the Stop lands while the attach is in flight
     kernel.sessions.endWatcher(id, { outcome: 'stopped', summary: 'stopped by the user', at: new Date().toISOString(), by: 'user' })
-    return { peer: { request: async () => { sent++; return { stopReason: 'end_turn' } } } }
+    return { protocol: { prompt: async () => { sent++; return { stopReason: 'end_turn' } } } }
   }
   try {
     await sm['runPrompt'](live, 'wake')
@@ -870,7 +870,7 @@ test('a typed turn of a finished watcher is still sent', async () => {
   kernel.sessions.endWatcher(id, { outcome: 'success', summary: 's', at: new Date().toISOString(), by: 'agent' })
   live.ranOrigin = 'user'
   let sent = 0
-  sm['attach'] = async () => ({ peer: { request: async () => { sent++; return { stopReason: 'end_turn' } } } })
+  sm['attach'] = async () => ({ protocol: { prompt: async () => { sent++; return { stopReason: 'end_turn' } } } })
   try {
     await sm['runPrompt'](live, 'question')
   } finally {

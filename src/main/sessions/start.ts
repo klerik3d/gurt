@@ -19,7 +19,6 @@ import {
   type SessionInfo,
   type SessionRole
 } from '../../shared/types'
-import { SESSION_NEW_RESULT, SET_CONFIG_OPTION_RESULT } from '../acp'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
@@ -31,7 +30,7 @@ import { servePiiRewrite, stopPiiRewrite } from '../piiRewrite'
 import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
 import { nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
-import { ACP_REQUEST_TIMEOUT_MS, assertNotTemplate } from './pure'
+import { assertNotTemplate } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
 // Starting a session: the MCP servers and skills it gets, the config the agent is
@@ -317,16 +316,7 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     // (e.g. fast mode) are reconciled below, before the prompt.
     const meta = mgr.startMeta(ctx.agent, s.info.configValues)
     const result = await timedPhase(s.info.id, 'acp-session-new', () =>
-      conn.peer.request(
-        'session/new',
-        {
-          cwd: ctx.remoteWorkspaceFolder,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {})
-        },
-        SESSION_NEW_RESULT,
-        { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-      )
+      conn.protocol.newSession({ cwd: ctx.remoteWorkspaceFolder, mcpServers, meta })
     )
     s.acpSessionId = result.sessionId
     s.modes = normalizeModes(result.modes) ?? s.modes
@@ -428,13 +418,8 @@ export async function pushConfigOption(mgr: StartCtx, s: Session,
   conn: Connection,
   configId: string,
   value: string | boolean): Promise<void> {
-  const params =
-    typeof value === 'boolean'
-      ? { sessionId: s.acpSessionId, configId, type: 'boolean', value }
-      : { sessionId: s.acpSessionId, configId, value }
-  const res = await conn.peer.request('session/set_config_option', params, SET_CONFIG_OPTION_RESULT, {
-    timeoutMs: ACP_REQUEST_TIMEOUT_MS
-  })
+  if (!s.acpSessionId) throw new Error('session was never started')
+  const res = await conn.protocol.setConfigOption(s.acpSessionId, configId, value)
   const next = normalizeConfigOptions(res.configOptions, mgr.agentKinds.get(s.info.agent ?? ''))
   if (next) s.configOptions = next
 }
@@ -444,11 +429,11 @@ export async function pushConfigOption(mgr: StartCtx, s: Session,
  *  auto/manual choice (see {@link nextModeId}). Best-effort: unknown mode
  *  sets are left alone. */
 export async function applyAutoAllow(mgr: StartCtx, s: Session, conn: Connection): Promise<void> {
-  if (!s.acpSessionId) return
+  if (!s.acpSessionId || !conn.protocol.capabilities.modes) return
   const target = nextModeId(s.info, s.modes, mgr.vocabulary(s).modes)
   if (!target) return
   try {
-    await conn.peer.request('session/set_mode', { sessionId: s.acpSessionId, modeId: target })
+    await conn.protocol.setMode(s.acpSessionId, target)
     if (s.modes) s.modes.currentModeId = target
     // The mode chips read `modes.currentModeId`; a start/reattach that lands
     // in a different mode than the last snapshot showed has to say so, or the

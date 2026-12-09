@@ -723,6 +723,11 @@ export interface SessionInfo {
    *  agent no longer offers it). Cleared when the draft's auto/manual chip is
    *  set again — that is the user re-choosing at the coarser level. */
   modeId?: string | undefined
+  /** The ACP version picked for this session ("ACP v2 (preview)" on its
+   *  Config tab, offered for kinds whose manifest sets `acpV2`). Absent = 1.
+   *  Editable only while a draft, fixed at start; copies carry it.
+   *  TODO(acp-v2 stage 2): nothing reads it yet — every session speaks v1. */
+  acpVersion?: 1 | 2
   state: SessionState
   /** MCP servers to attach when this session starts (empty/undefined = none). */
   mcp?: McpSelection[]
