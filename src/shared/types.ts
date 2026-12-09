@@ -906,7 +906,8 @@ export interface ChatText {
   text: string
   /** The adapter's `messageId` for an agent message — what a native
    *  `session/fork` names as its fork point on a rewind. Absent when the
-   *  adapter sends none. */
+   *  adapter sends none. ACP v2 keys a thought by one too (its updates find
+   *  their entry by it). */
   acpMessageId?: string
   /** A user message's logical turn (`SettledTurn.turnId`, executor and
    *  reviewer only): what `SessionsPort.userPrompts`/`checkpointBefore` key on. */
@@ -1260,6 +1261,9 @@ export interface PersistedSession {
   pending?: PersistedPrompt[] | undefined
   info: SessionInfo
   acpSessionId?: string | undefined
+  /** The ACP version `acpSessionId` was created under, as negotiated (not the
+   *  pick, `info.acpVersion`). Absent = 1. */
+  acpSessionVersion?: 2 | undefined
   /** Rewound conversation owed to the agent ahead of its next prompt. */
   preface?: string | undefined
   /** Latest change proposal (outcome=changes) submitted via `complete`; last one wins. */

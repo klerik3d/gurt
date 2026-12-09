@@ -111,7 +111,7 @@ function useEntryTimes(sessionId: string, raw: ChatEntry[] | undefined): ChatEnt
       }
       if (status !== seen.status) {
         seen.status = status as string
-        if (status === 'completed' || status === 'failed') seen.endAt = now
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') seen.endAt = now
       }
     }
     const t = seenTimes.get(key)!

@@ -22,6 +22,14 @@ export const manifest: AgentManifest = {
   adapterPackages: ['@agentclientprotocol/codex-acp@2.7.0'],
   bin: 'codex-acp',
   binArgs: [],
+  // Verified in codex-acp@2.7.0 (dist/index.js, which bundles ACP SDK 2.6.0):
+  // its `agentProtocolRouter` serves v1 and v2 side by side and routes each
+  // connection by its `initialize`. Its v2 predates the Preview: no
+  // `idempotencyKey` (dropped by the SDK's schema; 2.8.0 is the first to
+  // honour it) and no `replay_complete` (gurt asks for no replay). A v2
+  // `session/resume` without replay is v1's resume of the same Codex thread,
+  // so either version resumes the other's sessions.
+  acpV2: true,
   secretEnv: 'OPENAI_API_KEY',
   // §5.2.1: fed through a materialized `~/.codex/auth.json`, with the env var
   // suppressed — a non-key value there wins and forces the API-key path.

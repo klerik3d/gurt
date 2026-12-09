@@ -1,0 +1,237 @@
+// Schemas for everything an ACP **v2** adapter sends us (the v1 ones are
+// `acp.ts`). Same rules as there, for the same reasons: the adapter is a
+// subprocess we do not control, so nothing here reaches into a payload without
+// parsing it, every object is loose, every field gurt does not act on is
+// optional, a cosmetic field of the wrong type degrades to `undefined`
+// (`.catch()`) instead of costing the payload, and payloads are never logged.
+//
+// v2 is ACP's Preview (https://agentclientprotocol.com/protocol/v2/schema).
+// Only what gurt reads is modelled; everything else rides along unparsed.
+// v2 enums and tagged unions are open: an unknown `sessionUpdate`, state,
+// status, stop reason or content `type` must never fail its envelope, so those
+// are plain strings here and the protocol (`acpProtocol/v2.ts`) decides what
+// an unknown one means.
+import { z } from 'zod'
+
+/** A cosmetic string: absent, null, or the wrong type all read as "not set". */
+const soft = z.string().nullish().catch(undefined)
+
+/** A field whose shape gurt does not read at all, but whose presence it may. */
+const opaque = z.unknown().optional()
+
+// ---------------------------------------------------------------------------
+// initialize
+// ---------------------------------------------------------------------------
+
+/** The protocol version an `initialize` answer selected — what decides whether
+ *  the connection speaks v2 or falls back to v1. Read before anything else, so
+ *  a v1 answer (whose other members are v1-shaped) is recognized as one. */
+export const INITIALIZE_VERSION = z.looseObject({
+  protocolVersion: z.number().nullish().catch(undefined)
+})
+
+/** v2 capability markers are objects: present (`{}`) means supported, absent
+ *  or `null` means not. Booleans are not markers in v2 — read as unsupported. */
+const marker = z
+  .unknown()
+  .optional()
+  .transform((v) => v !== null && typeof v === 'object' && !Array.isArray(v))
+
+export const INITIALIZE_RESULT = z.looseObject({
+  protocolVersion: z.number(),
+  capabilities: z
+    .looseObject({
+      session: z
+        .looseObject({
+          prompt: z
+            .looseObject({ image: marker, audio: marker, embeddedContext: marker })
+            .nullish()
+            .catch(undefined),
+          fork: opaque
+        })
+        .nullish()
+        .catch(undefined)
+    })
+    .nullish()
+    .catch(undefined)
+})
+
+/** `-32022` (Unsupported protocol version): the agent supports no version at
+ *  or below the one asked for. `data.supported` lists what it does support. */
+export const UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+export const UNSUPPORTED_VERSION_DATA = z.looseObject({
+  supported: z.array(z.number()).nullish().catch(undefined)
+})
+
+// ---------------------------------------------------------------------------
+// Request results
+// ---------------------------------------------------------------------------
+
+/** Items stay `unknown` so one malformed entry is skipped, not the list. */
+const LIST = z.array(z.unknown()).nullish().catch(undefined)
+
+/** `session/new`: the session id has no fallback, as in v1. `configOptions`
+ *  and `availableCommands` are always arrays in v2; tolerated when absent. */
+export const SESSION_NEW_RESULT = z.looseObject({
+  sessionId: z.string(),
+  configOptions: LIST,
+  availableCommands: LIST
+})
+
+export const SESSION_RESUME_RESULT = z.looseObject({
+  configOptions: LIST,
+  availableCommands: LIST
+})
+
+/**
+ * `session/prompt` answers once the user message is *inserted*, with its id —
+ * not when the turn ends (that is the `idle` `state_update`). The id is
+ * required by the spec but only kept for reference here: a success response
+ * is what says "inserted", whatever it carries.
+ */
+export const PROMPT_RESULT = z.looseObject({ messageId: soft })
+
+export const SET_CONFIG_OPTION_RESULT = z.looseObject({ configOptions: LIST })
+
+// ---------------------------------------------------------------------------
+// session/update
+// ---------------------------------------------------------------------------
+
+/** The envelope: which session, which variant. Variants parse on their own. */
+export const SESSION_UPDATE = z.looseObject({
+  sessionId: z.string(),
+  update: z.looseObject({ sessionUpdate: z.string().optional() }).optional()
+})
+
+/** One content block, as far as the timeline reads it (text). */
+export const CONTENT_BLOCK = z.looseObject({ type: soft, text: soft })
+
+/** `*_message_chunk`: appends one block to the message `messageId`. */
+export const CONTENT_CHUNK = z.looseObject({
+  messageId: z.string(),
+  content: CONTENT_BLOCK.optional().catch(undefined)
+})
+
+/** `agent_message` / `agent_thought`: an upsert. `content` present replaces the
+ *  message's content (`null` clears it); absent leaves it as it is. */
+export const MESSAGE_UPDATE = z.looseObject({
+  messageId: z.string(),
+  content: z.array(z.unknown()).nullish().catch(undefined)
+})
+
+/** A JSON-RPC error object, as an idle `state_update` carries the failure. */
+const ERROR_OBJECT = z.looseObject({
+  code: z.number().nullish().catch(undefined),
+  message: soft,
+  data: opaque
+})
+
+/** `state_update`: the session's foreground activity. `state` is open
+ *  (`running`, `idle`, `requires_action`, `unknown`, or a future one). */
+export const STATE_UPDATE = z.looseObject({
+  state: z.string(),
+  stopReason: soft,
+  error: ERROR_OBJECT.nullish().catch(undefined)
+})
+
+/** One v2 `ToolCallContent` item. `type` is open; the members below are the
+ *  ones the timeline preview reads. */
+export const TOOL_CONTENT_ITEM = z.looseObject({
+  type: soft,
+  // `content`
+  content: CONTENT_BLOCK.optional().catch(undefined),
+  // `diff` (diff file states): file operations plus an optional patch.
+  changes: z
+    .array(z.looseObject({ operation: soft, path: soft, oldPath: soft }).catch({}))
+    .nullish()
+    .catch(undefined),
+  patch: z.looseObject({ format: soft, text: soft }).nullish().catch(undefined),
+  // `terminal` (agent-owned, display-only) and `session` (a child session).
+  terminalId: soft,
+  sessionId: soft
+})
+export type V2ToolContentItem = z.infer<typeof TOOL_CONTENT_ITEM>
+
+/** `tool_call_update`: an upsert keyed by `toolCallId`. `content` present
+ *  replaces the call's content; absent leaves it. */
+export const TOOL_CALL_UPDATE = z.looseObject({
+  toolCallId: z.string(),
+  title: soft,
+  kind: soft,
+  status: soft,
+  content: z.array(z.unknown()).nullish().catch(undefined)
+})
+
+/** `tool_call_content_chunk`: appends one content item to the call. */
+export const TOOL_CALL_CONTENT_CHUNK = z.looseObject({
+  toolCallId: z.string(),
+  content: z.unknown()
+})
+
+/** `plan_update`: replaces the whole plan `planId`. Item plans only are read;
+ *  a markdown (or future) plan has no `entries`. */
+export const PLAN_UPDATE = z.looseObject({
+  plan: z.looseObject({
+    type: soft,
+    planId: z.string(),
+    entries: z
+      .array(z.looseObject({ content: z.string(), priority: soft, status: z.string() }))
+      .nullish()
+      .catch(undefined)
+  })
+})
+
+export const PLAN_REMOVED = z.looseObject({ planId: z.string() })
+
+/** `availableCommands`, on updates and on `session/new` / `session/resume`.
+ *  v2 tags each with a `type` (`command`, `skill`, …); gurt lists them all. */
+export const COMMAND = z.looseObject({ name: z.string(), description: soft })
+
+export const COMMANDS_UPDATE = z.looseObject({ availableCommands: LIST })
+
+export const CONFIG_OPTION_UPDATE = z.looseObject({ configOptions: LIST })
+
+/** Context-window accounting, as in v1. `cost` is a patch field in v2
+ *  (omitted = unchanged, `null` = cleared); read here as v1 reads it. */
+export const USAGE_UPDATE = z.looseObject({
+  used: z.number(),
+  size: z.number(),
+  _meta: z.record(z.string(), z.unknown()).nullish().catch(undefined),
+  cost: z.looseObject({ amount: z.number(), currency: z.string() }).nullish().catch(undefined)
+})
+
+/** `subagent_update`: announces (first time) or patches a child session. */
+export const SUBAGENT_UPDATE = z.looseObject({
+  sessionId: z.string(),
+  title: soft,
+  description: soft,
+  state: z.looseObject({ state: soft }).nullish().catch(undefined)
+})
+
+/** `session_message` / `session_message_chunk`: a message between sessions. */
+export const SESSION_MESSAGE = z.looseObject({
+  messageId: soft,
+  senderSessionId: soft,
+  recipientSessionId: soft
+})
+
+// ---------------------------------------------------------------------------
+// session/request_permission
+// ---------------------------------------------------------------------------
+
+/** v2 asks with its own `title` (required, tolerated absent) and an optional
+ *  `subject` — for a tool call, the same patch a `tool_call_update` carries. */
+export const PERMISSION_REQUEST = z.looseObject({
+  sessionId: z.string(),
+  title: soft,
+  subject: z
+    .looseObject({
+      type: soft,
+      toolCall: z.looseObject({ toolCallId: soft, title: soft }).nullish().catch(undefined),
+      command: soft
+    })
+    .nullish()
+    .catch(undefined),
+  options: z.array(z.looseObject({ optionId: z.string(), name: soft, kind: soft })).default([])
+})

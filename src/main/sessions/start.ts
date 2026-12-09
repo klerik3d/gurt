@@ -319,8 +319,11 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
       conn.protocol.newSession({ cwd: ctx.remoteWorkspaceFolder, mcpServers, meta })
     )
     s.acpSessionId = result.sessionId
+    // The version it was created under, for every later resume.
+    s.acpSessionVersion = conn.protocol.version === 2 ? 2 : undefined
     s.modes = normalizeModes(result.modes) ?? s.modes
     s.configOptions = normalizeConfigOptions(result.configOptions, ctx.agent.id)
+    if (result.commands) s.commands = result.commands
     s.attached = true
     s.info.state = 'started'
     await mgr.applyStartConfig(s, conn)

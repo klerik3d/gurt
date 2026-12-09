@@ -78,7 +78,17 @@ export function toolDetail(content: AcpToolContent | undefined): string | undefi
  */
 export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: AgentEvent): void {
   const s = mgr.bySessionId(acpSessionId)
-  if (!s || s.loading) return
+  if (!s) return
+  // The end of a history replay a resume asked for (v2): what follows is live.
+  // (gurt asks for none today — a v2 resume has no replay to drop.)
+  if (ev.type === 'replay_complete') {
+    if (s.loading) {
+      s.loading = false
+      mgr.bus.emit('session.changed', { sessionId: s.info.id })
+    }
+    return
+  }
+  if (s.loading) return
   if (s.startTiming?.promptSent) {
     logPhase(s.info.id, 'start-to-first-update', Date.now() - s.startTiming.since)
     s.startTiming = undefined
@@ -100,6 +110,93 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
         mgr.append(s, { type: 'append', id: last.id, text, at: Date.now() })
       } else {
         mgr.push(s, { kind, text, ...(messageId ? { acpMessageId: messageId } : {}) })
+      }
+      break
+    }
+    case 'message': {
+      // v2: one message of `kind` per id; a thought and a message may share one.
+      const entry = findLast(s, (e) => e.kind === ev.kind && e.acpMessageId === ev.messageId)
+      if (entry && 'text' in entry) {
+        if (!ev.replace) {
+          if (ev.text) mgr.append(s, { type: 'append', id: entry.id, text: ev.text, at: Date.now() })
+        } else if (ev.text !== entry.text) {
+          // Re-delivering the entry replaces it in the fold (applyLog).
+          mgr.append(s, { type: 'entry', entry: { ...entry, text: ev.text, endAt: Date.now() } })
+        }
+      } else if (ev.text) {
+        mgr.push(s, { kind: ev.kind, text: ev.text, acpMessageId: ev.messageId })
+      }
+      break
+    }
+    case 'tool_upsert': {
+      const u = ev
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      const detail = u.content !== undefined ? (mgr.toolDetail(u.content) ?? '') : undefined
+      if (entry && entry.kind === 'tool') {
+        mgr.append(s, {
+          type: 'patch',
+          id: entry.id,
+          patch: {
+            ...(u.status ? { status: u.status } : {}),
+            ...(u.title ? { title: u.title } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+            ...(isTerminalToolStatus(u.status) && entry.endAt == null ? { endAt: Date.now() } : {})
+          }
+        })
+      } else {
+        mgr.push(s, {
+          kind: 'tool',
+          toolCallId: u.toolCallId,
+          title: u.title ?? u.kind ?? 'tool call',
+          status: u.status ?? 'pending',
+          ...(u.kind ? { toolKind: u.kind } : {}),
+          ...(detail ? { detail } : {}),
+          ...(isTerminalToolStatus(u.status) ? { endAt: Date.now() } : {})
+        })
+      }
+      break
+    }
+    case 'tool_content': {
+      const u = ev
+      const more = mgr.toolDetail(u.content)
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      if (entry && entry.kind === 'tool') {
+        if (!more) break
+        const detail = entry.detail ? `${entry.detail}\n${more}` : more
+        mgr.append(s, { type: 'patch', id: entry.id, patch: { detail: detail.slice(0, TOOL_DETAIL_MAX) } })
+      } else {
+        // A chunk may come before the call's first update: it creates it.
+        mgr.push(s, { kind: 'tool', toolCallId: u.toolCallId, title: 'tool call', status: 'pending', ...(more ? { detail: more } : {}) })
+      }
+      break
+    }
+    case 'subagent': {
+      // No subagent view yet: one visible placeholder per child, so its work
+      // is never silently gone from the timeline.
+      const u = ev
+      const toolCallId = `subagent:${u.childSessionId}`
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === toolCallId)
+      const status = u.state ? subagentStatus(u.state) : undefined
+      if (entry && entry.kind === 'tool') {
+        const title = u.title ? subagentTitle(u.title) : undefined
+        if ((title && title !== entry.title) || (status && status !== entry.status))
+          mgr.append(s, {
+            type: 'patch',
+            id: entry.id,
+            patch: {
+              ...(title ? { title } : {}),
+              ...(status ? { status } : {}),
+              ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
+            }
+          })
+      } else {
+        mgr.push(s, {
+          kind: 'tool',
+          toolCallId,
+          title: subagentTitle(u.title),
+          status: status ?? 'in_progress',
+          toolKind: 'subagent'
+        })
       }
       break
     }
@@ -180,6 +277,28 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       break // `other` — nothing gurt shows
   }
 }
+
+/** Cap on a tool call's preview built from streamed content chunks (v2). */
+const TOOL_DETAIL_MAX = 4000
+
+/** The last timeline entry matching `pred`, searching from the end — where an
+ *  entry still receiving updates almost always is. */
+function findLast(s: Session, pred: (e: ChatEntry) => boolean): ChatEntry | undefined {
+  for (let i = s.entries.length - 1; i >= 0; i--) {
+    const e = s.entries[i]
+    if (e && pred(e)) return e
+  }
+  return undefined
+}
+
+/** The placeholder's title for a child session (v2 subagent). */
+const subagentTitle = (title: string | undefined): string =>
+  `Subagent: ${title || 'untitled'} — subagent view not implemented yet`
+
+/** A child's foreground state, as its placeholder's tool status: working
+ *  while it runs (or waits on the user), done when idle. */
+const subagentStatus = (state: string): string =>
+  state === 'idle' ? 'completed' : state === 'requires_action' ? 'pending' : 'in_progress'
 
 /** Permission requests are always interactive — use session modes (e.g. a
  *  bypass/accept-edits mode) to reduce how often the agent asks. */

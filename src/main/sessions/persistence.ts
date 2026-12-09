@@ -69,6 +69,7 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       info: r.info,
       ref: { workspace: r.info.workspace, task: r.info.task, env: r.info.env },
       acpSessionId: r.acpSessionId,
+      ...(r.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
       preface: r.preface,
       proposal: r.proposal,
       records: r.log,
@@ -128,6 +129,7 @@ export function recordsFor(mgr: PersistenceCtx, ws: string, task: string): Persi
     return {
       info,
       acpSessionId: s.acpSessionId,
+      ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
       preface: s.preface,
       proposal: s.proposal,
       ...(s.ranOrigin ? { ranOrigin: s.ranOrigin } : {}),

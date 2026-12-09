@@ -97,7 +97,8 @@ export const pendingInfo = (p: PendingPrompt): PendingPromptInfo => ({
 
 /** A tool call that will not change status again. */
 export const isTerminalToolStatus = (status: string | null | undefined): boolean =>
-  status === 'completed' || status === 'failed'
+  // `cancelled` is ACP v2's (a call the user denied, or work a cancel stopped).
+  status === 'completed' || status === 'failed' || status === 'cancelled'
 
 /** True when `title` is still the auto-generated default for `role` — the
  *  bare role name, or role name + index — rather than something the user

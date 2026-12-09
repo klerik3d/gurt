@@ -52,6 +52,10 @@ export interface Connection {
    *  what the connection supports is its `capabilities` (prompt content, fork,
    *  modes, client methods), meaningful once `initialize` answered. */
   protocol: AcpProtocol
+  /** The ACP version this connection asked for (`acpVersionToAsk`); the one
+   *  it speaks is `protocol.version`. A cached connection is reused only for
+   *  the same ask. */
+  asked: 1 | 2
   sessionId: string
   containerId: string
   agent: string
@@ -154,6 +158,11 @@ export interface Session {
   info: SessionInfo
   ref: EnvRef
   acpSessionId?: string | undefined
+  /** The ACP version `acpSessionId` was created under — the *negotiated* one,
+   *  not the pick (`info.acpVersion`): a v2 pick an adapter refused is v1
+   *  here. A resume asks for it (`session/load` for v1, `session/resume` for
+   *  v2). Absent = 1. Persisted. */
+  acpSessionVersion?: 2 | undefined
   /** Conversation to hand the agent ahead of the next prompt — set by a rewind
    *  the adapter could not fork natively. Persisted until that prompt is sent. */
   preface?: string | undefined

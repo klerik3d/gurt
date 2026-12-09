@@ -46,7 +46,7 @@ type Handler = (params: unknown) => unknown
  * whatever detail is available and appends it to the message so callers (and
  * users) can see the real reason.
  */
-function formatRpcError(error: {
+export function formatRpcError(error: {
   code?: number | undefined
   message?: string | undefined
   data?: unknown
@@ -67,6 +67,9 @@ function formatRpcError(error: {
   }
   const err = new Error(detail ? `${base}: ${detail}` : base)
   if (error.code !== undefined) (err as Error & { code?: number }).code = error.code
+  // Kept as sent for callers that act on it (ACP v2's -32022 lists the
+  // versions the agent supports); never logged, like any payload.
+  if (error.data !== undefined) (err as Error & { data?: unknown }).data = error.data
   return err
 }
 
@@ -229,11 +232,18 @@ export abstract class JsonRpcEndpoint {
     return true
   }
 
-  protected send(msg: unknown): void {
+  /**
+   * Every message goes out on its own: one request, notification or response
+   * per frame, never a JSON-RPC batch (ACP v2 forbids them, and no ACP
+   * version uses them). Our own request ids are positive integers from
+   * `nextId`, so a request never carries a `null` id either (v2 requires a
+   * string or integer); a response echoes the id of the request it answers.
+   */
+  protected send(msg: Record<string, unknown>): void {
     const json = JSON.stringify(msg)
     // Byte length, not code units — the trace's `bytes` is what went on the wire.
     const frame = this.write(json)
-    if (trace) this.traceFrame('out', msg as Record<string, unknown>, Buffer.byteLength(frame, 'utf8'))
+    if (trace) this.traceFrame('out', msg, Buffer.byteLength(frame, 'utf8'))
   }
 
   private traceFrame(dir: 'in' | 'out', msg: RpcFrame | Record<string, unknown>, bytes: number): void {

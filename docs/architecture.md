@@ -68,9 +68,13 @@ None of them speaks ACP on the wire. Each connection holds an `AcpProtocol`
 (`src/main/acpProtocol/`) that turns gurt's operations (start, resume, fork,
 prompt, cancel, set mode or option) into the version's methods, and the agent's
 traffic into `AgentEvent`s and `PermissionRequest`s. It also carries the one
-"turn ended" signal: `prompt()` settles with a `TurnEnd`. `v1.ts` is the only
-implementation today (schemas in `src/main/acp.ts`); `capabilities` says what
-the connection supports (prompt content, fork, modes, client fs/terminal).
+"turn ended" signal: `prompt()` settles with a `TurnEnd`. `v1.ts` speaks ACP v1
+(schemas in `src/main/acp.ts`), `v2.ts` the v2 Preview (schemas in
+`src/main/acpV2.ts`); `createProtocol` asks for the session's version, and
+`negotiate.ts` falls back to v1 when an adapter refuses v2. `capabilities` says
+what the connection supports (prompt content, fork, modes, client fs/terminal).
+The version a session's agent session was created under is persisted
+(`acpSessionVersion`), and a resume asks for that one.
 
 Historical specs and design notes live in this folder — see its [index](README.md).
 

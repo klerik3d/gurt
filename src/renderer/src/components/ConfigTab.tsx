@@ -31,6 +31,7 @@ import { agentDef } from '../../../shared/agents'
 import { agentKind, agentName, useAgentConfig, useAgents } from '../useAgents'
 import { useMcpEntries } from '../useMcp'
 import { useSkillEntries } from '../useSkills'
+import { usePiiStatus } from '../usePii'
 import { NetworkPicker } from './Network'
 import { PickerField } from './PickerField'
 import { useOutsideClose } from '../hooks'
@@ -456,11 +457,16 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
   const draftAgentDef = agentDef(agentKind(agents, info.agent) ?? '')
   const skillsUnsupported = !!draftAgentDef && draftAgentDef.skillsDir === null
   // ACP v2 (preview) is offered only for a kind whose pinned adapter serves it
-  // (`AgentManifest.acpV2`). The pick is saved like any other draft setting.
-  // TODO(acp-v2 stage 2): the start does not read it yet — every session
-  // still speaks v1.
+  // (`AgentManifest.acpV2`). The pick is saved like any other draft setting
+  // and read at the start: the session asks its adapter for v2 (and carries
+  // on in v1, saying so in the chat, if the adapter refuses).
   const acpV2Supported = !!draftAgentDef?.acpV2
   const acpV2 = info.acpVersion === 2
+  // v2 has no client file/terminal methods, so masking cannot reach the
+  // agent's own file reads and commands there (docs/requirements-pii-mask.md
+  // §9): only the chat is masked. Said where the pick is made.
+  const piiStatus = usePiiStatus(info.id)
+  const maskingOn = !!piiStatus?.settings.backend
 
   const setSkill = (name: string, on: boolean): void =>
     patch({
@@ -871,6 +877,12 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                   {draftAgentDef
                     ? `${draftAgentDef.label}'s adapter does not support ACP v2 yet.`
                     : 'Pick an agent first.'}
+                </div>
+              )}
+              {acpV2Supported && acpV2 && maskingOn && (
+                <div className="hc-note">
+                  Masking covers the chat only in ACP v2: the agent reads files and runs commands
+                  itself, so file and command access are not masked.
                 </div>
               )}
             </div>

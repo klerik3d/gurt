@@ -410,8 +410,10 @@ export async function rewindSession(mgr: DraftsCtx, sessionId: string, entryId: 
       if (hasSpeech) preface = rewindPreface(kept)
     }
     s.acpSessionId = result.sessionId
+    s.acpSessionVersion = conn.protocol.version === 2 ? 2 : undefined
     s.preface = preface
     s.modes = normalizeModes(result.modes) ?? s.modes
+    if (result.commands) s.commands = result.commands
     s.configOptions = normalizeConfigOptions(result.configOptions, ctx.agent.id) ?? s.configOptions
     s.attached = true
     await mgr.applyStartConfig(s, conn)

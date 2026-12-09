@@ -7,9 +7,11 @@
 // as the settling of `prompt()` — one "turn ended" signal. Which wire version
 // sits behind that is the protocol implementation's business:
 //
-//   - `v1.ts` speaks ACP v1 (schemas in `../acp.ts`) — today's only one.
-//   - A v2 implementation (stage 2, schemas in its own module) plugs in behind
-//     the same interface; `index.ts` is where the version is picked.
+//   - `v1.ts` speaks ACP v1 (schemas in `../acp.ts`).
+//   - `v2.ts` speaks ACP v2, the Preview (schemas in `../acpV2.ts`).
+//   - `index.ts` picks one per connection: `createProtocol` asks for the
+//     session's version, and `negotiate.ts` falls back to v1 when an adapter
+//     refuses v2.
 //
 // Payloads stay as untrusted as before: an implementation parses everything it
 // hands upward (tolerantly, `acp.ts`'s philosophy) and never logs values.
@@ -57,6 +59,9 @@ export interface OpenedSession {
   sessionId: string
   modes?: unknown
   configOptions?: unknown
+  /** The session's slash commands, when the answer carries them (v2 reports
+   *  them on `session/new` and `session/resume`; v1 only by update). */
+  commands?: CommandInfo[] | undefined
 }
 
 /** A resumed session reports the same, minus the id it was resumed under. */
@@ -80,6 +85,18 @@ export interface TurnEnd {
 }
 
 /**
+ * One prompt *submission*, as opposed to one attempt at sending it. v2 sends
+ * `idempotencyKey` with every `session/prompt`, so that an agent that already
+ * inserted the message answers a retry of the same submission with the
+ * original message instead of inserting it twice. The caller mints the key
+ * once per submission and passes the same one to every attempt; v1 has no
+ * such field and ignores it.
+ */
+export interface PromptSubmission {
+  idempotencyKey: string
+}
+
+/**
  * Everything the agent tells gurt about a session, normalized. Kinds the
  * version adds that gurt does not handle (and malformed variants, dropped by
  * their parse) arrive as `other`: the manager still sees *that* the agent
@@ -87,6 +104,13 @@ export interface TurnEnd {
  */
 export type AgentEvent =
   | { type: 'message_chunk'; kind: 'agent' | 'thought'; text: string; messageId?: string | undefined }
+  /**
+   * v2: one agent message or thought, keyed by `messageId` (its id is unique
+   * per kind, so a thought and a message may share one). `replace`: `text` is
+   * the message's whole content now (an `agent_message` / `agent_thought`
+   * upsert); otherwise it appends (a chunk). An unknown id creates the entry.
+   */
+  | { type: 'message'; kind: 'agent' | 'thought'; messageId: string; text: string; replace: boolean }
   | {
       type: 'tool_call'
       toolCallId: string
@@ -102,6 +126,36 @@ export type AgentEvent =
       status?: string | undefined
       content?: AcpToolContent | undefined
     }
+  /**
+   * v2: a tool call upsert keyed by `toolCallId` — creates the call when the
+   * manager has not seen the id, patches it otherwise (only the manager knows
+   * which). Fields absent leave the call's as they are; `content` present
+   * replaces its content.
+   */
+  | {
+      type: 'tool_upsert'
+      toolCallId: string
+      title?: string | undefined
+      kind?: string | undefined
+      status?: string | undefined
+      content?: AcpToolContent | undefined
+    }
+  /** v2: content appended to a tool call (created when unknown). */
+  | { type: 'tool_content'; toolCallId: string; content: AcpToolContent }
+  /**
+   * v2: a child session (subagent) of this session — announced, relabelled,
+   * or reporting its state. gurt has no subagent view yet: the manager keeps
+   * one visible placeholder per child. Everything else the child says is
+   * represented by that placeholder, never shown as the parent's own.
+   */
+  | {
+      type: 'subagent'
+      childSessionId: string
+      title?: string | undefined
+      state?: string | undefined
+    }
+  /** v2: the history replay a `session/resume` asked for is over. */
+  | { type: 'replay_complete' }
   | { type: 'plan'; entries: PlanEntry[] }
   | { type: 'commands'; commands: CommandInfo[] }
   | { type: 'mode'; currentModeId: string }
@@ -142,9 +196,13 @@ export interface ProtocolSink {
  * handlers; `capabilities` is meaningful once `initialize` resolved.
  */
 export interface AcpProtocol {
-  /** The wire version this connection speaks (the negotiated one). */
+  /** The wire version this connection speaks — the negotiated one, once
+   *  `initialize` resolved (before that, the one asked for). */
   readonly version: 1 | 2
   readonly capabilities: ProtocolCapabilities
+  /** Set when v2 was asked for and the adapter refused it, so the connection
+   *  fell back to v1: why, in words the user can read. */
+  readonly fallback?: string | undefined
   /** The handshake. Rejects when the adapter never became a peer. */
   initialize(): Promise<void>
   /** Open a new agent session. */
@@ -160,12 +218,15 @@ export interface AcpProtocol {
    * Send one prompt and wait for the turn it starts to end: settles with the
    * {@link TurnEnd} signal, never rejects. Never timed out — a turn takes as
    * long as it takes. gurt never prompts a session whose turn is running.
+   * `submission` carries the submission's idempotency key (v2); without one,
+   * v2 mints a key for this attempt alone.
    */
-  prompt(sessionId: string, blocks: unknown[]): Promise<TurnEnd>
+  prompt(sessionId: string, blocks: unknown[], submission?: PromptSubmission): Promise<TurnEnd>
   /** Ask the agent to stop the running turn; its end still arrives as the
-   *  turn's `TurnEnd` (v1: `stopReason: 'cancelled'`). */
+   *  turn's `TurnEnd` (`stopReason: 'cancelled'`, in v2 also when the prompt
+   *  was dropped before it was inserted). */
   cancel(sessionId: string): void
-  /** Switch the session's mode. Only when `capabilities.modes`. */
+  /** Switch the session's mode. Only when `capabilities.modes` (v1). */
   setMode(sessionId: string, modeId: string): Promise<void>
   /** Set one config option; answers with the full option set the agent now
    *  reports (v1 wire shape, see `OpenedSession`), when it reports one. */

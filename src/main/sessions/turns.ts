@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Vocabulary } from '../../shared/agentVocabulary'
 import type { PlanHold } from '../../shared/planUsage'
 import {
@@ -159,6 +160,11 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   // The fix in flight, written with `interrupted` below; `delivered` once its
   // message and checkpoint are on disk, right before the agent is asked.
   if (dpmTurn) s.dpmInFlight = { ...(s.turn?.key ? { key: s.turn.key } : {}), entry: promptEntry.id }
+  // This message's submission: its key (ACP v2's `idempotencyKey`) names it on
+  // every attempt to send it, so an agent that already inserted it answers a
+  // resend with the original instead of a second copy. A new message — even
+  // the same text again — is a new submission with a new key.
+  const submission = { idempotencyKey: randomUUID() }
   // Prompt start: the turn is incomplete until `complete` fires; clear any
   // prior violation overlay.
   s.turnComplete = false
@@ -212,10 +218,11 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     // update the agent sends back for it (`onSessionUpdate`).
     if (s.startTiming) s.startTiming.promptSent = true
     // `attach` saw to the agent session: it throws for one never started.
-    const ended = await conn.protocol.prompt(s.acpSessionId!, [
-      ...(preface ? [{ type: 'text', text: preface }] : []),
-      ...mgr.promptBlocks(s, outbound, context, images)
-    ])
+    const ended = await conn.protocol.prompt(
+      s.acpSessionId!,
+      [...(preface ? [{ type: 'text', text: preface }] : []), ...mgr.promptBlocks(s, outbound, context, images)],
+      submission
+    )
     if (ended.error) throw ended.error
     // Only once the agent has taken it: a failed send keeps it for the retry.
     if (preface && s.preface === preface) {

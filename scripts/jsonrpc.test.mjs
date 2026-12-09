@@ -609,3 +609,32 @@ after(() => {
   fs.rmSync(outfile, { force: true })
   fs.rmSync(sandbox, { recursive: true, force: true })
 })
+
+// ACP v2 forbids JSON-RPC batches and `null` request ids: every message goes
+// out as one object on its own line, and our requests are numbered.
+test('outbound: one message per frame, never a batch; request ids are integers', async () => {
+  const h = makePeer('s')
+  h.peer.onRequest('ask', () => ({ ok: true }))
+  void h.peer.request('first', {}).catch(() => {})
+  void h.peer.request('second', {}).catch(() => {})
+  h.peer.notify('note', { n: 1 })
+  h.feed('{"jsonrpc":"2.0","id":"str-7","method":"ask","params":{}}\n')
+  h.feed('{"jsonrpc":"2.0","id":8,"method":"nope","params":{}}\n')
+  await drain()
+  assert.equal(h.writes.length, 5)
+  for (const line of h.writes) {
+    assert.ok(line.endsWith('\n') && !line.slice(0, -1).includes('\n'), 'one line per message')
+    const msg = JSON.parse(line)
+    assert.ok(!Array.isArray(msg), 'never a batch')
+    assert.equal(msg.jsonrpc, '2.0')
+  }
+  const sent = h.sent()
+  const requests = sent.filter((f) => f.method && 'id' in f)
+  assert.deepEqual(requests.map((f) => f.method), ['first', 'second'])
+  for (const r of requests) assert.ok(Number.isInteger(r.id) && r.id > 0, 'a numbered request id, never null')
+  assert.equal('id' in sent.find((f) => f.method === 'note'), false, 'a notification has no id')
+  // A response echoes the id it answers, string or number.
+  assert.deepEqual(sent.find((f) => f.id === 'str-7').result, { ok: true })
+  assert.equal(sent.find((f) => f.id === 8).error.code, -32601)
+  h.close()
+})

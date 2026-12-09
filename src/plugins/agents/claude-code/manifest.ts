@@ -25,6 +25,15 @@ export const manifest: AgentManifest = {
   adapterPackages: ['@agentclientprotocol/claude-agent-acp@0.108.1'],
   bin: 'claude-agent-acp',
   binArgs: [],
+  // Verified in claude-agent-acp@0.108.1 (dist/serve.js, ACP SDK 2.8.0's
+  // `agentProtocolRouter`): unless CLAUDE_AGENT_ACP_PROTOCOL says otherwise
+  // it serves v1 and v2 side by side, routing each connection by the
+  // `initialize` it reads — v2 for a requested version ≥ 2. Its v2 is the one
+  // published just before the Preview: `state_update`, `session/resume`,
+  // `replay_complete` and subagents are there, `idempotencyKey` is not (the
+  // SDK's schema drops the field; 0.109.0 is the first to honour it). v1 and
+  // v2 sessions share Claude Code's transcripts, so either resumes the other.
+  acpV2: true,
   secretEnv: 'CLAUDE_CODE_OAUTH_TOKEN',
   // §5.2.1: the access token rides that variable directly — the one kind for
   // which the original env-var assumption held.
