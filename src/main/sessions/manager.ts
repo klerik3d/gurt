@@ -24,7 +24,6 @@ import {
   type SessionContainer,
   type SessionInfo,
   type SessionNetwork,
-  type RepoMode,
   type SessionFlow,
   type SessionRole,
   type SessionSnapshot,
@@ -38,7 +37,7 @@ import type { SessionDraftPatch } from '../../shared/api'
 import { taskKey } from '../../shared/keys'
 import { cleanSessionCap, holdThreshold, type PlanHold } from '../../shared/planUsage'
 import type { Bus } from '../bus'
-import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
+import type { GurtHooks, ProactiveHooks } from '../mcp/gurtServer'
 import {
   watcherActive,
   type PendingWake,
@@ -738,19 +737,7 @@ export class SessionManager {
 
   private onComplete(sessionId: string, p: ChangeProposal): void { return agentEvents.onComplete(SessionManager.agentEventsCtx(this), sessionId, p) }
 
-  private gurtHooks(s: Session): {
-    role: SessionRole
-    mounts: { repo: string; mode: RepoMode }[]
-    onComplete: (p: ChangeProposal) => void
-    onCreateSession: (req: AgentSessionRequest) => Promise<{ sessionId: string; title: string }>
-    onUpdateSession: (sessionId: string, upd: AgentSessionUpdate) => Promise<AgentDraftSummary>
-    onListDrafts: () => AgentDraftSummary[]
-    admin?: AdminHooks
-    proactive?: ProactiveHooks
-    watcher?: WatcherToolHooks
-    cacheSeconds?: number
-    rpm?: RpmToolHooks
-  } {
+  private gurtHooks(s: Session): GurtHooks {
     return agentEvents.gurtHooks(SessionManager.agentEventsCtx(this), s)
   }
 
