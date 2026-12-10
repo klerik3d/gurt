@@ -334,12 +334,13 @@ export function Chat({
   // Clicking the pinned bar jumps straight to the real message it's echoing,
   // clearing the same clearance the recompute above uses so the bar doesn't
   // immediately re-cover it.
-  const scrollToPinned = () => {
+  const scrollToPinned = (moveFocus: boolean) => {
     const feed = feedRef.current
     const id = pinnedId ?? lastUserId
     if (!feed || id === undefined) return
     const node = feed.querySelector<HTMLElement>(`.msg-user[data-eid="${id}"]`)
     if (!node) return
+    if (moveFocus) node.focus({ preventScroll: true })
     // The message lands just under the bar, so the bar hands over to the
     // previous request (or leaves) through its own transition instead of
     // fighting the message for the same spot.
@@ -682,7 +683,7 @@ function PinnedRequest({
 }: {
   text: string
   visible: boolean
-  onNavigate: () => void
+  onNavigate: (moveFocus: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const textRef = useRef<HTMLSpanElement>(null)
@@ -704,23 +705,36 @@ function PinnedRequest({
   return (
     <div
       className={`pinned-req has-copy ${open ? 'open' : ''} ${visible ? '' : 'off'}`}
-      onClick={onNavigate}
+      inert={!visible}
+      onClick={() => onNavigate(false)}
     >
-      <span className="seclabel">↑ YOUR REQUEST</span>
-      <span className="pinned-req-text" ref={textRef} key={text}>
-        {text}
-      </span>
+      <button
+        type="button"
+        className="pinned-req-jump"
+        aria-label="Jump to your request"
+        onClick={(event) => {
+          event.stopPropagation()
+          onNavigate(event.detail === 0)
+        }}
+      >
+        <span className="seclabel">↑ YOUR REQUEST</span>
+        <span className="pinned-req-text" ref={textRef} key={text}>
+          {text}
+        </span>
+      </button>
       <CopyButton text={text} title="copy request" className="copy-inline" />
       {truncated && (
-        <span
+        <button
+          type="button"
           className="pinned-req-toggle mono"
-          onClick={(e) => {
-            e.stopPropagation()
+          aria-expanded={open}
+          onClick={(event) => {
+            event.stopPropagation()
             setOpen((o) => !o)
           }}
         >
           {open ? 'collapse ▴' : 'expand ▾'}
-        </span>
+        </button>
       )}
     </div>
   )
@@ -776,7 +790,7 @@ function Msg({
   switch (entry.kind) {
     case 'user':
       return (
-        <div className="msg msg-user has-copy" data-eid={entry.id}>
+        <div className="msg msg-user has-copy" data-eid={entry.id} tabIndex={-1}>
           <CopyButton text={entry.text} title="copy message" />
           <MsgTime at={entry.at} />
           <span className="msg-dot msg-dot-user" />
@@ -948,13 +962,18 @@ function PlanPinned({ plan }: { plan: PlanEntry[] }) {
   const current = plan.find((p) => p.status === 'in_progress') ?? plan.find((p) => p.status !== 'completed')
   return (
     <div className="plan-pin">
-      <div className="plan-pin-bar" onClick={() => setOpen((o) => !o)}>
+      <button
+        type="button"
+        className="plan-pin-bar"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
         <span className="seclabel">{open ? '▾' : '▸'} PLAN</span>
         <span className="plan-count mono">
           {done} / {plan.length}
         </span>
         {!open && current && <span className="plan-current">◪ {current.content}</span>}
-      </div>
+      </button>
       {open && (
         <div className="plan-list">
           {plan.map((p, i) => (
@@ -1742,8 +1761,11 @@ function Composer({
         </div>
       </div>
       {micError && (
-        <div className="composer-mic-error" onClick={() => setMicError(null)} title="dismiss">
-          {micError}
+        <div className="composer-mic-error">
+          <div role="alert">{micError}</div>
+          <button type="button" className="chip-x" aria-label="Dismiss" onClick={() => setMicError(null)}>
+            ×
+          </button>
         </div>
       )}
     </div>

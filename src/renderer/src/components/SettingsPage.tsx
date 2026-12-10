@@ -111,10 +111,15 @@ function NavItem({
   onSection: (s: SettingsSection) => void
 }): JSX.Element {
   return (
-    <div className={`set-nav-item ${active ? 'active' : ''}`} onClick={() => onSection(s)}>
+    <button
+      type="button"
+      className={`set-nav-item ${active ? 'active' : ''}`}
+      aria-current={active ? 'page' : undefined}
+      onClick={() => onSection(s)}
+    >
       <Icon name={SECTION_ICON[s]} size={14} className="icon-fixed" />
       {sectionLabel(s)}
-    </div>
+    </button>
   )
 }
 
@@ -135,7 +140,7 @@ function GroupFold({
   onToggle: () => void
 }): JSX.Element {
   return (
-    <div className="set-nav-item set-nav-fold" onClick={onToggle}>
+    <button type="button" className="set-nav-item set-nav-fold" aria-expanded={open} onClick={onToggle}>
       <Icon
         name="chevron"
         size={12}
@@ -143,7 +148,7 @@ function GroupFold({
       />
       {icon && <Icon name={icon} size={14} className="faint icon-fixed" />}
       {label}
-    </div>
+    </button>
   )
 }
 

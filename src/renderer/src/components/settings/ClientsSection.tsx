@@ -15,7 +15,7 @@ import {
   cleanSessionCap
 } from '../../../../shared/planUsage'
 import { refreshAgents } from '../../useAgents'
-import { useOutsideClose } from '../../hooks'
+import { useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { AgentIcon, Icon } from '../icons'
 import { AgentTag } from '../tags'
@@ -26,6 +26,8 @@ import { CredentialPick } from './shared'
 
 /** Temp-keyed rows are new instances whose id is minted from the label on save. */
 const isTemp = (id: string) => id.startsWith('__new__:')
+/** The carried-focus key of "+ New client" — no client id looks like it. */
+const ADD_FOCUS = '+add'
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
 
@@ -64,6 +66,11 @@ export function ClientsSection() {
   const [draftCap, setDraftCap] = useState('')
   const [draftHoldAt, setDraftHoldAt] = useState('')
   const [error, setError] = useState('')
+  // Keyboard focus follows the open card's trigger as rows expand and collapse
+  // (the row and the card are different elements), and lands on "+ New
+  // client" when the row goes away.
+  const focus = useCarriedFocus()
+  const cardRef = useRef<HTMLDivElement>(null)
 
   const load = () => {
     window.gurt.getAgents().then(setAgents).catch((e: unknown) => setError(String(e)))
@@ -85,6 +92,7 @@ export function ClientsSection() {
   }
 
   const collapse = () => {
+    if (open) focus.carry(isTemp(open) ? ADD_FOCUS : open, cardRef.current)
     setOpen(null)
     setDraft(null)
     setError('')
@@ -147,9 +155,9 @@ export function ClientsSection() {
     }
     const out: AgentsFile = {}
     const taken = new Set(Object.keys(agents).filter((id) => !isTemp(id) && id !== open))
+    const finalId = isTemp(open) ? uniqueId(inst.label, inst.kind, taken) : open
     for (const [id, a] of Object.entries(agents)) {
       if (id === open) {
-        const finalId = isTemp(id) ? uniqueId(inst.label, inst.kind, taken) : id
         out[finalId] = inst
       } else if (!isTemp(id)) {
         out[id] = a
@@ -157,6 +165,7 @@ export function ClientsSection() {
     }
     try {
       await persist(out)
+      focus.carry(finalId, cardRef.current)
       setOpen(null)
       setDraft(null)
     } catch (e) {
@@ -181,7 +190,10 @@ export function ClientsSection() {
     delete next[id]
     try {
       await persist(next)
-      if (open === id) collapse()
+      if (open === id) {
+        collapse()
+        focus.carry(ADD_FOCUS, cardRef.current)
+      }
     } catch (e) {
       setError(String(e))
     }
@@ -197,7 +209,7 @@ export function ClientsSection() {
           <span className="set-count mono">{count} configured</span>
         </div>
         <span className="spacer" />
-        <button className="btn btn-primary" onClick={add}>
+        <button className="btn btn-primary" ref={focus.target(ADD_FOCUS)} onClick={add}>
           + New client
         </button>
       </div>
@@ -209,22 +221,37 @@ export function ClientsSection() {
           const example = draft && agentDef(draft.kind)?.clientConfig?.example
           if (open !== id)
             return (
-              <div key={id} className="set-row clickable" onClick={() => expand(id, cfg)}>
+              <button
+                type="button"
+                key={id}
+                ref={focus.target(id)}
+                className="set-row clickable"
+                aria-expanded={false}
+                onClick={(e) => {
+                  focus.carry(id, e.currentTarget)
+                  expand(id, cfg)
+                }}
+              >
                 <span className="set-row-label">{cfg.label || 'unnamed'}</span>
                 <AgentTag kind={cfg.kind} name={kindLabel} />
                 <span className="spacer" />
                 <Icon name="chevron" size={12} className="faint chev-closed" />
-              </div>
+              </button>
             )
           return (
-            <div key={id} className="set-card">
+            <div key={id} ref={cardRef} className="set-card">
               <div className="set-card-head" onClick={collapse}>
-                <span className="set-row-label">{draft?.label || cfg.label || 'new client'}</span>
-                <AgentTag
-                  kind={draft?.kind ?? cfg.kind}
-                  name={agentDef(draft?.kind ?? cfg.kind)?.label ?? cfg.kind}
-                />
-                <span className="spacer" />
+                {/* The head holds the delete button, so it can't be a button
+                    itself; the title part is the keyboard trigger. It has no
+                    handler of its own — its click bubbles to the head's. */}
+                <button type="button" ref={focus.target(id)} className="set-card-toggle" aria-expanded={true}>
+                  <span className="set-row-label">{draft?.label || cfg.label || 'new client'}</span>
+                  <AgentTag
+                    kind={draft?.kind ?? cfg.kind}
+                    name={agentDef(draft?.kind ?? cfg.kind)?.label ?? cfg.kind}
+                  />
+                  <span className="spacer" />
+                </button>
                 <button
                   className="btn-danger-text sm"
                   onClick={(e) => {

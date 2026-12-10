@@ -602,6 +602,8 @@ textarea.input {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  /* A <button> when it opens a menu: undo the UA font so it matches the span. */
+  font: inherit;
   font-family: var(--mono);
   font-size: var(--fs-11);
   color: var(--faint);
@@ -1137,6 +1139,9 @@ textarea.input {
   right: 0;
   min-width: 150px;
 }
+.sb-sort-menu .menu-item {
+  width: 100%;
+}
 .sb-filter-wrap { flex: none; padding: 3px 10px 5px; }
 .sb-filter-row { display: flex; align-items: center; gap: 4px; }
 .sb-filter { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--faint); border: 1px solid var(--border); border-radius: var(--r-sm); }
@@ -1356,6 +1361,16 @@ textarea.input {
     animation: none;
   }
 }
+.pinned-req-jump {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
 .pinned-req .seclabel {
   letter-spacing: var(--ls-tight);
   flex: none;
@@ -1368,13 +1383,15 @@ textarea.input {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pinned-req.open {
+.pinned-req.open,
+.pinned-req.open .pinned-req-jump {
   align-items: flex-start;
 }
 .pinned-req.open .pinned-req-text {
   white-space: pre-wrap;
 }
 .pinned-req-toggle {
+  padding: 0;
   font-size: var(--fs-11);
   color: var(--faint);
   flex: none;
@@ -1829,6 +1846,9 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 10px;
+  font: inherit;
+  text-align: left;
+  width: 100%;
   padding: 7px 20px;
   cursor: pointer;
   user-select: none;
@@ -2057,11 +2077,13 @@ textarea.input {
   background: var(--hover);
 }
 .composer-mic-error {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
   margin-top: 8px;
   font-size: var(--fs-12);
   color: var(--red);
   text-align: center;
-  cursor: pointer;
 }
 
 /* Composer popup menus. Each pops up directly over the button that opened it:
@@ -2697,6 +2719,18 @@ textarea.input {
   font-size: var(--fs-13);
   font-weight: 600;
 }
+.btn-link.env-name,
+.btn-link.queue-title {
+  line-height: inherit;
+  text-align: start;
+}
+.btn-link.env-name:hover,
+.btn-link.queue-title:hover {
+  text-decoration: none;
+}
+.env-name:not(:hover) {
+  color: inherit;
+}
 .env-status {
   font-size: var(--fs-12);
 }
@@ -2738,6 +2772,9 @@ textarea.input {
 .queue-title {
   font-size: var(--fs-13);
   color: var(--text);
+}
+.queue-title > .dim {
+  display: block;
 }
 
 /* Changes thread. */
@@ -2950,12 +2987,17 @@ textarea.input {
   gap: 1px;
   padding: 10px 8px;
 }
+/* Nav items and group folds are <button>s: full-width, left-aligned, and the
+   UA font undone (before font-size, so .set-nav-fold's own font still wins). */
 .set-nav-item {
   display: flex;
   align-items: center;
+  width: 100%;
+  text-align: left;
   gap: 9px;
   padding: 7px 10px;
   border-radius: var(--r-sm);
+  font: inherit;
   font-size: var(--fs-13);
   color: var(--dim);
   cursor: pointer;
@@ -3040,6 +3082,12 @@ textarea.input {
 .set-row.clickable:hover {
   border-color: var(--border2);
   color: inherit;
+}
+/* A collapsed, expandable row is a <button>: keep it a full-width block row. */
+button.set-row {
+  width: 100%;
+  text-align: left;
+  font: inherit;
 }
 .set-row-label {
   font-size: var(--fs-13);
@@ -3289,6 +3337,24 @@ textarea.input {
   border-bottom: 1px solid var(--border);
   border-radius: var(--r-md) var(--r-md) 0 0;
   cursor: pointer;
+}
+/* The head is a <button> when it holds no other control (credentials)... */
+button.set-card-head {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+}
+/* ...else only its title part is (clients: the head also holds delete). The
+   toggle takes the head's place in its flex row, laying its children out the
+   same way, so the head looks as it did when they were its own children. */
+.set-card-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  text-align: left;
+  font: inherit;
 }
 .set-card-body {
   display: flex;
@@ -3889,6 +3955,9 @@ textarea.input {
   border-color: var(--border2);
 }
 .dash-row-title {
+  padding: 0;
+  font: inherit;
+  text-align: left;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -3897,11 +3966,17 @@ textarea.input {
   min-width: 110px;
 }
 .dash-row-where {
+  color: var(--dim);
+  text-align: left;
   font-size: var(--fs-11);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 0 1 auto;
+}
+.btn-link.dash-row-where:hover {
+  color: var(--accent);
+  text-decoration: none;
 }
 .dash-row .agent-mark {
   flex: none;
@@ -3949,6 +4024,9 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 7px;
+  font: inherit;
+  text-align: left;
+  width: 100%;
   padding: 2px 2px 2px 0;
   cursor: pointer;
   font-size: var(--fs-12);
@@ -4575,18 +4653,19 @@ textarea.input {
    White like a browser page: most HTML assumes it, whatever the app's theme. */
 .file-html { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .file-preview-note { font-size: var(--fs-11); margin-right: 6px; white-space: nowrap; }
-/* An image file: fitted by default, its own size on click; a checkerboard
+/* An image file: fitted by default, with a size toggle; a checkerboard
    shows through transparency. */
 .file-image { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px;
   background: repeating-conic-gradient(var(--surface) 0% 25%, var(--app) 0% 50%) 50% / 20px 20px; }
-.file-image img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; box-shadow: 0 0 0 1px var(--border); }
-.file-image.actual img { max-width: none; max-height: none; cursor: zoom-out; }
+.file-image img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 0 0 1px var(--border); }
+.file-image.actual img { max-width: none; max-height: none; }
 /* A path in an agent message (or a Markdown file) that opens the file view. */
 .file-link { cursor: pointer; text-decoration: underline dotted color-mix(in srgb, var(--accent) 60%, transparent); text-underline-offset: 3px; }
 code.file-link { color: var(--accent); }
 .file-link:hover { text-decoration-style: solid; }
 .file-toolbar .chip-btn { padding: 2px 10px; }
 .file-statusbar { display: flex; flex: none; justify-content: flex-end; gap: 16px; padding: 4px 12px; font-size: var(--fs-10); color: var(--faint); border-top: 1px solid var(--border); }
+.file-image-size { font: inherit; color: inherit; }
 .file-error { padding: 8px 12px; color: var(--red); background: color-mix(in srgb, var(--red) 4%, transparent); font-size: var(--fs-12); overflow-wrap: anywhere; flex: none; }
 .file-navigation { display: flex; flex-direction: column; max-height: 35%; flex: none; border-top: 1px solid var(--border2); background: var(--surface); }
 .file-navigation-head { display: flex; align-items: center; gap: 12px; padding: 5px 12px; font-size: var(--fs-11); }

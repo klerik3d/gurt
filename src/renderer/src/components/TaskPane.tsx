@@ -102,9 +102,9 @@ export function TaskPane({
               <div key={s.id}>
                 <div className="env-row">
                   <Dot tone={dot.tone} pulse={dot.pulse} hollow={dot.hollow} />
-                  <span className="env-name clickable" onClick={() => onSelectSession(s.id)}>
+                  <button type="button" className="btn-link env-name clickable" onClick={() => onSelectSession(s.id)}>
                     {s.title}
-                  </span>
+                  </button>
                   <EnvTag name={s.env} />
                   {c.repos.map((r) => (
                     <RepoTag key={r} name={r} />
@@ -171,15 +171,15 @@ export function TaskPane({
           {queued.map((s) => (
             <div key={s.id} className="queue-row">
               <span className="queue-pos mono">#{positions[s.id]}</span>
-              <span className="queue-title clickable" onClick={() => onSelectSession(s.id)}>
+              <button type="button" className="btn-link queue-title clickable" onClick={() => onSelectSession(s.id)}>
                 {s.title}
                 {s.pending?.map((p, i) => (
-                  <div key={p.id} className="dim">
+                  <span key={p.id} className="dim">
                     {i + 1}. {p.auto ? 'Auto: ' : ''}{p.text}{p.images ? ` · ${p.images} image(s)` : ''}
-                  </div>
+                  </span>
                 ))}
-                {s.queueWaiting && <div className="dim">{s.queueWaiting}</div>}
-              </span>
+                {s.queueWaiting && <span className="dim">{s.queueWaiting}</span>}
+              </button>
               <EnvTag name={s.env} />
               {s.repos.map((r) => (
                 <RepoTag key={r} name={r} />
