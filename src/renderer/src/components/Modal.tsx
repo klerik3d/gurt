@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { ownsEscape, useDialogFocus } from '../hooks'
 import { Icon } from './icons'
 
 export function Modal({
@@ -19,10 +20,14 @@ export function Modal({
   width?: number
   children: ReactNode
 }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  useDialogFocus(ref)
+
   // Esc dismisses the modal — unless a nested popup (menu) captured it first.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && dismissible) onClose()
+      if (e.key === 'Escape' && dismissible && ownsEscape(ref.current, e)) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -31,13 +36,14 @@ export function Modal({
   return (
     <div className="modal-backdrop" onMouseDown={() => { if (dismissible) onClose() }}>
       <div
-        role="dialog" aria-modal="true" aria-label={title}
+        ref={ref} tabIndex={-1}
+        role="dialog" aria-modal="true" aria-labelledby={titleId}
         className={`modal${wide ? ' modal-wide' : ''}${full ? ' modal-full' : ''}`}
         style={width ? { width } : undefined}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
-          <span className="modal-title">{title}</span>
+          <span id={titleId} className="modal-title">{title}</span>
           <span className="spacer" />
           {dismissible && <span className="kbd-tag">esc</span>}
           <button className="icon-sq" onClick={onClose} disabled={!dismissible} title="Close">

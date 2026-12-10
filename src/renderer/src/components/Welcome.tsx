@@ -14,7 +14,7 @@
 //
 // The five forms this replaces are still there and still work; what this
 // removes is having to know their order on a machine gurt has never seen.
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
 import { AGENT_MANIFESTS, DEFAULT_AGENT_KIND, agentDef } from '../../../shared/agents'
 import {
   pendingRows,
@@ -27,6 +27,7 @@ import {
 import { OAUTH_PROVIDER_CHOICES } from '../../../shared/credentials'
 import { Icon, Logo } from './icons'
 import { AgentMark } from './tags'
+import { ownsEscape, useDialogFocus } from '../hooks'
 import { logErr } from '../log'
 
 /** Docker Desktop takes the better part of a minute to answer, so the poll
@@ -384,9 +385,13 @@ export function Welcome({
     if (busy === '') onClose()
   }, [busy, onClose])
 
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  useDialogFocus(dialogRef)
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
+      if (e.key === 'Escape' && ownsEscape(dialogRef.current, e)) close()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -422,9 +427,13 @@ export function Welcome({
 
   return (
     <div className="modal-backdrop wc-backdrop" onMouseDown={close}>
-      <div className="modal wc-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        ref={dialogRef} tabIndex={-1}
+        role="dialog" aria-modal="true" aria-labelledby={titleId}
+        className="modal wc-modal" onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
-          <span className="modal-title">Welcome to gurt</span>
+          <span id={titleId} className="modal-title">Welcome to gurt</span>
           <span className="spacer" />
           {busy === '' && <span className="kbd-tag">esc</span>}
           <button className="icon-sq" disabled={busy !== ''} onClick={close} title="Close">
