@@ -5320,7 +5320,7 @@ button.chip-x {
   width: auto;
 }
 .sel-list-off {
-  opacity: 0.5;
+  opacity: var(--op-disabled);
 }
 
 /* Watchers (docs/requirements-watchers.md §12): the settings phrase sits above
@@ -5410,9 +5410,20 @@ button.chip-x {
 .rpm-error {
   margin-bottom: 10px;
 }
+/* The draft's Start switch (fix / review) above the prompt. */
+.rpm-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
 .rpm-hint {
   margin-top: 14px;
   font-size: var(--fs-12);
+}
+/* The PR field (requirements-rpm-review-entry §9.1). */
+.rpm-pr-input {
+  max-width: 520px;
 }
 .rpm-status {
   display: flex;
@@ -5508,6 +5519,14 @@ button.chip-x {
 }
 .rpm-hist-row {
   display: contents;
+}
+/* A first history line with both the finding's text and a comment (an imported PR comment and its provenance):
+   both shown, line breaks kept, so reproduction steps on later lines stay readable. */
+.rpm-hist-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: pre-wrap;
 }
 .rpm-t {
   color: var(--faint);

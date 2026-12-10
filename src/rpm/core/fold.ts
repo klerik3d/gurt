@@ -7,8 +7,14 @@
 // - Counters of rules 3а, 3б, 5, 8 run since your last entry. `turn { origin:
 //   'user' }` counts as your entry too, and lifts `called`. A `config` entry
 //   does not: changing the settings answers nothing (a budget raised above the
-//   reviews made since you lifts a budget call).
-// - Findings are numbered F1, F2… in the order reviews raise them.
+//   reviews made since you lifts a budget call). Neither does a `publish`.
+// - A hold after a review (`review-held`) is lifted only by resume, stop, or
+//   `afterReview: 'continue'` (requirements-rpm-review-entry §5.3).
+// - A `base` entry (your re-base, §11) replaces the bases and marks the last
+//   review stale: the next review is full.
+// - Findings are numbered F1, F2… in the order reviews raise them. A PR's review
+//   comments (`import`, right after `start`) come first, already `must`.
+import { importComment } from './imports'
 import { move, ownerOf, tracked } from './machine'
 import type { Act, Actor, Entry, Finding, HistoryItem, RunState } from './model'
 
@@ -37,7 +43,11 @@ export function fold(journal: readonly Entry[]): RunState {
     lastYou: 0,
     fresh: [],
     sent: [],
-    history: {}
+    history: {},
+    // A review entry (requirements-rpm-review-entry §4.2): the goal, and that no turn opened it.
+    ...(first.goal !== undefined && { goal: first.goal }),
+    ...(first.origin === 'manual' && { manual: true as const }),
+    ...(first.pr !== undefined && { pr: first.pr })
   }
   for (const e of journal.slice(1)) apply(run, e)
   return run
@@ -47,10 +57,15 @@ function apply(run: RunState, e: Entry): void {
   // TODO(rpm): entries after mark/end are folded as usual; the journal should not have any.
   // A settings change is not an answer: it neither lifts a call nor starts the
   // counters again (only a larger review budget lifts a budget call, below).
-  if ((e.by === 'you' && e.kind !== 'config') || (e.kind === 'turn' && e.origin === 'user')) {
+  // A publish is not an answer either: it posts findings out, and the run waits as it did.
+  if ((e.by === 'you' && e.kind !== 'config' && e.kind !== 'publish') || (e.kind === 'turn' && e.origin === 'user')) {
     run.lastYou = e.seq
     run.sinceYou = { reviews: 0, redChecks: 0 }
-    delete run.called
+    // A hold after a review (requirements-rpm-review-entry §5.3) is not lifted by verdicts, severities,
+    // notes or typing to the executor: those are the discussion it is for. Only resume (Continue) and
+    // stop lift it, or a switch back to `afterReview: 'continue'` (below).
+    const holds = run.called === 'review-held' && !(e.kind === 'command' && (e.cmd === 'resume' || e.cmd === 'stop'))
+    if (!holds) delete run.called
     delete run.failed
   }
   const log = (id: string, item: Omit<HistoryItem, 'seq' | 'at' | 'by'>, comment: string | undefined): void => {
@@ -94,6 +109,8 @@ function apply(run: RunState, e: Entry): void {
       delete run.failed
       if (e.rule === 'rerun') delete run.rerun
       if (e.what === 'executor') {
+        // The goal went out with this step's message (§7.2): later messages do not repeat it.
+        run.briefed = true
         // A 3в step carries only the check's output (t1v6 §6): notes wait for the next findings message.
         if (e.rule !== '3в') run.pendingNotes = []
         // Only the items this step carries reach the executor; a fix-check step carries none.
@@ -209,11 +226,17 @@ function apply(run: RunState, e: Entry): void {
     case 'note':
       run.pendingNotes = [...run.pendingNotes, e.text]
       break
-    case 'config':
+    case 'config': {
+      const held = run.config.afterReview === 'hold'
       run.config = { ...run.config, ...e.patch }
       // More reviews than were made since you: the budget is not spent any more, the run goes on.
       if (run.called === 'budget' && run.sinceYou.reviews < run.config.reviews) delete run.called
+      // Back to 'continue': the hold is lifted, as a larger budget lifts a budget call.
+      if (run.called === 'review-held' && run.config.afterReview !== 'hold') delete run.called
+      // Hold switched on mid-run: it holds the reviews to come, not the one the run already went on from.
+      if (!held && run.config.afterReview === 'hold' && run.lastReview) run.heldAt = Math.max(run.heldAt ?? 0, run.lastReview.n)
       break
+    }
     case 'command':
       if (e.cmd === 'pause') run.paused = true
       else if (e.cmd === 'resume') run.paused = false
@@ -233,7 +256,46 @@ function apply(run: RunState, e: Entry): void {
       break
     case 'call':
       run.called = e.why
+      // Once per review: the next hold waits for a newer one.
+      if (e.why === 'review-held' && run.lastReview) run.heldAt = run.lastReview.n
       break
+    case 'base':
+      // Re-base (requirements-rpm-review-entry §11): the diff is against new commits, so the last review
+      // judged another change — the next review is full (rule 6). Its number stays (the hold 4½ and the
+      // labels count reviews), and so does its tree: publishing asks whether what was reviewed is the PR's head.
+      run.base = e.base
+      if (run.lastReview) run.lastReview = { ...run.lastReview, stale: true }
+      break
+    case 'import':
+      // PR review comments (requirements-rpm-review-entry §4.4): each as if your `must` verdict were on it —
+      // `must`, tracked whatever the threshold (`decided`), raised before any review (R0). Not your entry.
+      for (const nf of e.findings) {
+        const f: Finding = {
+          id: nextFindingId(run),
+          severity: nf.severity,
+          ...(nf.file !== undefined && { file: nf.file }),
+          ...(nf.line !== undefined && { line: nf.line }),
+          claim: nf.claim,
+          scenario: nf.scenario,
+          state: 'must',
+          back: 'must',
+          attempts: 0,
+          raisedIn: 0
+        }
+        run.findings.push(f)
+        run.decided.push(f.id)
+        log(f.id, { to: 'must' }, importComment(run.pr?.number, nf))
+      }
+      break
+    case 'publish':
+      run.publishing = [...(run.publishing ?? []), e.key]
+      break
+    case 'published': {
+      const left = (run.publishing ?? []).filter((k) => k !== e.key)
+      if (left.length) run.publishing = left
+      else delete run.publishing
+      break
+    }
     case 'mark':
       delete run.step
       run.ended = 'passed'

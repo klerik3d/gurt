@@ -49,8 +49,8 @@ test('RelayClient ↔ built gurt-relay', { timeout: 180_000 }, async (t) => {
   let goVersion
   try {
     goVersion = (await run('go', ['version'], { env: { ...process.env, GOTOOLCHAIN: 'local' }, timeout: 10_000 })).stdout
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw err
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e
     t.skip('Go >= 1.24 is required; install Go and put it on PATH')
     return
   }

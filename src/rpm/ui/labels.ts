@@ -11,6 +11,7 @@ import {
   type RpmFinding,
   type ReviewMark,
   type RpmState,
+  type RunBase,
   type Severity
 } from '../core'
 
@@ -40,7 +41,7 @@ export const OWNER_TONE: Record<Owner, string> = {
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
 
-export type StatusButton = 'pause' | 'resume' | 'continue' | 'skip-check' | 'stop'
+export type StatusButton = 'pause' | 'resume' | 'continue' | 'skip-check' | 'rebase' | 'stop'
 
 /** What each status button sends (`rpmCommand`). Continue on a call is
  *  `resume`: rpm/main accepts it on a paused or a called run, and like any
@@ -50,6 +51,7 @@ export const STATUS_BUTTON: Record<StatusButton, { label: string; cmd: RpmComman
   resume: { label: 'Resume', cmd: 'resume' },
   continue: { label: 'Continue', cmd: 'resume' },
   'skip-check': { label: 'Skip check', cmd: 'skip-check' },
+  rebase: { label: 'Re-base', cmd: 'rebase' },
   stop: { label: 'Stop', cmd: 'stop' }
 }
 
@@ -59,6 +61,8 @@ export interface StatusLine {
   output?: boolean
   /** "marked N files" (t2v3 B, Passed). */
   marked?: number
+  /** A hold after a review (requirements-rpm-review-entry §9.2): Copy as markdown, and Publish when the run has a PR. */
+  held?: true
   buttons: StatusButton[]
 }
 
@@ -113,6 +117,19 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
           return { text: 'Waiting for you · reviewer failed', buttons: go }
         case 'check-error':
           return { text: 'Waiting for you · check could not run', output: true, buttons: skip }
+        case 'review-held': {
+          const r = `Review R${st.review ?? '?'}`
+          const red = st.lastCheck && !st.lastCheck.ok
+          return {
+            text: st.items.length ? `${r} ready · ${plural(st.items.length, 'finding')} for the executor` : `${r} clean`,
+            ...(red && { output: true }),
+            held: true,
+            buttons: go
+          }
+        }
+        case 'base-moved':
+          // A rebase dropped the base (requirements-rpm-review-entry §11): Continue would only call again.
+          return { text: "Waiting for you · the base is no longer in the branch's history", buttons: s.live ? ['rebase', 'stop'] : [] }
       }
     }
   }
@@ -193,12 +210,39 @@ export function entryLine(e: Entry, review?: number, agentName: (id: string) => 
     case 'command':
       return e.cmd
     case 'call':
-      return `you are called · ${e.why}`
+      return e.why === 'review-held' ? 'held after the review' : `you are called · ${e.why}`
+    case 'base':
+      return `re-based · against ${basesText(e.base, true)}`
+    case 'import':
+      return e.findings.length ? `imported from the PR review · ${e.findings.map((f) => f.id).join(' ')}` : `nothing imported from the PR review${e.comment ? ` · ${e.comment}` : ''}`
+    case 'publish':
+      return `publish to the PR · ${e.findings.length ? e.findings.join(' ') : 'no findings'}`
+    case 'published':
+      if (e.unknown) return 'publish result unknown'
+      if (e.error) return `publish failed · ${e.error}`
+      return `published · ${e.inline} inline, ${e.inBody} in the body${e.url ? ` · ${e.url}` : ''}`
     case 'mark':
       return `passed · marked ${plural(e.mark.repos.reduce((n, r) => n + r.files.length, 0), 'file')}`
     case 'end':
       return `ended · ${e.why}`
   }
+}
+
+/** «origin/main», or «origin/main @ abc1234» with `commits`; one per repo when they differ. */
+function basesText(base: readonly RunBase[], commits = false): string {
+  const one = (b: RunBase): string =>
+    b.from === 'empty' ? 'an empty repository' : `${b.ref ?? b.commit.slice(0, 7)}${commits && b.ref ? ` @ ${b.commit.slice(0, 7)}` : ''}`
+  const all = [...new Set(base.map(one))]
+  return all.length === 1 ? (all[0] ?? '') : base.map((b) => `${b.repo}: ${one(b)}`).join(', ')
+}
+
+/** The run's entry point, read-only (requirements-rpm-review-entry §9.3), from its `start` alone: "Started as a
+ *  review of feature/x against origin/main · PR #123". Undefined for a run a turn opened. */
+export function startedAs(journal: readonly Entry[]): string | undefined {
+  const s = journal[0]
+  if (s?.kind !== 'start' || s.origin !== 'manual') return undefined
+  const of = s.pr ? ` of ${s.pr.head}` : ''
+  return `Started as a review${of} against ${basesText(s.base)}${s.pr ? ` · PR #${s.pr.number}` : ''}`
 }
 
 // --- the findings table -------------------------------------------------------------
@@ -257,4 +301,12 @@ export function sortFindings(list: RpmFinding[], key: SortKey, desc: boolean): R
 /** The marked files as `<repo>/<path>` — what "marked N files" opens in Diff (t2v3 D). */
 export function markFiles(mark: ReviewMark): string[] {
   return mark.repos.flatMap((r) => r.files.map((f) => `${r.repo}/${f.path}`))
+}
+
+/** The last publish, as the held bar shows it. */
+export function publishLine(p: NonNullable<RpmState['publish']>): string {
+  if (p.pending) return 'publishing…'
+  if (p.unknown) return 'gurt restarted while publishing — check the PR before publishing again'
+  if (p.error) return `publish failed · ${p.error}`
+  return `published${p.url ? ` · ${p.url}` : ''}`
 }

@@ -443,6 +443,76 @@ test('typing keeps a queued RPM message: continue, RPM message and typed message
   assert.deepEqual([r.last.origin, r.last.key, r.last.tools], ['user', undefined, []], 'the typed message is a user turn')
 })
 
+/** Start `id` through the real `startSession`, with no container: the launch, MCP and ACP connection are stubs. */
+async function startWithoutContainer(id) {
+  const mgr = kernel.sessions
+  const saved = { resolve: kernel.containers.resolveLaunch, attachMcp: mgr['attachMcp'], connection: mgr['connection'], skills: mgr['materializeSkills'], auto: mgr['applyAutoAllow'] }
+  kernel.containers.resolveLaunch = async () => ({ remoteWorkspaceFolder: '/app', agent: { id: 'stub-kind' } })
+  mgr['attachMcp'] = async () => []
+  mgr['materializeSkills'] = async () => {}
+  mgr['applyAutoAllow'] = async () => {}
+  const attached = await kernel.sessions.attach(mgr['sessions'].get(id))
+  // The fake agent's protocol (`wire`), plus what a start asks of it: a v1
+  // connection that opens the agent session.
+  const conn = {
+    ...attached,
+    protocol: {
+      ...attached.protocol,
+      version: 1,
+      capabilities: { fork: false, modes: true, clientFs: false, clientTerminal: false, resumeReplays: true },
+      newSession: async () => ({ sessionId: `acp-${id}` })
+    }
+  }
+  mgr['connection'] = async () => conn
+  try {
+    await mgr['startSession'](id, 'user')
+  } finally {
+    kernel.containers.resolveLaunch = saved.resolve
+    mgr['attachMcp'] = saved.attachMcp
+    mgr['connection'] = saved.connection
+    mgr['materializeSkills'] = saved.skills
+    mgr['applyAutoAllow'] = saved.auto
+  }
+}
+
+test('a review-entry executor starts without its first message: no turn, no user entry, the event once it is on disk', async () => {
+  for (const id of kernel.sessions['sessions'].keys()) kernel.sessions.patchContainer(id, undefined)
+  const goal = 'Review the export: it must handle 1M rows.'
+  const draft = (id) => kernel.sessions.restore([{
+    info: { id, env: 'dev', role: 'executor', repos: ['beta'], repoModes: { beta: 'write' }, task, workspace: ws, title: id, agent: 'a1', state: 'draft', mcp: [], startPrompt: goal },
+    log: []
+  }])
+  draft('e12')
+  const asked = []
+  kernel.sessions.setRpmEntryOf((id) => (asked.push(id), id === 'e12' ? 'entry-12' : undefined))
+  const events = []
+  const off = kernel.bus.on('session.rpmEntry', (e) => events.push({ ...e, onDisk: rowOf(e.sessionId)?.info.state }))
+  h.agent('e12', async () => assert.fail('the review entry sent its first message'))
+  try {
+    await startWithoutContainer('e12')
+    assert.equal(kernel.sessions.snapshot('e12').info.state, 'started')
+    assert.deepEqual(events, [{ sessionId: 'e12', ref: { workspace: ws, task, env: 'dev' }, entry: 'entry-12', onDisk: 'started' }])
+    assert.deepEqual(h.scripts.e12.texts, [], 'no prompt reached the agent')
+    assert.equal(kernel.sessions.snapshot('e12').entries.filter((e) => e.kind === 'user').length, 0, 'no user entry, so no turn RPM would read as the task')
+    assert.equal(h.settled.filter((x) => x.sessionId === 'e12').length, 0)
+    assert.equal(kernel.sessions.snapshot('e12').info.startPrompt, goal, 'kept as the record of the draft')
+
+    // A fix entry (entryOf says no) runs its first message as today.
+    kernel.sessions.patchContainer('e12', undefined)
+    draft('e13')
+    h.agent('e13', async () => (kernel.sessions['onComplete']('e13', { version: 1, outcome: 'no_changes' }), {}))
+    await startWithoutContainer('e13')
+    await until(() => h.settled.find((x) => x.sessionId === 'e13'), 'e13 settles')
+    assert.deepEqual(h.scripts.e13.texts, [goal])
+    assert.equal(events.length, 1)
+    assert.deepEqual(asked, ['e12', 'e13'])
+  } finally {
+    off()
+    kernel.sessions.setRpmEntryOf(undefined)
+    kernel.sessions.patchContainer('e13', undefined)
+  }
+})
+
 test('after a restart lastSettled is in place and turn ids go on', async () => {
   process.env.GURT_ROOT = GURT_ROOT
   const mod2 = await import(`${pathToFileURL(outfile).href}?boot=2`)

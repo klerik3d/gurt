@@ -207,6 +207,10 @@ export interface DomainEvents {
   /** A session was copied into a new draft (Duplicate, Recreate): RPM copies
    *  its config (t3v2 §4.1 `onCopied`). */
   'session.copied': { from: string; to: string }
+  /** A review-entry executor reached `started` without running its first message
+   *  (requirements-rpm-review-entry §6.2): RPM opens the run. Emitted after the
+   *  started session is on disk, so a crash before it leaves a session recovery finds. */
+  'session.rpmEntry': { sessionId: string; ref: EnvRef; entry: string }
   /** RPM's state of an executor's run changed (`Rpm.onChange`, t3v2 §3.2):
    *  the renderer re-reads `rpmState`. */
   rpm: { executor: string; run: number }

@@ -166,6 +166,8 @@ export class SessionManager {
   private watcherHooks: WatcherHooks | undefined
   /** RPM's model tools, once it registers (`setRpmTools`). */
   private rpmTools: RpmTools | undefined
+  /** RPM's answer to "is this executor a review entry?" (requirements-rpm-review-entry §6.2). */
+  private rpmEntryOf: ((sessionId: string) => string | undefined) | undefined
   /** RPM's holds on executors' write clones (`holdClones`), by executor id. */
   private cloneHolds = new Map<string, CloneHold>()
   /** DPM's clone holds (docs/requirements-delivery.md §9), by clone key; memory only. */
@@ -268,6 +270,19 @@ export class SessionManager {
   setRpmTools(t: RpmTools | undefined): void {
     this.rpmTools = t
   }
+
+  /** RPM's `entryOf` (requirements-rpm-review-entry §6.2): the start asks it whether an executor's first
+   *  message is a review's goal instead of a task. The choice stays in RPM's files; `undefined` = never. */
+  setRpmEntryOf(fn: ((sessionId: string) => string | undefined) | undefined): void {
+    this.rpmEntryOf = fn
+  }
+
+  /** RPM's `copyProblem`: why a copy did not get its source's RPM settings, asked right after
+   *  `session.copied` — such a copy is taken back and the call that made it fails (`drafts.copied`). */
+  setRpmCopyProblem(fn: ((sessionId: string) => string | undefined) | undefined): void {
+    this.rpmCopyProblem = fn
+  }
+  rpmCopyProblem: ((sessionId: string) => string | undefined) | undefined
 
   /** What the executor's RPM run does around it right now (`SessionInfo.flow`);
    *  runtime only. */
@@ -938,6 +953,7 @@ export class SessionManager {
       createSession: (ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes) => m.createSession(ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes),
       defaultTitleForRole: (ref, role, excludeId) => m.defaultTitleForRole(ref, role, excludeId),
       deleteSession: (sessionId) => m.deleteSession(sessionId),
+      copyProblem: (sessionId) => m.rpmCopyProblem?.(sessionId),
       draftFrom: (source) => m.draftFrom(source),
       emitState: (s, reason, err) => m.emitState(s, reason, err),
       enqueue: (sessionId) => m.enqueue(sessionId),
@@ -1111,9 +1127,11 @@ export class SessionManager {
       maskEnabled: () => m.maskEnabled(),
       materializeSkills: (s) => m.materializeSkills(s),
       noteUnattachedMcp: (s, attached) => m.noteUnattachedMcp(s, attached),
+      persistNow: (s) => m.persistNow(s),
       push: (s, entry) => m.push(s, entry),
       pushConfigOption: (s, conn, configId, value) => m.pushConfigOption(s, conn, configId, value),
       repoConflict: (s) => m.repoConflict(s),
+      rpmEntryOf: (sessionId) => m.rpmEntryOf?.(sessionId),
       runPrompt: (s, text, context, images, origin) => m.runPrompt(s, text, context, images, origin),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),

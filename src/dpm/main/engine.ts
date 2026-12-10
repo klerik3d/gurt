@@ -718,9 +718,9 @@ export class Engine {
           await this.decide(u)
         })
         await this.takeMissed(session, c.id, repo)
-      } catch (err) {
-        this.warn(`dpm: catch-up ${name(u)}: ${errText(err)}`)
-        failed ??= err
+      } catch (e) {
+        this.warn(`dpm: catch-up ${name(u)}: ${errText(e)}`)
+        failed ??= e
       }
     }
     if (failed !== undefined) throw failed instanceof Error ? failed : new Error(errText(failed))
@@ -890,8 +890,8 @@ export class Engine {
     let delivered: CommitTree | 'not-quiet'
     try {
       delivered = await this.delivered(u, s1)
-    } catch (err) {
-      this.warn(`dpm: ${name(u)}: no delivery opens yet: ${errText(err)}`)
+    } catch (e) {
+      this.warn(`dpm: ${name(u)}: no delivery opens yet: ${errText(e)}`)
       if (this.ending.has(scopeOf(u.ws, u.task))) return this.heldOpen(u, sources)
       await this.retryOpen(u, sources)
       return undefined
@@ -938,10 +938,10 @@ export class Engine {
     let origin: CommitTree | undefined
     try {
       origin = await git.fetchDefault(u.ws, u.task, u.repo)
-    } catch (err) {
+    } catch (e) {
       // An empty remote has no default branch (T5): "with no such ref, it is s₁.base". Anything else is retried:
       // s₁.base may be a commit of the agent's, which DPM never ships (§5.1).
-      if (!/no HEAD symref|does not name a default branch/.test(errText(err))) throw err
+      if (!/no HEAD symref|does not name a default branch/.test(errText(e))) throw e
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
@@ -1288,9 +1288,9 @@ export class Engine {
       if (!quietOf(this.ports, u) || !this.ports.sessions.hold(u.ws, u.task, u.repo)) return
       try {
         onto = await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
-      } catch (err) {
+      } catch (e) {
         this.ports.sessions.release(u.ws, u.task, u.repo)
-        return this.call(u, live, 'git-failed', `fetching the default branch: ${errText(err)}`)
+        return this.call(u, live, 'git-failed', `fetching the default branch: ${errText(e)}`)
       }
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
@@ -1739,8 +1739,8 @@ export class Engine {
     let merged: boolean
     try {
       merged = await this.ports.git.defaultContains(u.ws, u.task, u.repo, s.tip.commit)
-    } catch (err) {
-      this.warn(`dpm: ${name(u)}#${s.n}: cannot tell whether the default branch has ${s.tip.commit}: ${errText(err)}`)
+    } catch (e) {
+      this.warn(`dpm: ${name(u)}#${s.n}: cannot tell whether the default branch has ${s.tip.commit}: ${errText(e)}`)
       return
     }
     this.seeLocal(u, { merged })
@@ -1772,9 +1772,9 @@ export class Engine {
         try {
           const def = await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
           if ((await this.ports.git.mergeBase(u.ws, u.task, u.repo, def.commit, head)) !== def.commit) behind = `${def.branch} (${def.commit})`
-        } catch (err) {
+        } catch (e) {
           this.ports.sessions.release(u.ws, u.task, u.repo)
-          return await this.call(u, live, 'git-failed', `fetching the default branch before the merge: ${errText(err)}`)
+          return await this.call(u, live, 'git-failed', `fetching the default branch before the merge: ${errText(e)}`)
         }
         this.ports.sessions.release(u.ws, u.task, u.repo)
         // Still the head? A move or a pause during the preflight hands the turn on: nothing starts.
@@ -1922,12 +1922,12 @@ export class Engine {
     let facts: PrFacts
     try {
       facts = await this.ports.forge.view(u.ws, u.repo, live.state.pr.number)
-    } catch (err) {
+    } catch (e) {
       if (!ours()) return
       this.pollFails.set(key, (this.pollFails.get(key) ?? 0) + 1)
-      const detail = isForgeError(err) && err.tail ? `${err.message} — ${err.tail}` : errText(err)
-      if (isForgeError(err) && err.retry) {
-        this.warn(`dpm: ${name(u)}#${rec.n}: poll: ${detail} (${err.retry}: backing off)`)
+      const detail = isForgeError(e) && e.tail ? `${e.message} — ${e.tail}` : errText(e)
+      if (isForgeError(e) && e.retry) {
+        this.warn(`dpm: ${name(u)}#${rec.n}: poll: ${detail} (${e.retry}: backing off)`)
         return this.armPoll(u)
       }
       return this.guarded(u, 'poll', async () => {
@@ -2118,10 +2118,10 @@ export class Engine {
             await this.probeReset(u, live, step)
             break
         }
-      } catch (err) {
+      } catch (e) {
         // The probe could not tell: decide again. Each of these effects is safe to repeat (the push and the
         // PR are idempotent; a repeated commit leaves the first one orphaned, like an agent's).
-        if (this.journals.open(u)?.state.step?.key === step.key) await this.interrupted(u, step, `the probe failed: ${errText(err)}`)
+        if (this.journals.open(u)?.state.step?.key === step.key) await this.interrupted(u, step, `the probe failed: ${errText(e)}`)
       }
     }
     await this.decide(u)
@@ -2208,8 +2208,8 @@ export class Engine {
       if (fix.onto) await this.ports.rpm.setBaseOverride(fix.to, fix.key, [{ repo: u.repo, commit: fix.onto.commit }])
       await this.ports.sessions.send(fix.to, { key: fix.key, text: message, line: dpmChatLines.fixSent(live.state, entry, message) })
       this.warn(`dpm: ${name(u)}#${live.rec.n}: the fix ${fix.key} was lost in a restart: sent again`)
-    } catch (err) {
-      this.warn(`dpm: ${name(u)}#${live.rec.n}: the fix ${fix.key} was lost in a restart and could not be sent again: ${errText(err)}`)
+    } catch (e) {
+      this.warn(`dpm: ${name(u)}#${live.rec.n}: the fix ${fix.key} was lost in a restart and could not be sent again: ${errText(e)}`)
     }
   }
 

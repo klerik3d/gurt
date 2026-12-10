@@ -120,6 +120,21 @@ export function RpmChatLine({ line }: { line: Line }) {
   }
 
   const full = line.text && line.text.trim() ? line.text : undefined
+  // A review entry's start (or why none opened): the line, and the goal behind ▾.
+  if (line.kind === 'start')
+    return (
+      <div className="rpm-line">
+        <div className="rpm-line-head">
+          <span className="rpm-line-who">{line.more ?? 'review started'}</span>
+          {full && (
+            <button type="button" className="btn-link rpm-line-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? '▴' : '▾'}
+            </button>
+          )}
+        </div>
+        {open && full && <pre className="rpm-line-text">{full}</pre>}
+      </div>
+    )
   return (
     <div className={`rpm-line ${line.kind === 'check-red' ? 'rpm-line-red' : ''}`}>
       <div className="rpm-line-head">

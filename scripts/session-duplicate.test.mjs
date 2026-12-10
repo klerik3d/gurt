@@ -184,7 +184,7 @@ test('a draft config pick keeps the picks before it; another client starts from 
   assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'opus' })
 })
 
-// --- the ACP version pick (inert until ACP v2 stage 2): a draft's, carried by copies ---
+// --- the ACP version pick: a draft's, carried by copies ---
 test('the ACP version: editable while a draft, absent means 1, copies carry it', async () => {
   const d = kernel.sessions.createSession(ref, ['alpha'], 'a1', '', 'draft', [], true, {}, 'executor')
   assert.equal(kernel.sessions.snapshot(d.id).info.acpVersion, undefined, 'absent = v1')
@@ -200,4 +200,38 @@ test('the ACP version: editable while a draft, absent means 1, copies carry it',
   await assert.rejects(kernel.editDraft(d.id, { acpVersion: 3 }), /unknown ACP version/)
   const v1copy = kernel.sessions.duplicateSession(d.id)
   assert.equal('acpVersion' in kernel.sessions.snapshot(v1copy.id).info, false, 'a v1 source copies as v1')
+})
+
+// --- RPM's copy of the review settings (requirements-rpm-review-entry §6.4) ---
+test('a copy whose RPM settings cannot be written is taken back and the call fails; the source stays', async () => {
+  await kernel.ready // RPM listens once the kernel is up
+  // RPM's directory of scope "blocked" cannot be created: a file is where it goes.
+  fs.mkdirSync(path.join(GURT_ROOT, ws, 'blocked'), { recursive: true })
+  fs.writeFileSync(path.join(GURT_ROOT, ws, 'blocked', 'task.json'), JSON.stringify({}))
+  fs.writeFileSync(path.join(GURT_ROOT, ws, 'blocked', 'rpm'), 'not a directory')
+  const draft = kernel.sessions.createSession({ ...ref, task: 'blocked' }, ['alpha'], 'a1', 'review the PR', 'draft')
+  const before = kernel.sessions.sessions.size
+  assert.throws(() => kernel.sessions.duplicateSession(draft.id), /did not get the session's review settings/)
+  assert.equal(kernel.sessions.sessions.size, before, 'the copy is gone')
+  assert.equal(kernel.sessions.snapshot(draft.id).info.state, 'draft', 'the source is as it was')
+  assert.equal(kernel.rpm.copyProblem(draft.id), undefined)
+  // The disk lets it again: the copy is made.
+  fs.rmSync(path.join(GURT_ROOT, ws, 'blocked', 'rpm'))
+  assert.equal(kernel.sessions.duplicateSession(draft.id).task, 'blocked')
+})
+
+test('DPM\'s retry of a fix draft it finds by key is checked like any copy: one that does not get RPM\'s settings is taken back and the call fails', async () => {
+  await kernel.ready
+  const rpmDir = path.join(GURT_ROOT, ws, 'blocked', 'rpm')
+  fs.rmSync(rpmDir, { recursive: true, force: true })
+  const source = kernel.sessions.createSession({ ...ref, task: 'blocked' }, ['alpha'], 'a1', 'the change', 'draft')
+  const d = { key: 'app:1:fix', title: 'fix it', prompt: 'the fix' }
+  const id = await kernel.sessions.draftExecutor(source.id, d)
+  assert.equal(await kernel.sessions.draftExecutor(source.id, d), id, 'found by key, copied again')
+  fs.rmSync(rpmDir, { recursive: true, force: true })
+  fs.writeFileSync(rpmDir, 'not a directory')
+  await assert.rejects(kernel.sessions.draftExecutor(source.id, d), /did not get the session's review settings/)
+  assert.equal(kernel.sessions.snapshot(id), undefined, 'the found draft is taken back, not left to start without them')
+  fs.rmSync(rpmDir)
+  assert.notEqual(await kernel.sessions.draftExecutor(source.id, d), id, 'the next try drafts anew')
 })

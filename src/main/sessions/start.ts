@@ -4,6 +4,7 @@ import type { SessionStateReason } from '../../shared/events'
 import {
   anchorRepo,
   missingRepoReason,
+  sessionRole,
   type AcpHttpMcpServer,
   type AgentDraftSummary,
   type AgentSessionRequest,
@@ -69,9 +70,12 @@ export interface StartCtx {
   maskEnabled(): boolean
   materializeSkills(s: Session): Promise<void>
   noteUnattachedMcp(s: Session, attached: AcpHttpMcpServer[]): void
+  persistNow(s: Session): Promise<void>
   push(s: Session, entry: ChatEntryBase): ChatEntry
   pushConfigOption(s: Session, conn: Connection, configId: string, value: string | boolean): Promise<void>
   repoConflict(s: Session): { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string } | undefined
+  /** RPM's entry id when this executor is a review entry (requirements-rpm-review-entry §6.2), else undefined. */
+  rpmEntryOf(sessionId: string): string | undefined
   runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin): Promise<void>
   schedule(): void
   schedulePersist(ref: EnvRef): void
@@ -340,6 +344,16 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
       if (s.info.watcher?.end) return
       s.ranOrigin = 'user'
       s.guardStart = true
+    }
+    // A review entry (requirements-rpm-review-entry §6.2): the first message is
+    // the review's goal, not a task — the executor gets no turn and stays idle,
+    // and RPM opens the run. On disk first: a crash before the event leaves a
+    // started session that RPM's recovery finds.
+    const entry = sessionRole(s.info) === 'executor' ? mgr.rpmEntryOf(s.info.id) : undefined
+    if (entry) {
+      await mgr.persistNow(s)
+      mgr.bus.emit('session.rpmEntry', { sessionId: s.info.id, ref: s.ref, entry })
+      return
     }
     // A reviewer's start prompt is RPM's message (t3v2 §6.4): it settles with
     // the review's key and shows as RPM's line.

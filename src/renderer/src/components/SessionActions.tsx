@@ -7,6 +7,7 @@ import type { SessionInfo } from '../../../shared/types'
 import { alertDialog, confirmDialog } from '../dialog'
 import { useOutsideClose } from '../hooks'
 import { Icon } from './icons'
+import { settleReviewEntry } from '../../../rpm/ui'
 
 /** What either action needs to know about its target — a tree row carries this
  *  much, so the sidebar doesn't have to hold a snapshot to offer them. */
@@ -94,6 +95,9 @@ export async function duplicateSession(
   onCreated?: (info: SessionInfo) => void
 ): Promise<void> {
   try {
+    // RPM copies a review draft's entry at the copy: the form's last choices must be in main first.
+    await settleReviewEntry(id)
+    // Main takes back a copy that did not get the review settings, and the call fails (`drafts.copied`).
     const copy = await window.gurt.sessionDuplicate(id)
     onCreated?.(copy)
   } catch (e) {

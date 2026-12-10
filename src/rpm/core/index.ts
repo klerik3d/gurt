@@ -4,9 +4,10 @@ export * from './model'
 export { move, ownerOf, allowedReplies, atOrAbove, tracked } from './machine'
 export { fold, nextFindingId } from './fold'
 export { next } from './next'
+export { importedFindings, importComment, IMPORT_SEVERITY, REPLIES_PER_FINDING, REPLIES_TOTAL } from './imports'
 export { stepKey, runOfStepKey } from './keys'
 export { view } from './view'
-export { reviewerPrompt, executorMessage, checkMessage } from './texts'
+export { reviewerPrompt, executorMessage, checkMessage, prGoal, type Brief } from './texts'
 export {
   rpmToolSchemas,
   rpmToolsFor,
@@ -17,4 +18,13 @@ export {
   type ReplyFindingsInput,
   type SubmitReviewInput
 } from './tools'
-export { chatLines, chatLineSummary } from './chatLines'
+export { chatLines, chatLineSummary, heldText } from './chatLines'
+export {
+  findingsMarkdown,
+  publishText,
+  publishable,
+  type MarkdownOptions,
+  type PublishComment,
+  type PublishLayout,
+  type PublishText
+} from './markdown'

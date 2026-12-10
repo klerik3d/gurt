@@ -93,13 +93,13 @@ const blocker = (claim) => ({ severity: 'blocker', claim, scenario: 'x' })
  * the step entry that would follow, asserts `wait step-running`, then writes
  * the result. The tree changes when a result says `change`.
  */
-function sim({ checks = APP, config = CFG } = {}) {
+function sim({ checks = APP, config = CFG, start = /** @type {Record<string, unknown>} */ ({ turnId: 'u0' }), base = /** @type {Record<string, unknown>[]} */ ([{ repo: 'app', commit: 'c0' }]) } = {}) {
   const j = []
   let tree = 'T0'
   let trees = 0
   let checksNow = checks
   const push = (by, body, comment) => j.push({ seq: j.length + 1, at: `t${j.length + 1}`, by, ...(comment ? { comment } : {}), ...body })
-  push('rpm', { kind: 'start', executor: 'e1', run: 1, turnId: 'u0', base: [{ repo: 'app', commit: 'c0' }], config })
+  push('rpm', { kind: 'start', executor: 'e1', run: 1, ...start, base, config })
   const fold = () => m.fold(j)
   const now = () => m.next(fold(), { tree, checks: checksNow })
   const change = () => (tree = `T${++trees}`)
@@ -565,3 +565,398 @@ test('a step key names its run, read from the end', () => {
   assert.equal(m.runOfStepKey('odd:id:12:4'), 12, 'an executor id with a colon')
   assert.equal(m.runOfStepKey('rv-1'), undefined, 'not a step key')
 })
+
+// --- the review entry (requirements-rpm-review-entry, phase 1) -------------------------------------
+
+const MANUAL = { origin: 'manual', goal: 'Export to CSV; must handle 1M rows.', entry: 'n1' }
+const DEFAULT_BASE = [{ repo: 'app', commit: 'mb0', from: 'default-branch', ref: 'origin/main' }]
+
+test('fold: a manual start carries the goal, no turn, and is not briefed until an RPM executor step', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE })
+  let run = s.fold()
+  assert.equal(run.goal, MANUAL.goal)
+  assert.equal(run.manual, true)
+  assert.deepEqual(run.base, DEFAULT_BASE)
+  assert.equal(run.briefed, undefined)
+  assert.equal(run.lastTurn, undefined)
+  // next: no check yet → check (2); green → a full review (6): no review yet, so the code "changed".
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  // Your own turn does not brief the executor: it never got the goal.
+  s.userTurn({}, { change: false })
+  assert.equal(s.fold().briefed, undefined)
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  run = s.fold()
+  assert.equal(run.briefed, true, 'the first RPM executor step took the goal along')
+})
+
+test('fold: a manual start with no check goes straight to a full review; a red check goes to the executor (3в), which briefs too', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [] })
+  s.expect({ do: 'review', full: true, verify: [] })
+
+  const r = sim({ start: MANUAL, base: DEFAULT_BASE })
+  r.step({ do: 'check' }, { ok: false })
+  r.step({ do: 'fix-check' }, { change: true })
+  assert.equal(r.fold().briefed, true)
+})
+
+test('fold: a journal written before the review entry (turnId, no origin, bare bases) folds as before', () => {
+  const s = sim()
+  const run = s.fold()
+  assert.equal(run.goal, undefined)
+  assert.equal(run.manual, undefined)
+  assert.equal(run.briefed, undefined)
+  assert.deepEqual(run.base, [{ repo: 'app', commit: 'c0' }])
+  assert.ok(!('goal' in run) && !('manual' in run), 'no new keys on an old journal')
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] })
+  s.mark()
+})
+
+// --- phase 4: hold after review (requirements-rpm-review-entry §5.3) ------------------------------
+
+const HOLD = { ...CFG, afterReview: 'hold' }
+
+test('hold: every review holds once, findings or clean; Continue sends them on, and a clean one marks', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 1)
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  // A clean review holds too, once.
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 2)
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.mark()
+})
+
+test('hold: not lifted by a verdict, a severity, a note or a user turn; lifted by resume, stop and the switch to continue', () => {
+  const held = () => {
+    const s = sim({ config: HOLD })
+    s.step({ do: 'check' })
+    s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a'), major('b')] })
+    s.call('review-held')
+    return s
+  }
+  const s = held()
+  s.you({ kind: 'verdict', id: 'F1', to: 'must' })
+  s.you({ kind: 'severity', id: 'F2', to: 'minor' })
+  s.you({ kind: 'note', text: 'look at the tests too' })
+  s.userTurn({}, { change: false })
+  s.you({ kind: 'config', patch: { reviews: 5 } })
+  assert.equal(s.fold().called, 'review-held')
+  assert.equal(s.fold().lastYou, s.j.length - 1, 'your entries still count as yours (the counters reset)')
+  s.expect({ do: 'wait', why: 'called' })
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1', 'F2'] }, { replies: { F1: 'fixed', F2: 'fixed' }, change: true })
+
+  const t = held()
+  t.you({ kind: 'command', cmd: 'stop' })
+  assert.equal(t.fold().called, undefined)
+
+  const u = held()
+  u.you({ kind: 'config', patch: { afterReview: 'continue' } })
+  assert.equal(u.fold().called, undefined)
+  u.step({ do: 'executor', items: ['F1', 'F2'] }, { replies: { F1: 'fixed', F2: 'fixed' }, change: true })
+})
+
+test('hold: a review that leaves something with you calls for that first, then holds', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'contested' }, change: false })
+  s.step({ do: 'review', full: false, verify: ['F1'] }, { verify: { F1: false } })
+  s.call('findings')
+  s.you({ kind: 'verdict', id: 'F1', to: 'reject' })
+  s.call('review-held')
+})
+
+test('hold: switched on mid-run, it holds the reviews to come, not the one the run went on from', () => {
+  const s = sim()
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.you({ kind: 'config', patch: { afterReview: 'hold' } })
+  assert.equal(s.fold().heldAt, 1)
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  s.call('review-held')
+})
+
+test('hold on a review entry with a red check: the first review comes first, then Continue fixes the check (3в)', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, config: HOLD })
+  s.step({ do: 'check' }, { ok: false })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'fix-check' }, { change: true })
+  // A turn entry with hold keeps rule 3 as it is.
+  const t = sim({ config: HOLD })
+  t.step({ do: 'check' }, { ok: false })
+  t.step({ do: 'fix-check' }, { change: true })
+})
+
+test('hold: the status lists what waits for the executor, and names the review', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a'), nit('b')] })
+  s.call('review-held')
+  const st = m.view(s.fold(), s.j).status
+  assert.equal(st.phase, 'called')
+  assert.equal(st.why, 'review-held')
+  assert.deepEqual(st.items, ['F1', 'F2'], 'below the threshold too: Continue sends all of it')
+  assert.equal(st.review, 1)
+  assert.equal(m.heldText(s.fold()), 'R1: 2 findings')
+  const line = m.chatLines.call(s.fold(), s.j.at(-1))
+  assert.equal(line.more, 'held · 2 findings')
+  assert.equal(line.from, 'reviewer')
+  assert.equal(line.review, 1)
+})
+
+test('publish / published: neither lifts a call nor changes a finding; a publish without a result is pending', () => {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  s.you({ kind: 'publish', key: 'k1', pr: 'https://github.com/o/app/pull/7', findings: ['F1'] })
+  let run = s.fold()
+  assert.equal(run.called, 'review-held')
+  assert.deepEqual(run.publishing, ['k1'])
+  assert.deepEqual(m.view(run, s.j).publish, { pending: true, findings: 1 })
+  s.j.push({ seq: s.j.length + 1, at: 'x', by: 'rpm', kind: 'published', key: 'k1', url: 'https://github.com/o/app/pull/7#r1', inline: 1, inBody: 0 })
+  run = s.fold()
+  assert.equal(run.publishing, undefined)
+  assert.equal(stateOf(s, 'F1'), 'open')
+  assert.deepEqual(m.view(run, s.j).publish, { pending: false, findings: 1, url: 'https://github.com/o/app/pull/7#r1', inline: 1, inBody: 0 })
+})
+
+// --- phase 4: markdown and the published review --------------------------------------------------
+
+function heldRun() {
+  const s = sim({ config: HOLD })
+  s.step({ do: 'check' })
+  s.step({ do: 'review', full: true, verify: [] }, {
+    findings: [
+      { severity: 'major', file: 'app/src/store.ts', line: 17, claim: 'Two saves race', scenario: 'save twice within 50 ms' },
+      { severity: 'major', claim: 'No test for the fix', scenario: 'revert keeps the suite green' },
+      { severity: 'minor', file: 'lib/x.ts', line: 3, claim: 'Other repo', scenario: 'call x()' },
+      nit('a nit')
+    ]
+  })
+  s.call('review-held')
+  s.you({ kind: 'verdict', id: 'F1', to: 'must' }, 'This one blocks the release.')
+  s.you({ kind: 'verdict', id: 'F3', to: 'must' })
+  s.you({ kind: 'verdict', id: 'F4', to: 'reject' })
+  return s
+}
+
+test('findingsMarkdown: the open findings with where, state, scenario and the latest comments; all on request', () => {
+  const s = heldRun()
+  const state = m.view(s.fold(), s.j)
+  assert.equal(m.findingsMarkdown(state), [
+    '# Review findings · run 1 · R1',
+    '',
+    '## F1 · major — Two saves race',
+    '',
+    '`app/src/store.ts:17` · state: must',
+    '',
+    'Scenario: save twice within 50 ms',
+    '',
+    'User: This one blocks the release.',
+    '',
+    '## F2 · major — No test for the fix',
+    '',
+    'state: open',
+    '',
+    'Scenario: revert keeps the suite green',
+    '',
+    '## F3 · minor — Other repo',
+    '',
+    '`lib/x.ts:3` · state: must',
+    '',
+    'Scenario: call x()',
+    ''
+  ].join('\n'))
+  assert.match(m.findingsMarkdown(state, { findings: 'all' }), /## F4 · nit — a nit\n\nstate: rejected\n/)
+  const clean = { ...state, findings: [] }
+  assert.match(m.findingsMarkdown(clean), /No findings are open\.\n$/)
+})
+
+test('publishText: must by default; inline only for the PR repo\'s lines on the PR head; local and body put all in the body', () => {
+  const s = heldRun()
+  const run = s.fold()
+  assert.deepEqual(m.publishable(run), ['F1', 'F3'])
+  assert.deepEqual(m.publishable(run, 'open'), ['F1', 'F2', 'F3'])
+  const pr = { repo: 'app' }
+  const inline = m.publishText(run, ['F1', 'F2', 'F3'], pr, 'inline')
+  assert.deepEqual(inline.comments.map((c) => [c.path, c.line, c.side]), [['src/store.ts', 17, 'RIGHT']])
+  assert.match(inline.comments[0].body, /^\*\*F1 · major — Two saves race\*\*\n\nScenario: save twice within 50 ms\n\nUser: This one blocks the release\.$/)
+  assert.match(inline.body, /^\*\*Review by gurt\*\* · R1 — 3 findings 1 inline, on the lines they are about\./)
+  assert.match(inline.body, /### F2 · major — No test for the fix/)
+  assert.match(inline.body, /### F3 · minor — Other repo\n\n`lib\/x\.ts:3`\n/)
+  assert.doesNotMatch(inline.body, /### F1/)
+  const local = m.publishText(run, ['F1'], pr, 'local')
+  assert.deepEqual(local.comments, [])
+  assert.match(local.body, /`app\/src\/store\.ts:17` \(local, not pushed\)/)
+  assert.match(local.body, /local and not pushed/)
+  const body = m.publishText(run, ['F1'], pr, 'body')
+  assert.deepEqual(body.comments, [])
+  assert.doesNotMatch(body.body, /not pushed/)
+  assert.match(m.publishText(run, [], pr, 'inline').body, /no findings are open/)
+})
+
+// --- phase 2: re-base (requirements-rpm-review-entry §11) ------------------------------------------
+
+/** An entry the sim has no verb for (the engine's `base-moved` call, your `base`). */
+const add = (s, by, body) => s.j.push({ seq: s.j.length + 1, at: `t${s.j.length + 1}`, by, ...body })
+const NEW_BASE = [{ repo: 'app', commit: 'mb1', from: 'default-branch', ref: 'origin/main' }]
+
+test('fold: a re-base replaces the bases and lifts a base-moved call; the next review is full on the same tree, its number kept', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [] })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.step({ do: 'executor', items: ['F1'] }, { replies: { F1: 'fixed' }, change: true })
+  add(s, 'rpm', { kind: 'call', why: 'base-moved' })
+  assert.equal(s.fold().called, 'base-moved')
+  s.expect({ do: 'wait', why: 'called' })
+  add(s, 'you', { kind: 'base', base: NEW_BASE })
+  const run = s.fold()
+  assert.deepEqual(run.base, NEW_BASE)
+  assert.equal(run.called, undefined, 'your entry answers the call')
+  assert.deepEqual(run.lastReview, { tree: 'T0', n: 1, stale: true }, 'the tree it saw is kept (publishing reads it)')
+  s.step({ do: 'review', full: true, verify: ['F1'] }, { verify: { F1: true } })
+  assert.equal(s.fold().lastReview.n, 2)
+  s.mark()
+})
+
+test('fold: a re-base during a hold does not lift it; after Continue the review is full and holds again', () => {
+  const s = sim({ start: MANUAL, base: DEFAULT_BASE, checks: [], config: HOLD })
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('a')] })
+  s.call('review-held')
+  add(s, 'you', { kind: 'base', base: NEW_BASE })
+  assert.equal(s.fold().called, 'review-held')
+  s.expect({ do: 'wait', why: 'called' })
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.step({ do: 'review', full: true, verify: [] })
+  s.call('review-held')
+  assert.equal(s.fold().heldAt, 2)
+})
+
+// --- phase 3: PR review comments as findings (requirements-rpm-review-entry §4.4, §8.3) -------------------
+
+const PR_REF = { repo: 'app', host: 'github.com', owner: 'o', name: 'app', number: 7, url: 'https://github.com/o/app/pull/7', title: 'Export', base: 'main', head: 'feature/export' }
+const THREADS = [
+  {
+    path: 'src/export.ts',
+    line: 12,
+    comments: [
+      { author: 'alice', body: 'This loads every row into memory.\nWith 1M rows the process runs out of heap.', url: 'https://github.com/o/app/pull/7#discussion_r1' },
+      { author: 'bob', body: 'Agreed, stream it.', url: 'https://github.com/o/app/pull/7#discussion_r2' }
+    ]
+  },
+  { comments: [{ author: 'carol', body: 'Please add a test for the empty export.', url: 'https://github.com/o/app/pull/7#pullrequestreview-3' }] }
+]
+
+test('importedFindings: one finding per thread — file in the PR repo, the first line as claim, the text as scenario, major; none past the cap', () => {
+  const fs_ = m.importedFindings(THREADS, PR_REF)
+  assert.deepEqual(fs_, [
+    {
+      id: 'F1', severity: 'major', file: 'app/src/export.ts', line: 12,
+      claim: 'This loads every row into memory.',
+      scenario: 'This loads every row into memory.\nWith 1M rows the process runs out of heap.',
+      origin: { url: 'https://github.com/o/app/pull/7#discussion_r1', author: 'alice', replies: ['@bob: Agreed, stream it.'] }
+    },
+    {
+      id: 'F2', severity: 'major',
+      claim: 'Please add a test for the empty export.', scenario: 'Please add a test for the empty export.',
+      origin: { url: 'https://github.com/o/app/pull/7#pullrequestreview-3', author: 'carol' }
+    }
+  ])
+  assert.equal(m.importComment(7, fs_[0]), 'from PR #7 review by @alice: https://github.com/o/app/pull/7#discussion_r1\nReplies:\n@bob: Agreed, stream it.')
+  // The cap (§8.3): 50 are taken, 51 are none at all.
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ path: 'a.ts', line: i + 1, comments: [{ author: 'x', body: `c${i}`, url: `u${i}` }] }))
+  assert.equal(m.importedFindings(many(m.IMPORT_MAX), PR_REF).length, 50)
+  assert.equal(m.importedFindings(many(m.IMPORT_MAX + 1), PR_REF), undefined)
+  // Long texts stay within submit_review's limits; an empty comment still makes a finding with words.
+  const long = m.importedFindings([{ comments: [{ author: 'x', body: 'y'.repeat(5000), url: 'u' }] }], PR_REF)[0]
+  assert.equal(long.claim.length, 4000)
+  assert.equal(long.scenario.length, 4000)
+  assert.equal(m.importedFindings([{ comments: [{ author: 'x', body: '  ', url: 'u' }] }], PR_REF)[0].claim, '(a review comment with no text)')
+})
+
+/** A manual run with a PR whose `import` follows its `start`. */
+function importSim(opts = {}) {
+  const s = sim({ start: { ...MANUAL, pr: PR_REF }, base: DEFAULT_BASE, checks: [], ...opts })
+  add(s, 'rpm', { kind: 'import', source: { pr: PR_REF.url, fetchedAt: 't' }, findings: m.importedFindings(THREADS, PR_REF) })
+  return s
+}
+
+test('fold: imported findings are must, decided, tracked below the threshold, R0; the import is not your entry', () => {
+  // Threshold blocker: a major finding is below it, but an imported one is tracked like your `must` verdict.
+  const s = importSim({ config: { ...CFG, threshold: 'blocker' } })
+  const run = s.fold()
+  assert.deepEqual(run.findings.map((f) => [f.id, f.state, f.back, f.attempts, f.raisedIn, f.severity]), [
+    ['F1', 'must', 'must', 0, 0, 'major'],
+    ['F2', 'must', 'must', 0, 0, 'major']
+  ])
+  assert.deepEqual(run.decided, ['F1', 'F2'])
+  assert.ok(run.findings.every((f) => m.tracked(run, f)))
+  assert.equal(run.lastYou, 0, 'written by rpm: no answer of yours')
+  assert.deepEqual(run.history.F1, [{ seq: 2, at: 't2', by: 'rpm', to: 'must', comment: m.importComment(7, m.importedFindings(THREADS, PR_REF)[0]) }])
+  // Editable by hand as usual.
+  s.you({ kind: 'severity', id: 'F2', to: 'minor' })
+  assert.equal(s.fold().findings[1].severity, 'minor')
+  assert.ok(m.tracked(s.fold(), s.fold().findings[1]), 'still tracked: decided')
+})
+
+test('next: imported findings wait for the first full review, which numbers on (F3) and does not re-raise them; then all go to the executor', () => {
+  const s = importSim()
+  // §5.1: the review is still owed — rule 6 before rule 9.
+  const run = s.fold()
+  const prompt = m.reviewerPrompt(run, { task: [MANUAL.goal], diffs: [], check: 'not-configured', verify: [], full: true })
+  assert.match(prompt, /## Findings so far\n\nEarlier reviews of this task raised these\. Do not raise them again; the user's decisions stand\./)
+  assert.match(prompt, /F1 · major · app\/src\/export\.ts:12 — open — the user requires a fix\n {2}> This loads every row into memory\.\n/)
+  assert.match(prompt, / {2}- imported from the PR review: the user requires a fix — "from PR #7 review by @alice: https:\/\/github\.com\/o\/app\/pull\/7#discussion_r1\\nReplies:\\n@bob: Agreed, stream it\."/)
+  assert.match(prompt, /F2 · major — open — the user requires a fix/)
+  s.step({ do: 'review', full: true, verify: [] }, { findings: [major('new one')] })
+  assert.deepEqual(s.fold().findings.map((f) => f.id), ['F1', 'F2', 'F3'])
+  s.step({ do: 'executor', items: ['F1', 'F2', 'F3'] }, { replies: { F1: 'fixed', F2: 'cant', F3: 'fixed' }, change: true })
+  // `must` allows fixed and cant only, as after your verdict.
+  assert.deepEqual(s.fold().findings.map((f) => f.state), ['fixed', 'cant', 'fixed'])
+  const msg = m.executorMessage(importSim().fold(), ['F1', 'F2'], [])
+  assert.match(msg, /F1 · major · app\/src\/export\.ts:12\n {2}> This loads every row into memory\.\n {2}Scenario: This loads every row into memory\.\nWith 1M rows/)
+  assert.match(msg, / {2}The user requires a fix\. Allowed replies: fixed, cant\.\n {2}From the PR review: "from PR #7 review by @alice/)
+})
+
+test('fold: an import with no findings (a failed read, the cap, a restart) changes nothing but the journal', () => {
+  const s = sim({ start: { ...MANUAL, pr: PR_REF }, base: DEFAULT_BASE, checks: [] })
+  add(s, 'rpm', { kind: 'import', source: { pr: PR_REF.url, fetchedAt: 't' }, findings: [], comment: 'PR comments were not imported: gh: offline' })
+  const run = s.fold()
+  assert.deepEqual(run.findings, [])
+  assert.deepEqual(run.decided, [])
+  s.step({ do: 'review', full: true, verify: [] })
+  s.mark()
+})
+
+test('importedFindings: a deleted line gets no head line, its words say where it was; replies are bounded per finding and per import', () => {
+  const [del] = m.importedFindings([{ path: 'src/a.ts', baseLine: 42, comments: [{ author: 'gina', body: 'Why drop this check?', url: 'u' }] }], PR_REF)
+  assert.equal(del.file, 'app/src/a.ts')
+  assert.equal(del.line, undefined, 'line 42 of the base is no line of the head')
+  assert.equal(del.claim, 'Why drop this check?')
+  assert.equal(del.scenario, '(On line 42 of the base, a line this PR deletes.)\nWhy drop this check?')
+  // 20 threads × 40 replies of ~2000 characters: each finding keeps what fits its budget, the import stops at its own.
+  const reply = (i) => ({ author: 'r', body: 'x'.repeat(1990) + i, url: `r${i}` })
+  const threads = Array.from({ length: 20 }, (_, t) => ({ path: 'a.ts', line: t + 1, comments: [{ author: 'o', body: `thread ${t}`, url: `https://x/${t}` }, ...Array.from({ length: 40 }, (_, i) => reply(i))] }))
+  const got = m.importedFindings(threads, PR_REF)
+  const size = (f) => (f.origin.replies ?? []).reduce((n, r) => n + r.length, 0)
+  assert.ok(got.every((f) => size(f) <= m.REPLIES_PER_FINDING + 100))
+  assert.ok(got.reduce((n, f) => n + size(f), 0) <= m.REPLIES_TOTAL + 20 * 100)
+  assert.equal(got[0].origin.replies.at(-1), '(38 more replies on GitHub: https://x/0)')
+  assert.equal(got[19].origin.replies.join('\n'), '(40 more replies on GitHub: https://x/19)', 'the import budget spent: only the count')
+})
+

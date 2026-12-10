@@ -35,7 +35,8 @@ after(async () => {
 test('IPC carries the rpm* methods of t3v2 §3.2 with their remote access', () => {
   const want = {
     rpmRuns: 'read', rpmState: 'read', rpmConfig: 'read', rpmOverview: 'none', rpmSetConfig: 'none',
-    rpmVerdict: 'none', rpmSeverity: 'none', rpmNote: 'none', rpmCommand: 'none'
+    rpmVerdict: 'none', rpmSeverity: 'none', rpmNote: 'none', rpmCommand: 'none',
+    rpmEntry: 'none', rpmSetEntry: 'none'
   }
   for (const [m, exposure] of Object.entries(want)) {
     assert.ok(API_METHODS.includes(m), m)
@@ -53,6 +54,12 @@ test('the kernel builds RPM: a draft executor has a config, setConfig lands in <
   const file = path.join(store.taskDir('work', 'cfg'), 'rpm', info.id, 'config.json')
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).enabled, true)
   assert.deepEqual(kernel.rpm.runs(info.id), [])
+  // The entry choice (requirements-rpm-review-entry §6.4) lands beside the config; the start asks RPM through the manager.
+  await kernel.rpm.setEntry(info.id, { start: 'review' })
+  const entry = JSON.parse(fs.readFileSync(path.join(store.taskDir('work', 'cfg'), 'rpm', info.id, 'entry.json'), 'utf8'))
+  assert.equal(entry.start, 'review')
+  assert.equal(kernel.rpm.entryOf(info.id), entry.id)
+  assert.equal(kernel.sessions['rpmEntryOf'](info.id), entry.id, 'the kernel hands entryOf to the session manager')
 })
 
 test('the overview lists every executor with its switch, other roles left out', async () => {

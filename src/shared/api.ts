@@ -48,7 +48,7 @@ import type { TerminalInfo, TerminalSnapshot } from './terminal'
 import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigationResult } from './files'
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
-import type { RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
+import type { EntryChoice, RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
 import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
@@ -580,12 +580,20 @@ export interface GurtApi {
    *  rows' review slot. Re-read on the `rpm` event. */
   rpmOverview(): Promise<RpmBrief[]>
   rpmSetConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
+  /** A draft executor's entry choice — fix or review (requirements-rpm-review-entry §6.4); undefined = fix. */
+  rpmEntry(executor: string): Promise<EntryChoice | undefined>
+  /** Choose how the draft's review starts; refused for anything but a draft executor. */
+  /** `pr`: the PR field's text (a URL or `#123`), stored as typed; main reads the PR once, at the start. */
+  rpmSetEntry(executor: string, patch: { start?: 'fix' | 'review'; pr?: string }): Promise<void>
   /** Your verdict on a finding of the live run. */
   rpmVerdict(executor: string, id: string, to: VerdictTo, comment?: string): Promise<void>
   rpmSeverity(executor: string, id: string, to: Severity, comment?: string): Promise<void>
   /** A note for the executor's next message. */
   rpmNote(executor: string, text: string): Promise<void>
   rpmCommand(executor: string, cmd: RpmCommand): Promise<void>
+  /** Publish findings of the live run to its pull request as a GitHub review (requirements-rpm-review-entry
+   *  §8.2): `must` ones by default, every one not final with `findings: 'open'`. The result is journaled. */
+  rpmPublish(executor: string, run: number, opts?: { findings?: 'must' | 'open' }): Promise<void>
   // DPM — delivery process manager (docs/requirements-delivery.md §12). A unit is
   // (workspace, scope, repo); configuration is per executor session.
   /** An executor's delivery settings (a draft's too). */
@@ -832,10 +840,14 @@ const METHODS = {
   // Spans every workspace; an operator is scoped to one and reads rpmState.
   rpmOverview: 'none',
   rpmSetConfig: 'none',
+  rpmEntry: 'none',
+  rpmSetEntry: 'none',
   rpmVerdict: 'none',
   rpmSeverity: 'none',
   rpmNote: 'none',
   rpmCommand: 'none',
+  // Posts to GitHub as the user: an outward act, the user's alone.
+  rpmPublish: 'none',
   // DPM (docs/requirements-delivery.md §12): the same split as RPM's.
   catchUpState: 'none', // the session pane's Run bar; an operator has no use for it
   catchUpRun: 'none', //  starts a review or a delivery: the user's gesture, like rpmSetConfig

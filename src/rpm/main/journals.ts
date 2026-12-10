@@ -6,8 +6,24 @@
 // RPM keeps no paths: the directory is `store.dir(ws, task)/<executor>` with
 // ws/task taken from `SessionsPort.info` at every use (a renamed scope moves it).
 import path from 'node:path'
-import { DEFAULT_CONFIG, fold, type Entry, type NewEntry, type RpmConfig, type RunState } from '../core'
-import { appendEntry, listRuns, readConfig, readDpmSeen, readJournal, readOverrides, runFile, writeConfig, writeDpmSeen, writeOverrides, type BaseOverrides } from './disk'
+import { DEFAULT_CONFIG, fold, type Entry, type EntryChoice, type NewEntry, type PrRef, type RpmConfig, type RunBase, type RunState } from '../core'
+import {
+  appendEntry,
+  listRuns,
+  readConfig,
+  readDpmSeen,
+  readEntry,
+  readJournal,
+  readOverrides,
+  runFile,
+  writeConfig,
+  writeConfigSync,
+  writeDpmSeen,
+  writeEntry,
+  writeEntrySync,
+  writeOverrides,
+  type BaseOverrides
+} from './disk'
 import type { Clock } from './api'
 import type { RpmPorts } from './ports'
 
@@ -19,6 +35,8 @@ export interface RunRec {
 export interface ExecRec {
   id: string
   config: Partial<RpmConfig> | undefined
+  /** The draft's entry choice (`entry.json`); undefined = 'fix'. */
+  entry: EntryChoice | undefined
   runs: RunRec[]
   /** DPM's bases for the runs its messages open, by message key (`setBaseOverride`). */
   overrides: BaseOverrides
@@ -29,6 +47,20 @@ export interface ExecRec {
 /** How many base overrides an executor keeps: one per open fix of DPM's, and
  *  an override whose turn never settled must not pile up. */
 const OVERRIDES_MAX = 50
+
+/** What `startRun` writes into the `start` entry besides executor and run. */
+export interface StartFields {
+  /** The opening turn (turn entry); absent for a review entry. */
+  turnId?: string
+  origin: 'turn' | 'manual'
+  goal?: string
+  /** Review entry with a PR (phase 2): the PR's identity; its description is in `goal`. */
+  pr?: PrRef
+  entry?: string
+  /** `from` is absent only for DPM's base override (requirements-delivery.md §5.4). */
+  base: RunBase[]
+  config: RpmConfig
+}
 
 export class Journals {
   private execs = new Map<string, ExecRec>()
@@ -57,7 +89,7 @@ export class Journals {
     const cached = this.execs.get(executor)
     if (cached) return cached
     const dir = this.dirOf(executor)
-    if (!dir) return { id: executor, config: undefined, runs: [], overrides: {}, dpmSeen: undefined }
+    if (!dir) return { id: executor, config: undefined, entry: undefined, runs: [], overrides: {}, dpmSeen: undefined }
     const rec = this.read(executor, dir)
     this.execs.set(executor, rec)
     return rec
@@ -99,7 +131,14 @@ export class Journals {
         this.warn(`rpm: ${runFile(dir, n)}: ${String(e)}`)
       }
     }
-    return { id: executor, config: readConfig(dir, this.warn), runs, overrides: readOverrides(dir, this.warn), dpmSeen: readDpmSeen(dir) }
+    return {
+      id: executor,
+      config: readConfig(dir, this.warn),
+      entry: readEntry(dir, this.warn),
+      runs,
+      overrides: readOverrides(dir, this.warn),
+      dpmSeen: readDpmSeen(dir)
+    }
   }
 
   config(executor: string): RpmConfig {
@@ -112,6 +151,19 @@ export class Journals {
     if (!dir) throw new Error('no such session')
     await writeConfig(dir, config)
     this.get(executor).config = config
+  }
+
+  /** A copied draft's config and entry (`session.copied`), written and in memory before this returns: the copy
+   *  can be started as soon as it exists, and its start asks `entryOf`. Only for a session with no run and no
+   *  write of its own yet (a fresh copy), which is why it need not queue behind `serial`. */
+  copyInto(executor: string, config: RpmConfig, entry: EntryChoice | undefined): void {
+    const dir = this.dirOf(executor)
+    if (!dir) throw new Error('no such session')
+    writeConfigSync(dir, config)
+    if (entry) writeEntrySync(dir, entry)
+    const rec = this.get(executor)
+    rec.config = config
+    if (entry) rec.entry = entry
   }
 
   /** The base DPM set for the run its message `key` opens. */
@@ -145,6 +197,18 @@ export class Journals {
     if (!dir) throw new Error('no such session')
     await writeDpmSeen(dir, turnId)
     rec.dpmSeen = turnId
+  }
+
+  /** The draft's entry choice; undefined = 'fix' (no file). */
+  entry(executor: string): EntryChoice | undefined {
+    return this.get(executor).entry
+  }
+
+  async writeEntry(executor: string, entry: EntryChoice): Promise<void> {
+    const dir = this.dirOf(executor)
+    if (!dir) throw new Error('no such session')
+    await writeEntry(dir, entry)
+    this.get(executor).entry = entry
   }
 
   /** The executor's runs that have their `start` written. */
@@ -186,10 +250,7 @@ export class Journals {
   }
 
   /** Open run n+1 with its `start` entry (call inside `serial`). For the engine (task 9). */
-  async startRun(
-    executor: string,
-    start: { turnId: string; base: { repo: string; commit: string }[]; config: RpmConfig }
-  ): Promise<RunRec> {
+  async startRun(executor: string, start: StartFields): Promise<RunRec> {
     const exec = this.get(executor)
     const n = (exec.runs[exec.runs.length - 1]?.n ?? 0) + 1
     const rec: RunRec = { n, entries: [] }

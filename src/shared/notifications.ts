@@ -74,5 +74,5 @@ export interface NotificationRecord {
 }
 
 export type NotificationOpen =
-  | { sessionId: string; tab: 'review'; finding?: string; filter?: 'you' }
+  | { sessionId: string; tab: 'review'; finding?: string; filter?: 'you' | 'executor' }
   | { sessionId: string; tab: 'delivery'; ws: string; task: string; repo: string }

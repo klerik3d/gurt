@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { EnvRef, McpMode } from '../../shared/types'
 import type { HostGitAccess } from '../git/env'
-import { openPullRequest, requireForgeAccess, runHost } from '../git/pullRequest'
+import { openPullRequest, postPullRequestReview, readPullRequest, readReviewThreads, requireForgeAccess, runHost } from '../git/pullRequest'
+import { safeBranchName } from '../git/isolated'
 import { buildStatelessMcpHttpServer } from './httpEndpoint'
 
 /** A tool result the SDK understands. */
@@ -50,8 +51,8 @@ const isToolResult = (v: HostGitAccess | ToolResult): v is ToolResult => 'conten
 function serverInstructions(mode: McpMode): string {
   const remoteOps =
     mode === 'full'
-      ? 'pulling, pushing, and opening pull requests'
-      : 'pulling from origin'
+      ? 'fetching, pulling, pushing, opening and reviewing pull requests'
+      : 'fetching and pulling from origin, and reading pull requests'
   const writeNote =
     mode === 'full'
       ? ''
@@ -68,8 +69,13 @@ function serverInstructions(mode: McpMode): string {
   )
 }
 
-/** Build the MCP server for one clone; write tools are only registered in full mode. */
-function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): McpServer {
+
+/**
+ * Build the MCP server for one clone; write tools are only registered in full mode. Exported for the host's
+ * own in-process client (`rpmPorts/forge.ts`, requirements-rpm-review-entry §8): RPM reads the forge
+ * through the same tools, with the same credential path, as an agent does.
+ */
+export function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): McpServer {
   const server = new McpServer(
     { name: 'gurt-github', version: '0.1.0' },
     { instructions: serverInstructions(mode) }
@@ -91,7 +97,95 @@ function makeMcpServer(ref: EnvRef, repo: string, dir: string, mode: McpMode): M
     () => gitTool(['pull', '--ff-only'])
   )
 
+  server.registerTool(
+    'git_fetch',
+    {
+      description:
+        'Fetch one branch of origin into its remote-tracking ref (origin/<branch>), without ' +
+        'touching the working tree. Use this instead of a shell `git fetch`, which has no ' +
+        'credentials here and will fail.',
+      inputSchema: {
+        ref: z.string().describe('The branch on origin to fetch, e.g. "main"')
+      }
+    },
+    ({ ref: branch }) => {
+      // Any branch git takes (a PR's base may be `release/été`), never one that reads as an option or a refspec.
+      if (!safeBranchName(branch)) return errorResult(`not a branch name: "${branch}"`)
+      return gitTool(['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
+    }
+  )
+
+  const prRepo = z
+    .string()
+    .optional()
+    .describe('The repository, "owner/name" or "host/owner/name"; omitted = this clone\'s origin')
+
+  server.registerTool(
+    'get_pull_request',
+    {
+      description:
+        'Read a pull request: number, url, state, title, body (its description), base and head ' +
+        'branch names, head commit, and whether it comes from a fork. Returns JSON.',
+      inputSchema: {
+        number: z.number().int().positive().describe('The pull request number'),
+        repo: prRepo
+      }
+    },
+    async ({ number, repo: target }) => {
+      const r = await readPullRequest(ref.workspace, repo, dir, { number, repo: target })
+      return r.ok ? { content: [{ type: 'text', text: r.stdout.trim() || r.text }] } : errorResult(r.text)
+    }
+  )
+
+  server.registerTool(
+    'list_review_threads',
+    {
+      description:
+        'Read the review threads of a pull request: whether each is resolved or outdated, its file, ' +
+        'line and diff side (LEFT = a deleted line of the base), and its comments (author, whether ' +
+        'the author is a bot, text, url); plus each reviewer\'s latest approval or change request ' +
+        '(state and body). Returns JSON.',
+      inputSchema: {
+        number: z.number().int().positive().describe('The pull request number'),
+        repo: prRepo
+      }
+    },
+    async ({ number, repo: target }) => {
+      const r = await readReviewThreads(ref.workspace, repo, dir, { number, repo: target })
+      return r.ok ? { content: [{ type: 'text', text: JSON.stringify(r.read) }] } : errorResult(r.text)
+    }
+  )
+
   if (mode === 'full') {
+    server.registerTool(
+      'create_pull_request_review',
+      {
+        description:
+          'Post a review on a pull request with event COMMENT (it neither approves nor requests ' +
+          'changes): a body, and comments on lines of the pull request\'s diff at a commit. Returns ' +
+          'JSON with the review\'s url. A comment on a line outside the diff fails with HTTP 422.',
+        inputSchema: {
+          number: z.number().int().positive().describe('The pull request number'),
+          repo: prRepo,
+          commitId: z.string().describe('The commit the comments\' lines belong to: the PR\'s head'),
+          body: z.string().describe('The review body (markdown)'),
+          comments: z
+            .array(
+              z.object({
+                path: z.string().describe('File path in the repository'),
+                line: z.number().int().positive().describe('Line on the new side of the diff'),
+                side: z.literal('RIGHT').default('RIGHT'),
+                body: z.string().describe('The comment (markdown)')
+              })
+            )
+            .default([])
+        }
+      },
+      async ({ number, repo: target, commitId, body, comments }) => {
+        const r = await postPullRequestReview(ref.workspace, repo, dir, { number, repo: target, commitId, body, comments })
+        return r.ok ? { content: [{ type: 'text', text: JSON.stringify({ url: r.url ?? null }) }] } : errorResult(r.text)
+      }
+    )
     server.registerTool(
       'git_push',
       {

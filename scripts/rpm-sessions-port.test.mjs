@@ -190,7 +190,7 @@ test('firstCheckpointAfter gives the snapshot before the first turn after a turn
 
 test('info and chatLine', () => {
   assert.deepEqual(port.info('e1'), {
-    id: 'e1', ws, task, title: 'e1', role: 'executor', agent: 'a1', writeRepos: ['alpha'], state: 'started'
+    id: 'e1', ws, task, title: 'e1', role: 'executor', agent: 'a1', writeRepos: ['alpha'], state: 'started', startPrompt: 'x'
   })
   assert.equal(port.info('nope'), undefined)
   const id = port.chatLine('e1', LINE(9))

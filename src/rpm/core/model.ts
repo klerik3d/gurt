@@ -72,6 +72,9 @@ export interface RpmConfig {
   attempts: number
   /** 1|2|3|5|10, default 3 — reviews before you are called. */
   reviews: number
+  /** After every review: go on, or call you (`review-held`, requirements-rpm-review-entry §5.3).
+   *  Default 'continue'. */
+  afterReview: 'continue' | 'hold'
 }
 
 /** The defaults of every new session — nothing is inherited (t3v2 §6.1). */
@@ -80,7 +83,8 @@ export const DEFAULT_CONFIG: RpmConfig = {
   reviewer: { agent: '', options: {} },
   threshold: 'major',
   attempts: 2,
-  reviews: 3
+  reviews: 3,
+  afterReview: 'continue'
 }
 
 /** Red checks in a row before you are called (rule 3б). Not a setting. */
@@ -137,6 +141,10 @@ export interface SettledTurn {
 export type CallReason =
   | 'findings' | 'idle-executor' | 'budget' | 'check-unchanged' | 'check-red'
   | 'executor-failed' | 'executor-blocked' | 'reviewer-failed' | 'check-error'
+  /** Hold after a review (requirements-rpm-review-entry §5.3): lifted only by resume, stop, or `afterReview: 'continue'`. */
+  | 'review-held'
+  /** A review entry's base is no longer in the branch's history (a rebase dropped it, §11): re-base or stop. */
+  | 'base-moved'
 
 /** Why a step produced no result. */
 export type FailReason = 'reviewer-failed' | 'reviewer-gone' | 'check-error' | 'interrupted'
@@ -146,7 +154,9 @@ export type RuleId = '2' | '3в' | '6' | '9' | 'rerun'
 
 export type StepWhat = 'check' | 'review' | 'executor'
 
-export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review' | 'skip-check'
+/** `rebase` (requirements-rpm-review-entry §11) is taken by `Rpm.command` but journaled as a `base` entry,
+ *  never as a `command`: the new bases are what the run needs to fold. */
+export type RpmCommand = 'pause' | 'resume' | 'stop' | 'rerun-check' | 'rerun-review' | 'skip-check' | 'rebase'
 
 export type EndReason = 'stopped' | 'disabled' | 'deleted' | 'archived'
 
@@ -160,6 +170,75 @@ export interface RanOn {
   effort?: string
 }
 
+/** Where a run's base commit came from (requirements-rpm-review-entry §4.1, §6.3). */
+export type BaseFrom =
+  | 'checkpoint'      // the snapshot before the opening turn (turn entry)
+  | 'mark'            // the previous run's mark (turn entry)
+  | 'head'            // HEAD now (turn entry, nothing better)
+  | 'default-branch'  // merge-base(origin/<default>, HEAD) (review entry)
+  | 'pr-base'         // merge-base(origin/<PR base>, HEAD) (review entry, phase 2)
+  | 'empty'           // an unborn repo: the empty tree
+
+/** One write repo's base in `start`: the commit the run diffs against, and where it came from. */
+export interface RunBase {
+  repo: string
+  /** A commit, or the empty tree's id for an unborn repo (`from: 'empty'`). */
+  commit: string
+  /** Absent in journals written before the review entry. */
+  from?: BaseFrom
+  /** The ref the merge-base was taken with, e.g. `origin/main`. */
+  ref?: string
+}
+
+/** The pull request a review-entry run belongs to (requirements-rpm-review-entry §4.1). Read by the PR
+ *  field (phase 2); `start.pr` carries it, and publishing (§8.2) posts to it. */
+export interface PrRef {
+  /** The write repo the PR belongs to. */
+  repo: string
+  /** e.g. github.com */
+  host: string
+  owner: string
+  name: string
+  number: number
+  url: string
+  title: string
+  /** baseRefName when read. */
+  base: string
+  /** headRefName when read. */
+  head: string
+  /** The PR's head commit when read. */
+  headOid?: string
+}
+
+/** One unresolved review thread of a PR, as `ForgePort.reviewThreads` keeps it (requirements-rpm-review-entry
+ *  §8.3): not resolved, not outdated, opened by a human. A review's own body that requested changes has no
+ *  `path`. `comments[0]` opened it; the rest are the replies, in order. */
+export interface ImportedThread {
+  /** The file in the PR's repository; absent for a review body. */
+  path?: string
+  /** A line of the PR's head. */
+  line?: number
+  /** A thread on a deleted line: its line in the base, which is no line of the head (no `line` then). */
+  baseLine?: number
+  comments: { author: string; body: string; url: string }[]
+}
+
+/** A finding the `import` entry brings in: where on GitHub it came from, and who opened it. `replies`: the
+ *  thread's later comments, as `@author: text` lines. */
+export type ImportedFinding = NewFinding & { id: string; origin: { url: string; author: string; replies?: string[] } }
+
+/** The most threads one import takes (§8.3): past that, none — the start line says so. */
+export const IMPORT_MAX = 50
+
+/** One full read of a PR (requirements-rpm-review-entry §4.1): what `ForgePort.readPr` returns at the start.
+ *  The description goes into `start.goal`; `start.pr` keeps only the `PrRef` part. */
+export interface PrRead extends PrRef {
+  /** The PR's description, as its author wrote it ('' when none). */
+  body: string
+  /** ISO. */
+  readAt: string
+}
+
 /** The body of each journal entry, by kind. */
 export type EntryBody =
   | {
@@ -168,8 +247,18 @@ export type EntryBody =
        *  fold/view need nothing but the entries (rpm-contract-changes.md, task 2). */
       executor: string
       run: number
-      turnId: string
-      base: { repo: string; commit: string }[]
+      /** The turn that opened the run. Absent for a review entry. */
+      turnId?: string
+      /** Absent in journals written before the review entry = 'turn'. */
+      origin?: 'turn' | 'manual'
+      /** Review entry only: the user's first message, then the PR's title and description (phase 2), as
+       *  the prompts show it. */
+      goal?: string
+      /** Review entry only: the pull request (phase 2). */
+      pr?: PrRef
+      /** Review entry only: the draft's entry id (`entry.json`), so a restart never opens it twice. */
+      entry?: string
+      base: RunBase[]
       config: RpmConfig
     } // by rpm
   | {
@@ -224,6 +313,18 @@ export type EntryBody =
   | { kind: 'config'; patch: Partial<RpmConfig> } // by you
   | { kind: 'command'; cmd: RpmCommand } // by you
   | { kind: 'call'; why: CallReason } // by rpm: you are called
+  /** Re-base (requirements-rpm-review-entry §11): the run's bases recomputed on your `rebase`. Replaces
+   *  `run.base`; the next review is full. */
+  | { kind: 'base'; base: RunBase[] } // by you
+  /** Publishing findings to the PR as a GitHub review (§8.2): the intent, BEFORE the effect. Not an
+   *  answer: it lifts no call and changes no finding. `pr` = the PR's url. */
+  | { kind: 'publish'; key: string; pr: string; findings: string[] } // by you
+  /** The PR's open human review threads, imported as findings the user requires (requirements-rpm-review-entry
+   *  §4.4, §8.3), right after `start`. Each enters as `must`, tracked whatever the threshold. Written once per run
+   *  with a PR, findings or none: `comment` says why none (a failed read, over the cap, a restart). */
+  | { kind: 'import'; source: { pr: string; fetchedAt: string }; findings: ImportedFinding[] } // by rpm
+  /** The publish's result. `unknown`: gurt restarted while publishing, the post may or may not exist. */
+  | { kind: 'published'; key: string; url?: string; inline: number; inBody: number; error?: string; unknown?: true } // by rpm
   | { kind: 'mark'; mark: ReviewMark } // by rpm: the end, passed
   | { kind: 'end'; why: EndReason } // by rpm: the end, not passed
 
@@ -280,7 +381,7 @@ export interface RunningStep {
 export interface RunState {
   executor: string
   run: number
-  base: { repo: string; commit: string }[]
+  base: RunBase[]
   /** The current config: the start snapshot with every `config` patch applied. */
   config: RpmConfig
   findings: Finding[]
@@ -290,8 +391,9 @@ export interface RunState {
   called?: CallReason
   ended?: 'passed' | EndReason
   lastCheck?: { tree: TreeId; ok: boolean; skipped?: true; commands: { repo: string; command: string }[]; step: number; seq: number }
-  /** n = review number R<n>. */
-  lastReview?: { tree: TreeId; n: number }
+  /** n = review number R<n>. `stale`: your re-base (a `base` entry) came after it — the diff it judged is not the
+   *  run's any more, so the next review is full, whatever the tree; `tree` stays what that review saw. */
+  lastReview?: { tree: TreeId; n: number; stale?: true }
   /** Reviews in the whole run. */
   reviews: number
   /** Counters since your last entry (rules 3а, 3б, 5, 8). */
@@ -340,6 +442,21 @@ export interface RunState {
    *  (t3v2 §10.1). `chat` is not filled by the fold. The texts for the models
    *  take only `RunState`, and they show this history. */
   history: Record<string, HistoryItem[]>
+  // --- added by the review entry (requirements-rpm-review-entry §4.2) --------------
+  /** The review entry's goal (`start.goal`). */
+  goal?: string
+  /** The run was opened by a review entry, not by a turn. */
+  manual?: true
+  /** An RPM executor step has been journaled in this run, so the goal has gone
+   *  to the executor (§7.2). Your own turns do not set it. */
+  briefed?: true
+  /** Review entry only: the pull request (`start.pr`). */
+  pr?: PrRef
+  /** R<n> of the last review a `review-held` call was made for, or that was already
+   *  made when the hold was switched on (§5.3): rule 4½ holds the reviews after it. */
+  heldAt?: number
+  /** Publish keys without a `published` result (§8.2, §10). */
+  publishing?: string[]
 }
 
 // --- what the models see ----------------------------------------------------------------
@@ -356,6 +473,9 @@ export interface ReviewerInput {
   /** Items to verify. */
   verify: string[]
   full: boolean
+  /** A review entry (requirements-rpm-review-entry §7.1): what each repo's diff is against, so a whole
+   *  branch is not taken for one edit. `ref` absent = an unborn repo (the empty tree). */
+  against?: { repo: string; head: string; ref?: string; commit: string }[]
 }
 
 export type RpmToolName = 'submit_review' | 'reply_findings'
@@ -394,7 +514,7 @@ export type RunStatus = (
   | { phase: 'fix-check'; try: number; of: typeof CHECK_RED_LIMIT }
   | { phase: 'review'; review: number; full: boolean; items: number; session: string; waitingPlan?: string }
   | { phase: 'executor'; items: number }
-  | { phase: 'called'; why: CallReason; items: string[] }
+  | { phase: 'called'; why: CallReason; items: string[]; review?: number }
   | { phase: 'paused' }
   | { phase: 'passed'; files: number }
   | { phase: 'ended'; why: EndReason }
@@ -410,6 +530,23 @@ export interface RpmState {
   counts: { you: number; executor: number; reviewer: number; final: number; below: number; all: number }
   journal: Entry[]
   mark?: ReviewMark
+  /** Review entry only: the pull request (`start.pr`). */
+  pr?: PrRef
+  /** The last publish to the PR (§8.2): pending until its `published`, then its result. */
+  publish?: PublishState
+}
+
+/** One publish to the PR as the view shows it. */
+export interface PublishState {
+  /** No `published` yet. */
+  pending: boolean
+  findings: number
+  url?: string
+  error?: string
+  /** gurt restarted while publishing: the post may exist or not. */
+  unknown?: true
+  inline?: number
+  inBody?: number
 }
 
 /** One executor in `rpmOverview`: what the scope row's review slot needs,
@@ -463,5 +600,21 @@ export interface RpmChatLine {
   more?: string
   /** The full text the agent received (▾). */
   text?: string
-  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued'
+  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued' | 'start'
+}
+
+// --- the review entry (requirements-rpm-review-entry §6.4) ---------------------------------
+
+/** A draft executor's entry choice, `<store>/<executor>/entry.json`: how its
+ *  first message is used. Not part of `RpmConfig`: it concerns one start, once. */
+export interface EntryChoice {
+  /** Random; written into `start.entry`. */
+  id: string
+  /** 'fix' = today: the first message is the executor's task. 'review' = it is
+   *  the review's goal, and the run opens when the session starts. */
+  start: 'fix' | 'review'
+  /** The PR field, as typed: a URL or `#123` (phase 2). Absent or empty = no PR. Read once, at the start. */
+  pr?: string
+  /** ISO: the run has opened, or no run will. */
+  consumed?: string
 }

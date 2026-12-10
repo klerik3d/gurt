@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   missingRepoReason,
   repoMode,
+  sessionRole,
+  writeRepos,
   type PromptImage,
   type SessionSnapshot,
   type Tree
@@ -18,7 +20,7 @@ import { TabBar, deliveryOf, reviewOf, reviewerRun, useSessionTab, type SessionT
 import { ContainerTerminalButton } from './ContainerTerminalButton'
 import { FileLinkScopeProvider } from '../fileLinks'
 import { run } from '../async'
-import { ReviewTab } from '../../../rpm/ui'
+import { EntrySwitch, GOAL_PLACEHOLDER, ReviewTab, useReviewEntry } from '../../../rpm/ui'
 import { DeliveryTab } from '../../../dpm/ui'
 import { clearReviewJump, useReviewJump } from '../reviewJump'
 import { ReviewHost } from './ReviewHost'
@@ -287,7 +289,13 @@ function NonStartedPane({
       : !info.agent
         ? 'an agent'
         : null
-  const canRun = !!text.trim() && !missing
+  // Start: fix / review (requirements-rpm-review-entry §9.1). With *review*
+  // the prompt is the goal and the run opens at once, so the reviewer must be
+  // able to review now.
+  const entry = useReviewEntry(sessionId, sessionRole(info) === 'executor' && writeRepos(info).length > 0)
+  // With *review* and a PR the goal may be empty: the PR's title and description give one (§9.1).
+  // Not before the review entry is read: a copy's could be a review entry.
+  const canRun = entry.ready && (!!text.trim() || (entry.review && !!entry.prText.trim())) && !missing && !entry.problem
 
   return (
     <div className="session-pane">
@@ -329,9 +337,18 @@ function NonStartedPane({
 
       {activeTab === 'chat' && info.state === 'draft' && (
         <div className="draft-body">
+          <EntrySwitch
+            entry={entry}
+            onPick={entry.pick}
+            onAfter={entry.setAfter}
+            onPr={entry.setPr}
+            prText={entry.prText}
+            disabled={submitting}
+          />
           <textarea
             className="draft-prompt"
             rows={10}
+            placeholder={entry.review ? GOAL_PLACEHOLDER : undefined}
             value={text}
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
@@ -356,12 +373,14 @@ function NonStartedPane({
             <button
               className="btn btn-primary"
               disabled={!canRun || submitting}
-              title={missing ? `pick ${missing} first (Config tab)` : undefined}
+              title={missing ? `pick ${missing} first (Config tab)` : entry.problem}
               onClick={run(async () => {
                 setSubmitting(true)
                 try {
                   savedRef.current = text
                   await savePrompt(sessionId, text, images)
+                  // The form's last choices (Start, the PR field) are in main before the start reads them.
+                  await entry.settle()
                   await window.gurt.sessionEnqueue(sessionId)
                   // Main keeps them for the queued start; this copy is only the
                   // editor's — kept, so a cancelled wait comes back with them.

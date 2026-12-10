@@ -241,3 +241,69 @@ test('tools: the §5 schemas, the tools per role, the instructions', () => {
   assert.match(m.rpmInstructions('reviewer'), /read-only[\s\S]*submit_review[\s\S]*last action/)
   assert.equal(m.rpmInstructions('operator'), undefined)
 })
+
+test('review entry: the goal and the base lead the first executor message and the red-check message; never otherwise', () => {
+  const { push, fold } = journal()
+  push('rpm', { kind: 'step', step: 1, what: 'review', rule: '6', tree: 'T0', full: true, items: [], key: 'e1:1:1' })
+  push('reviewer', { kind: 'review', step: 1, tree: 'T0', full: true, verify: [], findings: [{ id: 'F1', severity: 'major', file: 'app/src/a.ts', line: 3, claim: 'Rows past 65k are dropped', scenario: 'export 70k rows' }] })
+  const run = fold()
+  const brief = { goal: '  Export to CSV.\nMust handle 1M rows.  ', base: [{ repo: 'app', commit: 'abc1234def', from: 'default-branch', ref: 'origin/main' }], branch: 'feature/export' }
+  const first = m.executorMessage(run, ['F1'], [], brief)
+  assert.equal(
+    first.split('\n').slice(0, 8).join('\n'),
+    [
+      'The task (from the user):',
+      '',
+      'Export to CSV.\nMust handle 1M rows.',
+      '',
+      "The branch's changes against `origin/main` are under review; you continue on `feature/export`.",
+      '',
+      'gurt review: work on these findings.'
+    ].join('\n')
+  )
+  assert.equal(m.executorMessage(run, ['F1'], []), first.split('\n').slice(7).join('\n'), 'without a brief: exactly today\'s message')
+  const runs = [{ repo: 'app', command: 'npm test', code: 1, ms: 5, tail: ['1 failed'] }]
+  assert.match(m.checkMessage(runs, brief), /^The task \(from the user\):\n\nExport to CSV\.[\s\S]*gurt review: the check failed\./)
+  assert.match(m.checkMessage(runs), /^gurt review: the check failed\./)
+  // Several repos, one unborn: each base named with its repo.
+  const multi = m.checkMessage(runs, { goal: 'x', branch: 'b', base: [
+    { repo: 'app', commit: 'abc1234def', from: 'default-branch', ref: 'origin/main' },
+    { repo: 'lib', commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', from: 'empty' }
+  ] })
+  assert.match(multi, /against `origin\/main` in app, nothing \(a repository with no commit yet\) in lib are under review/)
+})
+
+test('review entry: the start line and the no-run line', () => {
+  const j = [{ seq: 1, at: 't', by: 'rpm', kind: 'start', executor: 'e1', run: 1, origin: 'manual', goal: 'Export to CSV.', entry: 'n1', config: CFG,
+    base: [{ repo: 'app', commit: 'abc1234def', from: 'default-branch', ref: 'origin/main' }] }]
+  const line = m.chatLines.start(m.fold(j), j[0], ['origin/main not refreshed: offline'])
+  assert.deepEqual(line, {
+    executor: 'e1', run: 1, seq: 1, from: 'rpm', to: 'you', items: [], kind: 'start',
+    more: 'review started — against origin/main @ abc1234', text: 'Export to CSV.\n\norigin/main not refreshed: offline'
+  })
+  assert.equal(m.chatLineSummary(line), 'review started — against origin/main @ abc1234')
+  const none = m.chatLines.noRun('e1', 'Nothing to review: `b` has no changes against `origin/main`.', ' goal ')
+  assert.deepEqual(none, { executor: 'e1', run: 0, seq: 0, from: 'rpm', to: 'you', items: [], kind: 'start', more: 'Nothing to review: `b` has no changes against `origin/main`.', text: 'goal' })
+  assert.equal(m.chatLineSummary(none), none.more)
+})
+
+// --- phase 2: the PR in the goal, what the diff is against (requirements-rpm-review-entry §7.1) ------
+
+test('phase 2: the goal\'s PR block, labelled as the author\'s text; the reviewer is told what each diff is against', () => {
+  const pr = { number: 7, title: 'Export', owner: 'o', name: 'app', base: 'main', head: 'feature/export', body: '  Adds CSV.\nStreams rows.\n' }
+  assert.equal(m.prGoal(' Goal. ', pr), "Goal.\n\n---\nPull request #7: Export (o/app, main ← feature/export)\nThe PR's description, as its author wrote it:\nAdds CSV.\nStreams rows.")
+  assert.equal(m.prGoal('', { ...pr, body: ' ' }), '---\nPull request #7: Export (o/app, main ← feature/export)\n(the PR has no description)')
+  const { fold } = journal()
+  const input = { task: ['x'], diffs: [DIFF], check: 'not-configured', verify: [], full: true }
+  const one = m.reviewerPrompt(fold(), { ...input, against: [{ repo: 'app', head: 'feature/export', ref: 'origin/main', commit: 'abcdef0123' }] })
+  assert.match(one, /## Changes\n\nChanges on `feature\/export` against `origin\/main` \(merge-base `abcdef0`\)\.\n\n### app/)
+  const two = m.reviewerPrompt(fold(), {
+    ...input,
+    against: [
+      { repo: 'app', head: 'feature/export', ref: 'origin/develop', commit: 'abcdef0123' },
+      { repo: 'lib', head: 'feature/export', commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }
+    ]
+  })
+  assert.match(two, /app: Changes on `feature\/export` against `origin\/develop` \(merge-base `abcdef0`\)\.\nlib: Everything on `feature\/export`: the repository has no commit yet\.\n/)
+  assert.match(m.reviewerPrompt(fold(), input), /## Changes\n\n### app/, 'a turn entry: as before')
+})

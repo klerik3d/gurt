@@ -6,7 +6,7 @@ import type { Bus } from '../bus'
 import type { SessionManager } from '../sessions'
 
 export interface SessionsPortDeps {
-  /** The bus the manager emits on (`session.settled`, `session.deleted`, `session.copied`). */
+  /** The bus the manager emits on (`session.settled`, `session.deleted`, `session.copied`, `session.rpmEntry`). */
   bus: Bus
   /** Stop the session's container; the session stays (kernel: `containers.stop`). */
   stopContainer(sessionId: string): Promise<void>
@@ -35,6 +35,7 @@ export function createSessionsPort(sessions: SessionManager, deps: SessionsPortD
         fn(sessionId)
       }),
     onCopied: (fn) => deps.bus.on('session.copied', ({ from, to }) => fn(from, to)),
+    onEntry: (fn) => deps.bus.on('session.rpmEntry', ({ sessionId }) => fn(sessionId)),
     send: (id, m) => sessions.rpmSend(id, m),
     sent: (id, key) => sessions.rpmSent(id, key),
     cancelTurn: async (id) => sessions.cancel(id, 'host'),

@@ -139,9 +139,9 @@ export class RemoteProbe {
           for (const frame of c.channel.seal(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found' } }))) c.stream.send(frame)
         } else throw new Error('unexpected channel message')
       }
-    } catch (error) {
+    } catch (e) {
       if (this.connection === c) {
-        this.lastError = error instanceof Error ? error : new Error('channel failed')
+        this.lastError = e instanceof Error ? e : new Error('channel failed')
         this.close()
       }
     }
