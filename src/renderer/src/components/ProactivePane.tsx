@@ -381,9 +381,9 @@ export function ProactivePane({
             return (
               <div key={t.name} className="queue-row pa-scope">
                 <Dot tone={pending ? 'accent' : 'green'} hollow={!pending} />
-                <span className="queue-title clickable" onClick={() => onSelectTask(ws, t.name)}>
+                <button type="button" className="btn-link queue-title clickable" onClick={() => onSelectTask(ws, t.name)}>
                   {t.origin?.title ?? t.name}
-                </span>
+                </button>
                 <span className="dim mono">{t.name}</span>
                 <span className="spacer" />
                 <span className={pending ? 'pa-state' : 'pa-state dim'}>{pending ? 'waiting for you' : 'in progress'}</span>

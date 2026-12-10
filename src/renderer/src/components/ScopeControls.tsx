@@ -15,17 +15,17 @@ export function ScopeSort({ controller, disabled }: { controller: ScopeListContr
       <Icon name="sort" size={14} style={sort.dir === 'desc' ? { transform: 'scaleY(-1)' } : undefined} />
     </button>
     {open && <div className="menu sb-sort-menu">
-      {(['name', 'created'] as TaskSortKey[]).map((key) => <div key={key}
+      {(['name', 'created'] as TaskSortKey[]).map((key) => <button key={key} type="button" aria-pressed={sort.key === key}
         className={`menu-item ${sort.key === key ? 'active' : ''}`} onClick={() => setSort({ ...sort, key })}>
         <Dot tone={sort.key === key ? 'accent' : 'faint'} hollow={sort.key !== key} size={6} />
         {SORT_KEY_LABEL[key]}
-      </div>)}
+      </button>)}
       <div className="menu-sep" />
-      {(['asc', 'desc'] as TaskSortDir[]).map((dir) => <div key={dir}
+      {(['asc', 'desc'] as TaskSortDir[]).map((dir) => <button key={dir} type="button" aria-pressed={sort.dir === dir}
         className={`menu-item ${sort.dir === dir ? 'active' : ''}`} onClick={() => setSort({ ...sort, dir })}>
         <Dot tone={sort.dir === dir ? 'accent' : 'faint'} hollow={sort.dir !== dir} size={6} />
         {SORT_DIR_LABEL[sort.key][dir]}
-      </div>)}
+      </button>)}
     </div>}
   </div>
 }

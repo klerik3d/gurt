@@ -1131,6 +1131,9 @@ textarea.input {
   right: 0;
   min-width: 150px;
 }
+.sb-sort-menu .menu-item {
+  width: 100%;
+}
 .sb-filter-wrap { flex: none; padding: 3px 10px 5px; }
 .sb-filter-row { display: flex; align-items: center; gap: 4px; }
 .sb-filter { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--faint); border: 1px solid var(--border); border-radius: var(--r-sm); }
@@ -1350,6 +1353,16 @@ textarea.input {
     animation: none;
   }
 }
+.pinned-req-jump {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+}
 .pinned-req .seclabel {
   letter-spacing: var(--ls-tight);
   flex: none;
@@ -1362,13 +1375,15 @@ textarea.input {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pinned-req.open {
+.pinned-req.open,
+.pinned-req.open .pinned-req-jump {
   align-items: flex-start;
 }
 .pinned-req.open .pinned-req-text {
   white-space: pre-wrap;
 }
 .pinned-req-toggle {
+  padding: 0;
   font-size: var(--fs-11);
   color: var(--faint);
   flex: none;
@@ -1823,6 +1838,9 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 10px;
+  font: inherit;
+  text-align: left;
+  width: 100%;
   padding: 7px 20px;
   cursor: pointer;
   user-select: none;
@@ -2051,11 +2069,13 @@ textarea.input {
   background: var(--hover);
 }
 .composer-mic-error {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
   margin-top: 8px;
   font-size: var(--fs-12);
   color: var(--red);
   text-align: center;
-  cursor: pointer;
 }
 
 /* Composer popup menus. Each pops up directly over the button that opened it:
@@ -2691,6 +2711,18 @@ textarea.input {
   font-size: var(--fs-13);
   font-weight: 600;
 }
+.btn-link.env-name,
+.btn-link.queue-title {
+  line-height: inherit;
+  text-align: start;
+}
+.btn-link.env-name:hover,
+.btn-link.queue-title:hover {
+  text-decoration: none;
+}
+.env-name:not(:hover) {
+  color: inherit;
+}
 .env-status {
   font-size: var(--fs-12);
 }
@@ -2732,6 +2764,9 @@ textarea.input {
 .queue-title {
   font-size: var(--fs-13);
   color: var(--text);
+}
+.queue-title > .dim {
+  display: block;
 }
 
 /* Changes thread. */
@@ -3912,6 +3947,9 @@ button.set-card-head {
   border-color: var(--border2);
 }
 .dash-row-title {
+  padding: 0;
+  font: inherit;
+  text-align: left;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -3920,11 +3958,17 @@ button.set-card-head {
   min-width: 110px;
 }
 .dash-row-where {
+  color: var(--dim);
+  text-align: left;
   font-size: var(--fs-11);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 0 1 auto;
+}
+.btn-link.dash-row-where:hover {
+  color: var(--accent);
+  text-decoration: none;
 }
 .dash-row .agent-mark {
   flex: none;
@@ -3972,6 +4016,9 @@ button.set-card-head {
   display: flex;
   align-items: center;
   gap: 7px;
+  font: inherit;
+  text-align: left;
+  width: 100%;
   padding: 2px 2px 2px 0;
   cursor: pointer;
   font-size: var(--fs-12);
@@ -4598,18 +4645,19 @@ button.set-card-head {
    White like a browser page: most HTML assumes it, whatever the app's theme. */
 .file-html { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .file-preview-note { font-size: var(--fs-11); margin-right: 6px; white-space: nowrap; }
-/* An image file: fitted by default, its own size on click; a checkerboard
+/* An image file: fitted by default, with a size toggle; a checkerboard
    shows through transparency. */
 .file-image { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px;
   background: repeating-conic-gradient(var(--surface) 0% 25%, var(--app) 0% 50%) 50% / 20px 20px; }
-.file-image img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; box-shadow: 0 0 0 1px var(--border); }
-.file-image.actual img { max-width: none; max-height: none; cursor: zoom-out; }
+.file-image img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 0 0 1px var(--border); }
+.file-image.actual img { max-width: none; max-height: none; }
 /* A path in an agent message (or a Markdown file) that opens the file view. */
 .file-link { cursor: pointer; text-decoration: underline dotted color-mix(in srgb, var(--accent) 60%, transparent); text-underline-offset: 3px; }
 code.file-link { color: var(--accent); }
 .file-link:hover { text-decoration-style: solid; }
 .file-toolbar .chip-btn { padding: 2px 10px; }
 .file-statusbar { display: flex; flex: none; justify-content: flex-end; gap: 16px; padding: 4px 12px; font-size: var(--fs-10); color: var(--faint); border-top: 1px solid var(--border); }
+.file-image-size { font: inherit; color: inherit; }
 .file-error { padding: 8px 12px; color: var(--red); background: color-mix(in srgb, var(--red) 4%, transparent); font-size: var(--fs-12); overflow-wrap: anywhere; flex: none; }
 .file-navigation { display: flex; flex-direction: column; max-height: 35%; flex: none; border-top: 1px solid var(--border2); background: var(--surface); }
 .file-navigation-head { display: flex; align-items: center; gap: 12px; padding: 5px 12px; font-size: var(--fs-11); }
