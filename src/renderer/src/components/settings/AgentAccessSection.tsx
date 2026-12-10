@@ -64,7 +64,7 @@ export function AgentAccessSection({ tree, ws }: { tree: Tree | null; ws: string
                 type="button"
                 className={`btn-link ${isDefault ? 'active' : ''}`}
                 disabled={!ws || isDenied}
-                title={isDenied ? 'denied agents cannot be the default' : undefined}
+                title={isDenied ? 'Denied agents cannot be the default' : undefined}
                 onClick={() => void pickDefault(isDefault ? undefined : id)}
               >
                 {isDefault ? 'default ✓' : 'set default'}
@@ -73,7 +73,7 @@ export function AgentAccessSection({ tree, ws }: { tree: Tree | null; ws: string
                 type="button"
                 className={`btn-link ${isDenied ? 'active' : ''}`}
                 disabled={!ws || isDefault}
-                title={isDefault ? 'the default agent cannot be denied' : undefined}
+                title={isDefault ? 'The default agent cannot be denied' : undefined}
                 onClick={() => void toggleDenied(id)}
               >
                 {isDenied ? 'denied' : 'deny'}

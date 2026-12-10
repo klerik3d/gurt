@@ -206,14 +206,14 @@ function RepoModal({
             <div className="seg">
               <button
                 className={`seg-btn ${!local ? 'active' : ''}`}
-                title="a repository that already exists on a forge or git server"
+                title="A repository that already exists on a forge or git server"
                 onClick={() => setLocal(false)}
               >
                 existing, by URL
               </button>
               <button
                 className={`seg-btn ${local ? 'active' : ''}`}
-                title="a new, empty repository kept by gurt on this machine — publish it to a forge later"
+                title="A new, empty repository kept by gurt on this machine — publish it to a forge later"
                 onClick={() => setLocal(true)}
               >
                 new, local
@@ -269,7 +269,7 @@ function RepoModal({
                       type="button"
                       className="chip-x"
                       aria-label="Unlink credential"
-                      title="unlink"
+                      title="Unlink"
                       ref={focus.target('unlink')}
                       onClick={(e) => {
                         focus.carry('add', e.currentTarget)

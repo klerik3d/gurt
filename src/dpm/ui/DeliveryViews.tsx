@@ -35,7 +35,7 @@ function Mark({ mark, title }: { mark: StatusMark; title?: string | undefined })
 /** The stages of a delivery in a row: done ones checked, the one it stands at in its status colour, the rest ahead. */
 export function StageTrack({ stages }: { stages: readonly Stage[] }) {
   return (
-    <ol className="dpm-plan" aria-label="delivery plan">
+    <ol className="dpm-plan" aria-label="Delivery plan">
       {stages.map((st) => (
         <li
           key={st.id}
@@ -170,7 +170,7 @@ export function DeliveryCardView({
         <Mark mark={mark} title={mark.short} />
         {showScope && (
           <>
-            <button type="button" className="btn-link dpm-scope" title="open the scope" onClick={() => openScope(ws, task)}>
+            <button type="button" className="btn-link dpm-scope" title="Open the scope" onClick={() => openScope(ws, task)}>
               {task}
             </button>
             <span className="faint">·</span>
@@ -479,7 +479,7 @@ export function RepoQueueView({
           <span className="queue-pos mono">{i + 1}.</span>
           {line(q.unit, q.task, q.n)}
           <span className="spacer" />
-          <button type="button" className="btn btn-xs" disabled={busy || i === 0} title="Move up" aria-label={`move ${q.item} up`} onClick={() => onMove(q.item, -1)}>
+          <button type="button" className="btn btn-xs" disabled={busy || i === 0} title="Move up" aria-label={`Move ${q.item} up`} onClick={() => onMove(q.item, -1)}>
             ↑
           </button>
           <button
@@ -487,7 +487,7 @@ export function RepoQueueView({
             className="btn btn-xs"
             disabled={busy || i === r.queued.length - 1}
             title="Move down"
-            aria-label={`move ${q.item} down`}
+            aria-label={`Move ${q.item} down`}
             onClick={() => onMove(q.item, 1)}
           >
             ↓

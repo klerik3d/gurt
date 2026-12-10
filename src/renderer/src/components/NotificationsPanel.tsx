@@ -122,7 +122,7 @@ export function NotificationsPanel({
               <div className="notif-detail">{n.detail}</div>
               <div className="notif-ts mono">{relativeTime(n.ts)}</div>
             </div>
-            <CopyButton text={`${n.title}\n${n.detail}`} title="copy notification" />
+            <CopyButton text={`${n.title}\n${n.detail}`} title="Copy notification" />
             <button
               className="notif-dismiss"
               title="Dismiss"

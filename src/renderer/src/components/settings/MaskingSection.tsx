@@ -245,7 +245,7 @@ export function MaskingSection() {
                       className={`chip-btn ${!local ? 'on' : ''}`}
                       disabled={!status || !!busy}
                       onClick={run(() => save({ presidioMode: 'remote' }))}
-                      title="an analyzer you already run"
+                      title="An analyzer you already run"
                     >
                       remote
                     </button>
@@ -259,7 +259,7 @@ export function MaskingSection() {
                         className="input mono"
                         placeholder="https://presidio.internal:3000"
                         defaultValue={settings.presidioUrl ?? ''}
-                        title="left empty, the linked credential's own url is used"
+                        title="Left empty, the linked credential's own URL is used"
                         onBlur={(e) => {
                           if (e.target.value.trim() !== (settings.presidioUrl ?? ''))
                             void save({ presidioUrl: e.target.value })

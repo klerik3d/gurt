@@ -177,14 +177,14 @@ export function ProactivePane({
         <button
           className={`btn btn-sm ${agent.config.enabled ? '' : 'btn-primary'}`}
           onClick={() => update({ enabled: !agent.config.enabled })}
-          title={agent.config.enabled ? 'stop running on schedule' : 'start running on schedule'}
+          title={agent.config.enabled ? 'Stop running on schedule' : 'Start running on schedule'}
         >
           {agent.config.enabled ? 'Turn off' : 'Turn on'}
         </button>
         <button
           className="btn btn-sm"
           disabled={!!agent.activeRun}
-          title={agent.activeRun ? 'a run is going' : 'start one run now, whatever the schedule says'}
+          title={agent.activeRun ? 'A run is going' : 'Start one run now, whatever the schedule says'}
           onClick={run(() =>
             window.gurt
               .proactiveRunNow(ws, name)
@@ -194,7 +194,7 @@ export function ProactivePane({
         >
           Run now
         </button>
-        <button className="icon-sq bordered" title="delete this proactive agent" onClick={run(del)}>
+        <button className="icon-sq bordered" title="Delete this proactive agent" onClick={run(del)}>
           <Icon name="trash" size={13} />
         </button>
       </div>
@@ -214,7 +214,7 @@ export function ProactivePane({
             <span>Cron</span>
             <input
               className="input mono pa-cron"
-              aria-label="cron schedule"
+              aria-label="Cron schedule"
               placeholder="0 * * * *"
               value={cron}
               aria-invalid={!!cron && !!cronError(cron)}
@@ -289,7 +289,7 @@ export function ProactivePane({
           <div className="label-editor">
             <input
               className="input label-text"
-              aria-label="label text"
+              aria-label="Label text"
               placeholder="label"
               maxLength={LABEL_MAX_LENGTH}
               value={labelText}
@@ -311,7 +311,7 @@ export function ProactivePane({
             ))}
             <input
               className="input mono label-hex"
-              aria-label="label colour, #rrggbb"
+              aria-label="Label colour, #rrggbb"
               placeholder="#rrggbb"
               disabled={!label}
               aria-invalid={!!labelHex && !HEX_COLOR_RE.test(labelHex.trim())}

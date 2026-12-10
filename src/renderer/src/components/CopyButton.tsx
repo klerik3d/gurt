@@ -8,7 +8,7 @@ import { showToast } from '../toast'
  *  a copy button on a clickable card does not also open the card. */
 export function CopyButton({
   text,
-  title = 'copy',
+  title = 'Copy',
   className = ''
 }: {
   text: string | (() => string)
@@ -22,7 +22,7 @@ export function CopyButton({
     <button
       type="button"
       className={`copy-btn ${className}`}
-      title={copied ? 'copied' : title}
+      title={copied ? 'Copied' : title}
       aria-label={title}
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => {
