@@ -91,6 +91,22 @@
   --scrim: rgb(0 0 0 / 0.5);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+
+  .dot-pulse,
+  .env-building,
+  .diff-refreshing,
+  .ts-item.ts-running,
+  .pinned-req-text {
+    /* Override the animation declarations in the component rules below. */
+    animation: none !important;
+  }
+}
+
 /* Warm paper — the same hues, lifted: `--app` is the page, `--surface` and
    `--panel` the cards on it, darkening toward `--hover` instead of
    lightening. Status colours are deepened to hold contrast on white. */
@@ -1055,7 +1071,7 @@ textarea.input {
   --row-gap: 6px;
   --row-chev: 12px;
   --row-icon: 14px;
-  --row-font: 12px;
+  --row-font: var(--fs-12);
 }
 .sb-task,
 .sb-session,
@@ -1147,7 +1163,7 @@ textarea.input {
 .sb-filter { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--faint); border: 1px solid var(--border); border-radius: var(--r-sm); }
 .sb-filter:focus-within { border-color: var(--accent); }
 .sb-filter.invalid { border-color: var(--red); }
-.sb-filter input { flex: 1; min-width: 0; width: 100%; padding: 4px 0; background: transparent; border: 0; color: var(--dim); font: 11px var(--ui); outline: none; }
+.sb-filter input { flex: 1; min-width: 0; width: 100%; padding: 4px 0; background: transparent; border: 0; color: var(--dim); font: var(--fs-11) var(--ui); outline: none; }
 .sb-filter input:focus-visible { outline: none; }
 .sb-filter .icon-sq { width: 18px; height: 18px; flex: none; }
 .sb-filter-error { padding: 4px 0 0; color: var(--red); font-size: var(--fs-11); }
@@ -1351,14 +1367,6 @@ textarea.input {
 @keyframes pinned-swap {
   from {
     opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pinned-req,
-  .pinned-req-text,
-  .jump-latest {
-    transition: none;
-    animation: none;
   }
 }
 .pinned-req-jump {
@@ -5134,7 +5142,7 @@ button { user-select: none; }
 .git-parameters summary { cursor: pointer; color: var(--dim); }
 .git-options { display: flex; flex-direction: column; gap: 6px; border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
 .git-options legend { color: var(--dim); font-size: var(--fs-11); padding: 0 0 6px; }
-.git-options label { display: flex; align-items: center; gap: 6px; font: 11px var(--mono); }
+.git-options label { display: flex; align-items: center; gap: 6px; font: var(--fs-11) var(--mono); }
 .git-options input { margin: 0; accent-color: var(--accent); }
 
 /* Session recovery uses the same header, surface and actions as other modals. */
