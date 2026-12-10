@@ -131,6 +131,7 @@ exceptions above and one catch in each of these methods pending RPM cleanup:
 
 After the RPM cleanup, the grep should report only the shadowing exceptions above.
 
+- Components are declared as `function Name() {}`, not as an arrow const (`memo`/`forwardRef` wrappers excepted). Decision, do not flip back.
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 
 ## Inline styles

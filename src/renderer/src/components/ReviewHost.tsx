@@ -16,7 +16,9 @@ import { AgentMark } from './tags'
 import { OptionBlock, PickRow } from './ConfigTab'
 import { CatchUpBar } from './CatchUpBar'
 
-const ReviewCatchUp = ({ executor }: { executor: string }) => <CatchUpBar session={executor} />
+function ReviewCatchUp({ executor }: { executor: string }) {
+  return <CatchUpBar session={executor} />
+}
 
 /** A kind can review when its adapter hands gurt's MCP server on — that is
  *  where `submit_review` lives (`AgentManifest.acpMcp`). A kind with no plugin
