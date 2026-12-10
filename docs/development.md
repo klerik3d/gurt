@@ -123,13 +123,8 @@ would shadow it. The process managers use `e` for the step entry in these method
 - `src/dpm/main/engine.ts`: `runCommit`, `runPush`, `runOpenPr`, `runRerun`, `runFix` (three catches),
   `runForgeUpdate` (two catches), `runLocalUpdate`, `runReset`, `runForgeMerge`, and `runLocalMerge`.
 
-Run `git grep -nE "catch \((err|error)\)" -- src packages scripts`. The current output includes the
-exceptions above and one catch in each of these methods pending RPM cleanup:
-
-- `src/rpm/main/engine.ts` — `publish`, `copied`, and `openReview`.
-- `src/main/rpmPorts/forge.ts` — `readPr`, `prHead`, `reviewThreads`, `publishReview`, and `refreshBase`.
-
-After the RPM cleanup, the grep should report only the shadowing exceptions above.
+`git grep -nE "catch \((err|error)\)" -- src packages scripts` reports only the shadowing exceptions above
+(plus the dpm ones).
 
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 
