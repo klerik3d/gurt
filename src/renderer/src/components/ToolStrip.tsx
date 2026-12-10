@@ -114,7 +114,7 @@ function DurationMark({ entry, now, live }: { entry: StripEntry; now: number; li
   const d = durationOf(entry, now, live)
   if (!d) return null
   return (
-    <span className={`tool-meta mono${live ? ' warn' : ''}`} title={live ? 'running' : 'took'}>
+    <span className={`tool-meta mono${live ? ' warn' : ''}`} title={live ? 'Running' : 'Took'}>
       {live ? `running ${d}` : d}
     </span>
   )
@@ -142,7 +142,7 @@ function Panel({ entry, live }: { entry: StripEntry; live: boolean }) {
       <div className="ts-panel-body">
         <div className="ts-sec seclabel">THINK{live ? ' · live' : ''}</div>
         <div className="has-copy">
-          <CopyButton text={entry.text} title="copy thought" />
+          <CopyButton text={entry.text} title="Copy thought" />
           <div className="thought-text">{entry.text || '…'}</div>
         </div>
       </div>
@@ -164,14 +164,14 @@ function Panel({ entry, live }: { entry: StripEntry; live: boolean }) {
         )}
       </div>
       <div className="has-copy">
-        <CopyButton text={entry.title} title="copy" />
+        <CopyButton text={entry.title} title="Copy" />
         <pre className="tool-in mono">{entry.title}</pre>
       </div>
       {entry.detail && (
         <>
           <div className="ts-sec seclabel">{outLabel}</div>
           <div className="has-copy">
-            <CopyButton text={entry.detail} title="copy" />
+            <CopyButton text={entry.detail} title="Copy" />
             <ToolDetail detail={entry.detail} kind={k} />
           </div>
         </>

@@ -238,7 +238,7 @@ try {
   console.log('proactive: template config locked to the role OK')
 
   // Settings persist to task.json.
-  const every = page.locator('input[aria-label="cron schedule"]')
+  const every = page.locator('input[aria-label="Cron schedule"]')
   await every.fill('*/15 * * * *')
   await every.press('Enter')
   await until(() => read(`${ws}/triage/task.json`).proactive.cron === '*/15 * * * *', 'cron persisted')

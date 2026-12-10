@@ -210,7 +210,7 @@ function TerminalTab({ info, active, onSelect, onError }: {
           if (e.key === 'Enter') { e.preventDefault(); finish(true, true) }
           else if (e.key === 'Escape') { e.preventDefault(); finish(false, true) }
         }} />}
-      {info.exitCode !== null && <span className="terminal-exited" title={`Shell exited (${info.exitCode})`} aria-label="Exited" />}
+      {info.exitCode !== null && <span className="terminal-exited" title={`Shell exited (${info.exitCode})`} aria-label={`Shell exited (${info.exitCode})`} />}
       <button className="terminal-tab-close" title="Close terminal" aria-label={`Close ${info.title}`}
         onClick={() => {
           void window.gurt.terminalClose(info.id).catch((e: unknown) =>

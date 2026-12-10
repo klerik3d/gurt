@@ -1153,7 +1153,7 @@ export default function App() {
                       <span className="grow">{w.name}</span>
                       <button
                         className="icon-sq sb-act"
-                        title="delete workspace"
+                        title="Delete workspace"
                         onMouseDown={(e) => {
                           e.preventDefault()
                           e.stopPropagation()

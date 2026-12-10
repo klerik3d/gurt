@@ -192,7 +192,7 @@ export function WatcherPane({
       : [
           {
             label: 'Wake now',
-            title: "wake it now instead of at the wakeup's time",
+            title: "Wake it now instead of at the wakeup's time",
             disabled: !!w?.final,
             onClick: () => guard(window.gurt.watcherWakeNow(ws, name))
           },
@@ -200,7 +200,7 @@ export function WatcherPane({
             ? [
                 {
                   label: 'Check now',
-                  title: 'poll the command now, without waking the agent',
+                  title: 'Poll the command now, without waking the agent',
                   onClick: () => guard(window.gurt.watcherCheckNow(ws, name))
                 }
               ]
@@ -209,7 +209,7 @@ export function WatcherPane({
             ? [
                 {
                   label: 'Cancel',
-                  title: watch ? 'withdraw the watch' : 'withdraw the pending wakeup',
+                  title: watch ? 'Withdraw the watch' : 'Withdraw the pending wakeup',
                   onClick: () => guard(window.gurt.watcherCancelWake(ws, name))
                 }
               ]
@@ -247,7 +247,7 @@ export function WatcherPane({
       )}
       {active && (
         <>
-          <button className="btn btn-sm" onClick={() => update({ wakeups: !config.wakeups })} title={config.wakeups ? 'no unattended turn of any kind until resumed' : 'let it wake itself again'}>
+          <button className="btn btn-sm" onClick={() => update({ wakeups: !config.wakeups })} title={config.wakeups ? 'No unattended turn of any kind until resumed' : 'Let it wake itself again'}>
             {config.wakeups ? 'Pause' : 'Resume'}
           </button>
           <button className="btn btn-sm" onClick={run(stop)}>
@@ -263,17 +263,17 @@ export function WatcherPane({
       {!draft && (
         <button
           className={`icon-sq bordered${limitsOpen ? ' active' : ''}`}
-          title="limits: wakeups, deadline, delay between looks"
+          title="Limits: wakeups, deadline, delay between looks"
           aria-pressed={limitsOpen}
           onClick={() => setLimitsOpen((o) => !o)}
         >
           <Icon name="sliders" size={13} />
         </button>
       )}
-      <button className="icon-sq bordered" title="duplicate: a new unstarted watcher with the same settings and start prompt" onClick={run(duplicate)}>
+      <button className="icon-sq bordered" title="Duplicate: a new unstarted watcher with the same settings and start prompt" onClick={run(duplicate)}>
         <Icon name="copy" size={13} />
       </button>
-      <button className="icon-sq bordered" title="delete this watcher" onClick={run(del)}>
+      <button className="icon-sq bordered" title="Delete this watcher" onClick={run(del)}>
         <Icon name="trash" size={13} />
       </button>
     </div>

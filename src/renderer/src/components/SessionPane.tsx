@@ -373,7 +373,7 @@ function NonStartedPane({
             <button
               className="btn btn-primary"
               disabled={!canRun || submitting}
-              title={missing ? `pick ${missing} first (Config tab)` : entry.problem}
+              title={missing ? `Pick ${missing} first (Config tab)` : entry.problem}
               onClick={run(async () => {
                 setSubmitting(true)
                 try {
@@ -393,7 +393,7 @@ function NonStartedPane({
               {submitting ? 'Starting…' : 'Run'}
             </button>
             <span className="spacer" />
-            <button className="btn" onClick={run(copy)} title="copy these settings and prompt into a new draft">
+            <button className="btn" onClick={run(copy)} title="Copy these settings and prompt into a new draft">
               Duplicate
             </button>
             <button className="btn btn-danger-text" onClick={run(del)}>
@@ -424,7 +424,7 @@ function NonStartedPane({
               Cancel
             </button>
             <span className="spacer" />
-            <button className="btn" onClick={run(copy)} title="copy these settings and prompt into a new draft">
+            <button className="btn" onClick={run(copy)} title="Copy these settings and prompt into a new draft">
               Duplicate
             </button>
             <button className="btn btn-danger-text" onClick={run(del)}>
@@ -444,7 +444,7 @@ function NonStartedPane({
               already provisioned. */}
           <div className="row-buttons">
             <span className="spacer" />
-            <button className="btn" onClick={run(copy)} title="copy these settings and prompt into a new draft">
+            <button className="btn" onClick={run(copy)} title="Copy these settings and prompt into a new draft">
               Duplicate
             </button>
             <button className="btn btn-danger-text" onClick={run(del)}>

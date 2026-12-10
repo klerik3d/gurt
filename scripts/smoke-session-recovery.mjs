@@ -69,7 +69,7 @@ try {
 
   await dialog.getByRole('button', { name: 'Resume selected (3)', exact: true }).focus()
   await page.keyboard.press('Tab')
-  assert.equal(await dialog.getByTitle('close', { exact: true }).evaluate((el) => el === document.activeElement), true)
+  assert.equal(await dialog.getByTitle('Close', { exact: true }).evaluate((el) => el === document.activeElement), true)
   await page.keyboard.press('Shift+Tab')
   assert.equal(await dialog.getByRole('button', { name: 'Resume selected (3)', exact: true }).evaluate((el) => el === document.activeElement), true)
   await page.keyboard.press('Escape')
@@ -81,7 +81,7 @@ try {
   await dialog.getByRole('button', { name: 'Resume selected (2)', exact: true }).click()
   await dialog.getByRole('status').waitFor()
   assert.equal(await dialog.getByRole('button', { name: 'Later', exact: true }).isEnabled(), false)
-  assert.equal(await dialog.getByTitle('close', { exact: true }).isEnabled(), false)
+  assert.equal(await dialog.getByTitle('Close', { exact: true }).isEnabled(), false)
   await page.keyboard.press('Escape')
   assert.equal(await dialog.isVisible(), true)
   await dialog.getByRole('alert').waitFor()

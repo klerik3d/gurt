@@ -133,7 +133,7 @@ export function HotkeysSection() {
                 {!isDefault && !isRecording && (
                   <button
                     className="btn-link"
-                    title="reset to default"
+                    title="Reset to default"
                     onClick={run(() => save({ ...map, [def.id]: HOTKEY_DEFAULTS[def.id] }))}
                   >
                     reset
