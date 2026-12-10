@@ -418,7 +418,7 @@ test('the card with something to approve carries the Approve row; a local repo s
 
 test('the card in the Delivery mode names its scope, which opens the scope', () => {
   const html = render(h(m.DeliveryCardView, { ws: 'w', task: 't', view: prDelivery().view(), showScope: true, busy: false, error: '', onCommand: () => {} }))
-  assert.match(html, /<button type="button" class="btn-link dpm-scope" title="open the scope">t<\/button>/)
+  assert.match(html, /<button type="button" class="btn-link dpm-scope" title="Open the scope">t<\/button>/)
 })
 
 // --- the merge queue ----------------------------------------------------------------------------
@@ -456,10 +456,10 @@ test('a repo\'s queue: move up/down at the ends disabled, pause or resume, the s
   }
   render(h(Capture))
   const html = render(h(m.RepoQueueView, { ws: 'w', queue: app, busy: false, selected: { ws: 'w', task: 'b', repo: 'app' }, onSelect: () => {}, onMove: () => {}, onPause: () => {} }))
-  assert.match(html, /<button type="button" class="btn btn-xs" disabled="" title="Move up" aria-label="move a#1 up">↑<\/button>/)
-  assert.match(html, /<button type="button" class="btn btn-xs" title="Move down" aria-label="move a#1 down">↓<\/button>/)
-  assert.match(html, /<button type="button" class="btn btn-xs" title="Move up" aria-label="move b#1 up">↑<\/button>/)
-  assert.match(html, /disabled="" title="Move down" aria-label="move b#1 down"/)
+  assert.match(html, /<button type="button" class="btn btn-xs" disabled="" title="Move up" aria-label="Move a#1 up">↑<\/button>/)
+  assert.match(html, /<button type="button" class="btn btn-xs" title="Move down" aria-label="Move a#1 down">↓<\/button>/)
+  assert.match(html, /<button type="button" class="btn btn-xs" title="Move up" aria-label="Move b#1 up">↑<\/button>/)
+  assert.match(html, /disabled="" title="Move down" aria-label="Move b#1 down"/)
   assert.match(html, /class="btn-link dpm-scope active" aria-current="true">b</)
   assert.match(html, />Pause queue</)
   assert.match(text(html), /1\. .*a #1 PR #12 ready · waiting in the merge queue/)
@@ -472,7 +472,7 @@ test('a repo\'s queue: move up/down at the ends disabled, pause or resume, the s
     walk(n.props?.children)
   }
   walk(tree)
-  buttons.find((x) => x.props['aria-label'] === 'move b#1 up').props.onClick()
+  buttons.find((x) => x.props['aria-label'] === 'Move b#1 up').props.onClick()
   buttons.find((x) => x.props.children === 'Pause queue').props.onClick()
   assert.deepEqual(moves, [['b#1', -1]])
   assert.deepEqual(pauses, [true])

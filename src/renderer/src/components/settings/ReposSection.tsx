@@ -161,14 +161,14 @@ function RepoModal({
             <div className="seg">
               <button
                 className={`seg-btn ${!local ? 'active' : ''}`}
-                title="a repository that already exists on a forge or git server"
+                title="A repository that already exists on a forge or git server"
                 onClick={() => setLocal(false)}
               >
                 existing, by URL
               </button>
               <button
                 className={`seg-btn ${local ? 'active' : ''}`}
-                title="a new, empty repository kept by gurt on this machine — publish it to a forge later"
+                title="A new, empty repository kept by gurt on this machine — publish it to a forge later"
                 onClick={() => setLocal(true)}
               >
                 new, local
@@ -220,7 +220,7 @@ function RepoModal({
                   <span className="chip-tag">
                     <Icon name="key" size={11} className="icon-warn" />
                     {linked.label}
-                    <span className="chip-x" title="unlink" onClick={() => setCredentialId('')}>
+                    <span className="chip-x" title="Unlink" onClick={() => setCredentialId('')}>
                       ×
                     </span>
                   </span>

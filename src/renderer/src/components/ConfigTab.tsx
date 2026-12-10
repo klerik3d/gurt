@@ -164,8 +164,8 @@ function McpSelectedRow({
         <button
           type="button"
           className="chip-x"
-          title="remove"
-          aria-label={`remove ${entry?.label ?? id}`}
+          title="Remove"
+          aria-label={`Remove ${entry?.label ?? id}`}
           onClick={() => onChange(null)}
         >
           ×
@@ -207,8 +207,8 @@ function SkillSelectedRow({
         <button
           type="button"
           className="chip-x"
-          title="remove"
-          aria-label={`remove ${name}`}
+          title="Remove"
+          aria-label={`Remove ${name}`}
           onClick={() => onRemove()}
         >
           ×
@@ -593,7 +593,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                     with no env of its own included. */}
                 <div
                   className={`menu-item ${info.env === BASE_ENV_NAME ? 'active' : ''}`}
-                  title="the base image (Settings → Environments)"
+                  title="The base image (Settings → Environments)"
                   onMouseDown={(ev) => {
                     ev.preventDefault()
                     pickEnv(BASE_ENV_NAME)
@@ -661,7 +661,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
           create={{
             label: (name) => `new local repository "${name}"`,
             title:
-              'a repository kept by gurt on this machine — no forge needed; publish it later from Settings → Repos',
+              'A repository kept by gurt on this machine — no forge needed; publish it later from Settings → Repos',
             onCreate: createRepo
           }}
           // One row per picked repo: its name, its mode, its remove. A
@@ -676,7 +676,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                   <Icon name="branch" size={11} className="faint icon-fixed" />
                   <span
                     className="repo-mode-name"
-                    title={cfg ? (cfg.local ? 'local repository' : shortRepoUrl(cfg.url)) : undefined}
+                    title={cfg ? (cfg.local ? 'Local repository' : shortRepoUrl(cfg.url)) : undefined}
                   >
                     {name}
                   </span>
@@ -684,8 +684,8 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                   <button
           type="button"
           className="chip-x"
-          title="remove"
-          aria-label={`remove ${name}`}
+          title="Remove"
+          aria-label={`Remove ${name}`}
           onClick={() => setRepoPicked(name, false)}
         >
           ×
@@ -794,14 +794,14 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
             <button
               className={`chip-btn ${autoAllow ? 'on' : ''}`}
               onClick={() => patch({ autoAllow: true })}
-              title="allow tool calls automatically"
+              title="Allow tool calls automatically"
             >
               auto
             </button>
             <button
               className={`chip-btn ${!autoAllow ? 'on' : ''}`}
               onClick={() => patch({ autoAllow: false })}
-              title="confirm each tool call"
+              title="Confirm each tool call"
             >
               manual
             </button>

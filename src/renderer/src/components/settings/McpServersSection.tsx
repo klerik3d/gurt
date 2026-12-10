@@ -49,7 +49,7 @@ import { run } from '../../async'
  *  hatch last (docs/requirements-mcp-stdio.md §3). */
 const MCP_KINDS: { kind: McpEntryKind; label: string; hint: string }[] = [
   { kind: 'npm', label: 'npm package', hint: 'gurt installs it and runs it on this machine' },
-  { kind: 'http', label: 'Remote URL', hint: 'an http(s) endpoint the session proxy calls' },
+  { kind: 'http', label: 'Remote URL', hint: 'An http(s) endpoint the session proxy calls' },
   { kind: 'command', label: 'Command (advanced)', hint: 'uvx, docker, a script — run as written' }
 ]
 
@@ -275,7 +275,7 @@ function McpValueRowEditor({
             <input
               className="input mono mcp-prefix"
               placeholder="prefix"
-              title="sent in front of the secret, verbatim — “Bearer ” for most Authorization headers"
+              title="Sent in front of the secret, verbatim — “Bearer ” for most Authorization headers"
               value={linked.prefix ?? ''}
               onChange={(e) =>
                 onChange({
@@ -293,7 +293,7 @@ function McpValueRowEditor({
               </span>
               <span
                 className="chip-x"
-                title={pend ? 'keep it inline instead' : 'unlink'}
+                title={pend ? 'Keep it inline instead' : 'Unlink'}
                 onClick={onUnlink}
               >
                 ×
@@ -311,7 +311,7 @@ function McpValueRowEditor({
         <div className="pick-wrap" ref={menuRef}>
           <button
             className="btn-link"
-            title="take the value from a credential"
+            title="Take the value from a credential"
             onClick={() => setMenu((o) => !o)}
           >
             <Icon name="key" size={11} />
@@ -339,7 +339,7 @@ function McpValueRowEditor({
         </div>
         <button
           className="btn-link"
-          title={kind === 'env' ? 'remove variable' : 'remove header'}
+          title={kind === 'env' ? 'Remove variable' : 'Remove header'}
           onClick={onRemove}
         >
           ×
@@ -1004,7 +1004,7 @@ function McpServerModal({
                 <button
                   className="btn"
                   disabled={!canonicalMcpUrl(url)}
-                  title="discover how this server signs users in, then sign in in your browser"
+                  title="Discover how this server signs users in, then sign in in your browser"
                   onClick={run(signIn)}
                 >
                   {signedIn && !urlDrifted ? 'Re-authenticate' : 'Sign in'}
@@ -1081,7 +1081,7 @@ function McpServerModal({
         {editing && local?.kind === 'npm' && kind === 'npm' && (
           <button
             className="btn btn-text"
-            title="forget what is installed, so the next start installs the package again"
+            title="Forget what is installed, so the next start installs the package again"
             onClick={run(reinstall)}
           >
             Reinstall
@@ -1091,8 +1091,8 @@ function McpServerModal({
           className="btn btn-text"
           title={
             isLocal
-              ? 'start this server on your machine now, do the MCP handshake, list its tools and stop it again'
-              : 'do the MCP handshake against this endpoint, with the headers a session would send'
+              ? 'Start this server on your machine now, do the MCP handshake, list its tools and stop it again'
+              : 'Do the MCP handshake against this endpoint, with the headers a session would send'
           }
           disabled={probing || !!invalid || !!credError}
           onClick={run(probe)}

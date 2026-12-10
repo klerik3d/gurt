@@ -26,7 +26,7 @@ export function LabelTag({ label, title }: { label: ScopeLabel; title?: string }
     <span
       className="scope-label"
       style={{ '--label': label.color } as CSSProperties}
-      title={title ?? `label ${label.text}`}
+      title={title ?? `Label ${label.text}`}
     >
       {label.text}
     </span>
@@ -35,7 +35,7 @@ export function LabelTag({ label, title }: { label: ScopeLabel; title?: string }
 
 export function EnvTag({ name }: { name: string }): JSX.Element {
   return (
-    <span className="tag tag-ico" title={`environment ${name}`}>
+    <span className="tag tag-ico" title={`Environment ${name}`}>
       <Icon name="box" size={10} />
       {name}
     </span>
@@ -44,7 +44,7 @@ export function EnvTag({ name }: { name: string }): JSX.Element {
 
 export function RepoTag({ name, title }: { name: string; title?: string }): JSX.Element {
   return (
-    <span className="tag tag-ico" title={title ?? `repository ${name}`}>
+    <span className="tag tag-ico" title={title ?? `Repository ${name}`}>
       <Icon name="branch" size={10} />
       {name}
     </span>
@@ -61,37 +61,37 @@ export function RepoTag({ name, title }: { name: string; title?: string }): JSX.
 export const ROLE_INFO: Record<SessionRole, { label: string; hint: string; icon: IconName }> = {
   executor: {
     label: 'executor',
-    hint: 'makes changes and proposes a commit when done — needs a repository mounted for write',
+    hint: 'Makes changes and proposes a commit when done — needs a repository mounted for write',
     icon: 'play'
   },
   researcher: {
     label: 'researcher',
-    hint: 'answers in chat, ships nothing, can draft other sessions',
+    hint: 'Answers in chat, ships nothing, can draft other sessions',
     icon: 'search'
   },
   inspector: {
     label: 'inspector',
-    hint: 'reads gurt itself: this workspace’s config and session diagnostics through the admin read tools; drafts an operator to change something',
+    hint: 'Reads gurt itself: this workspace’s config and session diagnostics through the admin read tools; drafts an operator to change something',
     icon: 'eye'
   },
   operator: {
     label: 'operator',
-    hint: 'configures gurt itself: reads and changes this workspace’s config through the admin tools',
+    hint: 'Configures gurt itself: reads and changes this workspace’s config through the admin tools',
     icon: 'sliders'
   },
   proactive: {
     label: 'proactive',
-    hint: 'a proactive agent’s run: starts on schedule, reads its sources (and any repos, read-only), and raises scopes with draft sessions — it does no work itself',
+    hint: 'A proactive agent’s run: starts on schedule, reads its sources (and any repos, read-only), and raises scopes with draft sessions — it does no work itself',
     icon: 'history'
   },
   watcher: {
     label: 'watcher',
-    hint: 'a watcher: one long-lived session that monitors an outside process, wakes itself with wake_me and calls you when something needs you — repos read-only, only its manager creates it',
+    hint: 'A watcher: one long-lived session that monitors an outside process, wakes itself with wake_me and calls you when something needs you — repos read-only, only its manager creates it',
     icon: 'history'
   },
   reviewer: {
     label: 'reviewer',
-    hint: 'one review of an RPM run: reads the executor’s change (repos read-only) and reports findings with submit_review — only RPM creates one',
+    hint: 'One review of an RPM run: reads the executor’s change (repos read-only) and reports findings with submit_review — only RPM creates one',
     icon: 'eye'
   }
 }
@@ -104,19 +104,19 @@ export const REPO_MODE_INFO: Record<RepoMode, { label: string; locked: boolean; 
     label: 'write',
     locked: false,
     text: 'write',
-    hint: 'read-write; holds the clone exclusively — every other session that locks it waits'
+    hint: 'Read-write; holds the clone exclusively — every other session that locks it waits'
   },
   'read-locked': {
     label: 'read',
     locked: true,
     text: 'read, locked',
-    hint: 'read-only; the tree does not move while this session runs — only writers wait'
+    hint: 'Read-only; the tree does not move while this session runs — only writers wait'
   },
   read: {
     label: 'read',
     locked: false,
     text: 'read',
-    hint: 'read-only; sees the live tree — blocks nobody, may see it change'
+    hint: 'Read-only; sees the live tree — blocks nobody, may see it change'
   }
 }
 
@@ -302,7 +302,7 @@ export function EnvRepoMarks({
       <Icon name="box" size={11} className="faint" />
       {env || 'no env'}
       {list.length > 0 && (
-        <span className="repo-marks" title={`repositories\n${list.map(line).join('\n')}`}>
+        <span className="repo-marks" title={`Repositories\n${list.map(line).join('\n')}`}>
           {shown.map((r) => (
             <Fragment key={r}>
               <Icon name="branch" size={11} className="faint" />
@@ -335,12 +335,12 @@ export function EnvRepoMarks({
 export const NET_INFO: Record<'open' | 'internal', { label: string; hint: string; icon: IconName }> = {
   open: {
     label: 'open network',
-    hint: 'normal network: the container keeps its own route out. MCP goes through the session proxy, and so does anything that honours HTTP_PROXY — which makes this visibility, not enforcement: a process that ignores those variables is not stopped, only unlogged.',
+    hint: 'Normal network: the container keeps its own route out. MCP goes through the session proxy, and so does anything that honours HTTP_PROXY — which makes this visibility, not enforcement: a process that ignores those variables is not stopped, only unlogged.',
     icon: 'globe'
   },
   internal: {
     label: 'internal',
-    hint: "isolated: the session network is created with no route out, so the proxy is the session's only egress and the allow list is enforced on every host it asks for. Two caveats: setup (image build, setup script, the agent install) runs before the switch, with unrestricted network; and SSH git is unsupported — git over the proxy is HTTPS, via the github MCP.",
+    hint: "Isolated: the session network is created with no route out, so the proxy is the session's only egress and the allow list is enforced on every host it asks for. Two caveats: setup (image build, setup script, the agent install) runs before the switch, with unrestricted network; and SSH git is unsupported — git over the proxy is HTTPS, via the github MCP.",
     icon: 'globe-lock'
   }
 }

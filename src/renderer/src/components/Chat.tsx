@@ -554,7 +554,7 @@ export function Chat({
               onClick={jumpToLatest}
               tabIndex={away ? 0 : -1}
               aria-hidden={!away}
-              title={`back to the latest messages · ${bindingLabel(hotkeys.chatLatest)}`}
+              title={`Back to the latest messages · ${bindingLabel(hotkeys.chatLatest)}`}
             >
               <Icon name="chevron" size={13} />
               <span>Latest</span>
@@ -690,7 +690,7 @@ function PinnedRequest({
       <span className="pinned-req-text" ref={textRef} key={text}>
         {text}
       </span>
-      <CopyButton text={text} title="copy request" className="copy-inline" />
+      <CopyButton text={text} title="Copy request" className="copy-inline" />
       {truncated && (
         <span
           className="pinned-req-toggle mono"
@@ -718,7 +718,7 @@ function CodeBlock({ node: _node, ...rest }: ComponentPropsWithoutRef<'pre'> & {
   return (
     <div className="code-block has-copy">
       <pre ref={ref} {...rest} />
-      <CopyButton text={() => ref.current?.textContent ?? ''} title="copy code" />
+      <CopyButton text={() => ref.current?.textContent ?? ''} title="Copy code" />
     </div>
   )
 }
@@ -754,7 +754,7 @@ function Msg({
     case 'user':
       return (
         <div className="msg msg-user has-copy" data-eid={entry.id}>
-          <CopyButton text={entry.text} title="copy message" />
+          <CopyButton text={entry.text} title="Copy message" />
           <MsgTime at={entry.at} />
           <span className="msg-dot msg-dot-user" />
           <div className="msg-you seclabel">YOU</div>
@@ -764,7 +764,7 @@ function Msg({
               {onRewind && (
                 <button
                   className="msg-action"
-                  title="remove this message and everything after it, and let the agent forget them"
+                  title="Remove this message and everything after it, and let the agent forget them"
                   onClick={() => onRewind(entry.id)}
                 >
                   Rewind
@@ -773,7 +773,7 @@ function Msg({
               {onBranch && (
                 <button
                   className="msg-action"
-                  title="start a new draft from the conversation before this message"
+                  title="Start a new draft from the conversation before this message"
                   onClick={() => onBranch(entry.id)}
                 >
                   Branch
@@ -786,7 +786,7 @@ function Msg({
     case 'agent':
       return (
         <div className="msg has-copy">
-          <CopyButton text={entry.text} title="copy message" />
+          <CopyButton text={entry.text} title="Copy message" />
           <MsgTime at={entry.endAt ?? entry.at} />
           <span className="msg-dot msg-dot-accent" />
           <div className="msg-text markdown">
@@ -810,7 +810,7 @@ function Msg({
       if (entry.rpm)
         return (
           <div className="msg msg-tool has-copy" data-eid={entry.id}>
-            <CopyButton text={entry.rpm.text ?? entry.text} title="copy message" />
+            <CopyButton text={entry.rpm.text ?? entry.text} title="Copy message" />
             <MsgTime at={entry.at} />
             <span className="msg-dot msg-dot-sm msg-dot-idle" />
             <RpmChatLine line={entry.rpm} />
@@ -821,7 +821,7 @@ function Msg({
       if (entry.dpm)
         return (
           <div className="msg msg-tool has-copy" data-eid={entry.id}>
-            <CopyButton text={entry.dpm.text ?? entry.text} title="copy message" />
+            <CopyButton text={entry.dpm.text ?? entry.text} title="Copy message" />
             <MsgTime at={entry.at} />
             <span className="msg-dot msg-dot-sm msg-dot-idle" />
             <DpmChatLine line={entry.dpm} entryText={entry.text} />
@@ -829,7 +829,7 @@ function Msg({
         )
       return (
         <div className="msg msg-tool has-copy" data-eid={entry.id}>
-          <CopyButton text={entry.text} title="copy message" />
+          <CopyButton text={entry.text} title="Copy message" />
           <MsgTime at={entry.at} />
           <span className="msg-dot msg-dot-sm msg-dot-idle" />
           <div className="msg-sys mono">{entry.text}</div>
@@ -873,7 +873,7 @@ function PermissionMsg({
   return (
     <div className="msg has-copy">
       <CopyButton
-        title="copy message"
+        title="Copy message"
         text={() => {
           const chosen = entry.chosen
             ? `→ ${entry.options.find((o) => o.optionId === entry.chosen)?.name ?? entry.chosen}${entry.chosen === 'auto' ? ' (auto)' : ''}`
@@ -1404,18 +1404,18 @@ function Composer({
               {busy ? <Icon name="history" size={12} className="faint" /> : <Dot tone="accent" size={7} />}
               <span className="pending-text">{p.text}</span>
               {p.auto && (
-                <span className="dim" title="sent by gurt once the plan limit resets — cancel it to resume by hand">
+                <span className="dim" title="Sent by gurt once the plan limit resets — cancel it to resume by hand">
                   auto
                 </span>
               )}
               {p.images ? (
-                <span className="dim" title="images ride with it and are lost if you take it back">
+                <span className="dim" title="Images ride with it and are lost if you take it back">
                   {p.images} img
                 </span>
               ) : null}
               <button
                 className="icon-sq att"
-                title={p.auto ? 'do not continue automatically' : 'take it back out of the queue (returns to the composer)'}
+                title={p.auto ? 'Do not continue automatically' : 'Take it back out of the queue (returns to the composer)'}
                 onClick={() => cancelPending(p.id)}
               >
                 <Icon name="x" size={12} />
@@ -1703,7 +1703,7 @@ function Composer({
             onClick={send}
             title={
               queueing
-                ? (pendingBlocked ?? 'the agent is working — this goes to the queue and sends when it is free')
+                ? (pendingBlocked ?? 'The agent is working — this goes to the queue and sends when it is free')
                 : 'Send'
             }
           >
@@ -1713,7 +1713,7 @@ function Composer({
         </div>
       </div>
       {micError && (
-        <div className="composer-mic-error" onClick={() => setMicError(null)} title="dismiss">
+        <div className="composer-mic-error" onClick={() => setMicError(null)} title="Dismiss">
           {micError}
         </div>
       )}

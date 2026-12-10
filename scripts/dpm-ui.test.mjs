@@ -382,11 +382,11 @@ test('DPM chat lines: «delivery · repo · label», the PR opens with a host, �
   assert.doesNotMatch(html, /<button/)
   // With a host: the label opens the PR.
   html = render(h(m.DpmChatLine, { line: LINE, entryText: m.dpmChatLineSummary(LINE) }))
-  assert.match(html, /<button type="button" class="btn-link rpm-link" title="open the pull request">committed 2 changes · PR #12<\/button>/)
+  assert.match(html, /<button type="button" class="btn-link rpm-link" title="Open the pull request">committed 2 changes · PR #12<\/button>/)
   // A line without a PR has no link; a call shows its reason behind ▾.
   const called = { ...LINE, kind: 'called', label: 'delivery needs you · fixes ran out', text: 'fixes ran out (3 of 3): Retry gives the delivery new ones' }
   html = render(h(m.DpmChatLine, { line: called, entryText: m.dpmChatLineSummary(called) }))
-  assert.doesNotMatch(html, /open the pull request/)
+  assert.doesNotMatch(html, /Open the pull request/)
   assert.match(html, /class="rpm-line dpm-line dpm-line-called"/)
   assert.match(html, /aria-expanded="false">▾</)
 })

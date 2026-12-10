@@ -219,7 +219,7 @@ function ContainerActionsMenu({
     <div className="session-menu" ref={ref}>
       <button
         className={`icon-sq ${open ? 'active' : ''}`}
-        title="container actions"
+        title="Container actions"
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name="dots" size={14} />

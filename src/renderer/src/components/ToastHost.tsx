@@ -11,7 +11,7 @@ function Toast({ toast, onDismiss }: { toast: ToastRecord; onDismiss: (id: strin
       <div className="notification-popup-open">
         <span className="notif-detail">{toast.message}</span>
       </div>
-      <CopyButton text={toast.message} title="copy message" />
+      <CopyButton text={toast.message} title="Copy message" />
       <button className="notif-dismiss" aria-label="Dismiss" onClick={() => onDismiss(toast.id)}>
         <Icon name="x" size={12} />
       </button>
