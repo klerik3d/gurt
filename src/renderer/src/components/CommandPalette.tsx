@@ -1,5 +1,5 @@
 import { taskKey } from '../../../shared/keys'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import {
   sessionFlow,
   sessionStatus,
@@ -11,6 +11,7 @@ import {
 import { bindingLabel } from '../../../shared/hotkeys'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { useHotkeys } from '../useHotkeys'
+import { useDialogFocus } from '../hooks'
 import { logErr } from '../log'
 import { sessionDot } from '../status'
 import { Icon, Dot } from './icons'
@@ -89,6 +90,12 @@ export function CommandPalette({
   const agents = useAgents()
   const hotkeys = useHotkeys()
   const listRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(dialogRef)
+  const uid = useId()
+  const listId = `${uid}-list`
+  const optionId = (i: number) => `${uid}-opt-${i}`
+  const groupId = (name: string) => `${uid}-group-${name}`
 
   const { items, groups } = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -178,6 +185,9 @@ export function CommandPalette({
     const i = itemIndex(item)
     const active = i === idx
     const common = {
+      id: optionId(i),
+      role: 'option',
+      'aria-selected': active,
       className: `pal-item ${active ? 'active' : ''}`,
       onMouseEnter: () => setIdx(i),
       onMouseDown: (e: ReactMouseEvent) => {
@@ -221,14 +231,38 @@ export function CommandPalette({
     )
   }
 
+  const section = (name: string, label: string, list: Item[]) =>
+    list.length > 0 && (
+      <div className="pal-section" role="group" aria-labelledby={groupId(name)}>
+        <div className="seclabel pal-group" id={groupId(name)}>
+          {label}
+        </div>
+        {list.map(row)}
+      </div>
+    )
+
   return (
     <div className="modal-backdrop pal-backdrop" onMouseDown={onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        className="palette"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="pal-head">
           <Icon name="search" size={15} className="dim" />
           <input
             autoFocus
             className="pal-input"
+            role="combobox"
+            aria-label="Search sessions, scopes and commands"
+            aria-expanded={items.length > 0}
+            aria-controls={listId}
+            aria-activedescendant={items.length ? optionId(idx) : undefined}
+            aria-autocomplete="list"
             placeholder="Jump to a session, scope, or run a command…"
             value={query}
             onChange={(e) => {
@@ -240,13 +274,14 @@ export function CommandPalette({
           <span className="kbd-tag">esc</span>
         </div>
         <div className="pal-list" ref={listRef}>
-          {groups.actions.length > 0 && <div className="seclabel pal-group">ACTIONS</div>}
-          {groups.actions.map(row)}
-          {groups.sessions.length > 0 && <div className="seclabel pal-group">SESSIONS</div>}
-          {groups.sessions.map(row)}
-          {groups.tasks.length > 0 && <div className="seclabel pal-group">SCOPES</div>}
-          {groups.tasks.map(row)}
-          {items.length === 0 && <div className="menu-empty">nothing matches “{query}”</div>}
+          <div className="pal-options" id={listId} role="listbox" aria-label="Results">
+            {section('actions', 'ACTIONS', groups.actions)}
+            {section('sessions', 'SESSIONS', groups.sessions)}
+            {section('tasks', 'SCOPES', groups.tasks)}
+          </div>
+          <div className="menu-empty" role="status">
+            {items.length === 0 && `nothing matches “${query}”`}
+          </div>
         </div>
         <div className="pal-foot mono">
           <span>↑↓ navigate</span>
