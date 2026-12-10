@@ -88,7 +88,7 @@ function NetBody({
             type="button"
             className="btn btn-text btn-sm"
             onClick={() => setShowAllowed((v) => !v)}
-            title="hosts this session's proxy let through"
+            title="Hosts this session's proxy let through"
           >
             {traffic.allowed.length} domain{traffic.allowed.length === 1 ? '' : 's'} seen
           </button>

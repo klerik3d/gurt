@@ -91,7 +91,7 @@ export const cloneDir = (ws: string, task: string, repo: string) =>
 /** The scope's shared scratch dir (shared/files.ts `ARTIFACTS`): bound into
  *  every session container of the scope, a root of the file view. Lives and
  *  dies with the scope directory. */
-export const artifactsDir = (ws: string, task: string) => path.join(taskDir(ws, task), ARTIFACTS)
+const artifactsDir = (ws: string, task: string) => path.join(taskDir(ws, task), ARTIFACTS)
 
 /** {@link artifactsDir}, created if missing — a bind source has to exist. */
 export async function ensureArtifactsDir(ws: string, task: string): Promise<string> {
@@ -104,7 +104,7 @@ export async function ensureArtifactsDir(ws: string, task: string): Promise<stri
  *  (docs/requirements-skills.md §4.1). A sibling of `workspace.json` — the
  *  registry is workspace data, like repos and envs. */
 export const skillsDir = (ws: string) => path.join(gurtRoot, ws, 'skills')
-export const skillDir = (ws: string, name: string) => path.join(skillsDir(ws), name)
+const skillDir = (ws: string, name: string) => path.join(skillsDir(ws), name)
 
 /** Bare storage of the workspace's local repos (`RepoConfig.local`,
  *  docs/requirements-new-projects.md §2): a sibling of `skills/`, and `repos`
@@ -256,7 +256,7 @@ const agentsFile = () => path.join(gurtRoot, 'agents.json')
  * rather than costing the whole record. `secret`/`oauthToken`/`enabled` are the
  * pre-credentials layout, lifted by `migrateAgentSecrets` and dropped here.
  */
-export const STORED_AGENT = z.looseObject({
+const STORED_AGENT = z.looseObject({
   kind: z.string().optional().catch(undefined),
   label: z.string().optional().catch(undefined),
   credentialId: z.string().optional().catch(undefined),
@@ -425,7 +425,7 @@ export async function setAgents(agents: AgentsFile): Promise<void> {
 /** The registry as written: a client's limits coerced the way `liftAgent`
  *  reads them back, and dropped when they say "default" — so the file holds
  *  only what the user actually set. */
-export function cleanAgentLimits(agents: AgentsFile): AgentsFile {
+function cleanAgentLimits(agents: AgentsFile): AgentsFile {
   const out: AgentsFile = {}
   for (const [id, a] of Object.entries(agents)) {
     const { maxConcurrentSessions, holdAtPercent, ...rest } = a
@@ -473,7 +473,7 @@ const JOURNAL_GITIGNORE = `/*
 /** Who performed the mutation being journaled — lands in the commit author, so
  *  `git log --author=operator` answers "what has the agent done to my setup"
  *  whether or not gurt is running (§7). */
-export interface JournalActor {
+interface JournalActor {
   kind: 'ui' | 'operator'
   /** Operator session id — rides in the author's address. */
   id?: string
@@ -876,7 +876,7 @@ export async function tasksUsingRepo(ws: string, repo: string): Promise<string[]
 }
 
 /** Task names with a session that runs this env definition. */
-export async function tasksUsingEnv(ws: string, env: string): Promise<string[]> {
+async function tasksUsingEnv(ws: string, env: string): Promise<string[]> {
   const used: string[] = []
   for (const task of await listTasks(ws)) {
     const sessions = await readJson<PersistedSession[]>(sessionsFile(ws, task), [])

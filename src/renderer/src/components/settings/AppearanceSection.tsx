@@ -4,7 +4,7 @@ import { ChoiceGroup, type Choice } from '../ChoiceGroup'
 import { logErr } from '../../log'
 
 const THEME_CHOICES: readonly Choice<ThemeMode>[] = [
-  { value: 'system', text: 'Auto', title: 'follow the operating system’s light/dark setting' },
+  { value: 'system', text: 'Auto', title: 'Follow the operating system’s light/dark setting' },
   { value: 'light', text: 'Light' },
   { value: 'dark', text: 'Dark' }
 ]

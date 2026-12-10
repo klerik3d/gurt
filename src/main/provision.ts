@@ -448,7 +448,7 @@ async function dockerfileCandidates(dir: string): Promise<string[]> {
   return out
 }
 
-export interface DiscoveredDockerfile {
+interface DiscoveredDockerfile {
   path: string
   content: string
 }
@@ -631,7 +631,7 @@ export async function prepareEnvImage(
 
 /** `docker pull` when the image is not in the local store; the output goes to
  *  the provisioning log (phase `image`). */
-export async function pullIfMissing(image: string, log: LogSink): Promise<void> {
+async function pullIfMissing(image: string, log: LogSink): Promise<void> {
   // Shared by concurrent callers: the node volume and the adapters volume both
   // fill from the same image, and two `docker pull` streams of it would
   // interleave in one line-oriented log.
@@ -715,7 +715,7 @@ export interface ExecTarget {
 }
 
 /** Where gurt's own Node runtime is mounted (read-only volume). */
-export const NODE_MOUNT = '/opt/gurt/node'
+const NODE_MOUNT = '/opt/gurt/node'
 
 /**
  * gurt's Node runtime (§3.2): adapters are npm packages and need Node whatever
@@ -731,7 +731,7 @@ export const NODE_RUNTIME_IMAGE = DEFAULT_BASE_IMAGE
  *  in-container step goes through. Secrets are never in it — `envNames` are
  *  passed as `-e NAME`, the values ride in the docker client's own environment
  *  (see {@link spawnDockerExec}). */
-export function dockerExecArgs(
+function dockerExecArgs(
   t: ExecTarget,
   envNames: readonly string[] = [],
   flags: { interactive?: boolean; tty?: boolean } = { interactive: true }
@@ -878,7 +878,7 @@ $0"`,
 }
 
 /** What a human terminal in the container runs: the user's login shell. */
-export const interactiveShellArgv = (): string[] => ['sh', '-c', `${PICK_SHELL}exec "$sh_" -l`]
+const interactiveShellArgv = (): string[] => ['sh', '-c', `${PICK_SHELL}exec "$sh_" -l`]
 
 /** A terminal uses the same user/cwd/PATH as the agent, but targets the exact
  *  live container so a delayed window cannot attach to a replacement. */
@@ -989,7 +989,7 @@ const nodeDigest = (): string => /sha256:([0-9a-f]{12})/.exec(NODE_RUNTIME_IMAGE
 const nodeVolumeName = (arch: string): string => `gurt-node-${nodeDigest()}-${arch}`
 
 /** Where the agent kind's adapter packages are mounted (read-only volume). */
-export const ADAPTERS_MOUNT = '/opt/gurt/adapters'
+const ADAPTERS_MOUNT = '/opt/gurt/adapters'
 
 /**
  * The part of an adapters volume's name that says *what is in it*: the agent
@@ -1309,7 +1309,7 @@ async function withStaleBindRetry<T>(
 }
 
 /** `docker start` an existing container, with the stale-bind retry. */
-export async function dockerStart(
+async function dockerStart(
   containerId: string,
   bindSources: string[],
   log: LogSink
@@ -1319,7 +1319,7 @@ export async function dockerStart(
   )
 }
 
-export interface ContainerSpec {
+interface ContainerSpec {
   session: string
   /** The image to create from — already pulled/built. */
   image: string
@@ -1335,7 +1335,7 @@ export interface ContainerSpec {
   skipSetup: boolean
 }
 
-export interface CreatedContainer {
+interface CreatedContainer {
   containerId: string
   user: string
   /** The PATH every exec carries (probed, plus gurt's node and adapter bins). */
@@ -1403,7 +1403,7 @@ const PROBE_MARK = '__GURT_ENV__'
  * adapters' `bin/` is appended too: an adapter may spawn a sibling bin of its
  * own packages by name (pi-acp runs `pi`).
  */
-export async function probeExecPath(t: ExecTarget, log: LogSink): Promise<string> {
+async function probeExecPath(t: ExecTarget, log: LogSink): Promise<string> {
   const printer = `printf '%s' "${PROBE_MARK}$HOME${PROBE_MARK}$PATH${PROBE_MARK}"`
   const bare: ExecTarget = { ...t }
   delete bare.path

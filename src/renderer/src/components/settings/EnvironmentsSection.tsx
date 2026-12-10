@@ -130,7 +130,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
       <div className="set-list">
         {/* The base image: one app-level setting, the default of every new
             session. Not editable per workspace; replace it here. */}
-        <div className="set-row" title="the image new sessions run on unless an env is picked">
+        <div className="set-row" title="The image new sessions run on unless an env is picked">
           <span className="set-row-label">{BASE_ENV_NAME}</span>
           <input
             className="input mono grow"
@@ -503,7 +503,7 @@ function EnvModal({
               <button
                 className="btn-link mono"
                 disabled={!repoUrl || detectingDockerfiles}
-                title={!repoUrl ? 'set a default repository first' : undefined}
+                title={!repoUrl ? 'Set a default repository first' : undefined}
                 onClick={run(detectDockerfiles)}
               >
                 {detectingDockerfiles ? 'detecting…' : '⤢ detect Dockerfiles in repo'}

@@ -27,7 +27,7 @@ import type { DpmPorts } from './ports'
 
 const COMMANDS: readonly DpmCommand[] = ['pause', 'resume', 'retry', 'stop', 'adopt']
 
-export const systemClock: Clock = {
+const systemClock: Clock = {
   now: () => Date.now(),
   after(ms, fn) {
     const t = setTimeout(fn, ms)

@@ -95,7 +95,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
               type="button"
               className={`btn-link ${defaults.has(k.name) ? 'active' : ''}`}
               disabled={!ws}
-              title="switch this skill on in every new draft of this workspace"
+              title="Switch this skill on in every new draft of this workspace"
               onClick={() => void toggleDefault(k.name)}
             >
               {defaults.has(k.name) ? 'default ✓' : 'enable by default'}

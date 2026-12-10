@@ -68,18 +68,10 @@ function usePlanUsage(): Record<string, PlanUsage> {
   return plan
 }
 
-/** What the board files a session under: its status. */
-export type BoardStatus = SessionStatus
-
-/** Exported for scripts/dashboard-groups.test.mjs. */
-export function boardStatus(info: SessionInfo): BoardStatus {
-  return sessionStatus(info)
-}
-
 /** Every session in the tree, with the live overlay folded into its status. */
 interface Row {
   info: SessionInfo
-  status: BoardStatus
+  status: SessionStatus
   /** ISO end of the session's last recorded turn — set only on `idle` rows, and
    *  the order the DONE column reads in. */
   finishedAt?: string
@@ -229,7 +221,7 @@ function allSessions(
     for (const task of ws.tasks)
       for (const s of task.sessions) {
         const info = { ...s, ...activity[s.id] }
-        rows.push({ info, status: boardStatus(info) })
+        rows.push({ info, status: sessionStatus(info) })
       }
   return rows
 }
@@ -414,13 +406,13 @@ function AgentCard({
         {hold && (
           <span
             className="tag yellow"
-            title={`plan limit: ${hold.reason} — queued sessions and messages on this account wait`}
+            title={`Plan limit: ${hold.reason} — queued sessions and messages on this account wait`}
           >
             held{hold.until ? ` until ${formatResetAt(hold.until, now)}` : ''}
           </span>
         )}
         {!known && (
-          <span className="tag" title={`no agent "${id}" in the registry any more`}>
+          <span className="tag" title={`No agent "${id}" in the registry any more`}>
             removed
           </span>
         )}
@@ -565,7 +557,7 @@ function WorkspaceBoardView({
                   {col.id === 'done' && rows.length > 0 && (
                     <button
                       className="btn-text"
-                      title="clear this workspace's reviewed column"
+                      title="Clear this workspace's reviewed column"
                       onClick={() => markAllSeen(rows.map((r) => r.info.id))}
                     >
                       all reviewed
@@ -670,7 +662,7 @@ function BoardCard({
         </button>
         {meta && <span className="faint">{meta}</span>}
         {row.info.incomplete && (
-          <span className="tag tag-red" title="the turn ended without a `complete` call">
+          <span className="tag tag-red" title="The turn ended without a `complete` call">
             incomplete
           </span>
         )}
@@ -688,7 +680,7 @@ function BoardCard({
         {row.status === 'idle' && (
           <button
             className="btn-text dash-row-act"
-            title="stop listing this session here until its next turn"
+            title="Stop listing this session here until its next turn"
             onClick={(e) => {
               e.stopPropagation()
               markSeen(row.info.id)

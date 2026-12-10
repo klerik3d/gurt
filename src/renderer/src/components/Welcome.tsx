@@ -436,7 +436,7 @@ export function Welcome({
           <span id={titleId} className="modal-title">Welcome to gurt</span>
           <span className="spacer" />
           {busy === '' && <span className="kbd-tag">esc</span>}
-          <button className="icon-sq" disabled={busy !== ''} onClick={close} title="close">
+          <button className="icon-sq" disabled={busy !== ''} onClick={close} title="Close">
             <Icon name="x" size={13} />
           </button>
         </div>
@@ -577,7 +577,7 @@ export function Welcome({
             type="button"
             className={`btn-link wc-again${savedMode === 'never' ? ' active' : ''}`}
             disabled={savedMode === null}
-            title="the command palette still opens this screen under every mode"
+            title="The command palette still opens this screen under every mode"
             onClick={() => setHidden(savedMode !== 'never')}
           >
             {savedMode === 'never' ? 'don’t show this again ✓' : 'don’t show this again'}

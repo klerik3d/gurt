@@ -917,7 +917,7 @@ export function Sidebar({
                       ) : (
                         <>
                           <span className="sb-session-name">{s.title}</span>
-                          {reviews > 0 && !open && <span className="sb-review-count" title="reviews, folded">⟲ {reviews}</span>}
+                          {reviews > 0 && !open && <span className="sb-review-count" title="Reviews, folded">⟲ {reviews}</span>}
                           <span className="sb-session-client">
                             {s.agent && (
                               <AgentMark kind={agentKind(agents, s.agent)} name={agentName(agents, s.agent)} />

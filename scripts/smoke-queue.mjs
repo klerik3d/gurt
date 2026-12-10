@@ -262,7 +262,7 @@ await page.screenshot({ path: path.join(SHOT_DIR, 'q2-taskpane.png') })
 // goes idle — and stopping its container is the manual way to force that. Do the
 // manual stop when A is still holding a live container; if the turn already
 // ended, the scheduler has released B on its own and there is nothing to stop.
-await page.click('.env-row:has(.env-name:text-is("executor 2")) button[title="container actions"]')
+await page.click('.env-row:has(.env-name:text-is("executor 2")) button[title="Container actions"]')
 const stopA = page.locator(
   '.env-row:has(.env-name:text-is("executor 2")) .session-menu-pop .menu-item:text-is("Stop")'
 )

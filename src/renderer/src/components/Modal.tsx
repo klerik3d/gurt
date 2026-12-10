@@ -46,7 +46,7 @@ export function Modal({
           <span id={titleId} className="modal-title">{title}</span>
           <span className="spacer" />
           {dismissible && <span className="kbd-tag">esc</span>}
-          <button className="icon-sq" onClick={onClose} disabled={!dismissible} title="close">
+          <button className="icon-sq" onClick={onClose} disabled={!dismissible} title="Close">
             <Icon name="x" size={13} />
           </button>
         </div>

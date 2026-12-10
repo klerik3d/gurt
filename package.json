@@ -16,7 +16,7 @@
     "build": "electron-vite build",
     "dist": "npm run build && electron-builder --mac --publish never",
     "dist:linux": "npm run build && electron-builder --linux --publish never",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p packages/remote-protocol/tsconfig.json",
+    "typecheck": "tsc --singleThreaded --noEmit -p tsconfig.node.json && tsc --singleThreaded --noEmit -p tsconfig.web.json && tsc --singleThreaded --noEmit -p tsconfig.scripts.json && tsc --singleThreaded --noEmit -p packages/remote-protocol/tsconfig.json",
     "lint": "eslint .",
     "test": "node --test --test-timeout=180000 scripts/*.test.mjs packages/remote-protocol/test/*.test.mjs",
     "coverage": "node scripts/coverage.mjs",

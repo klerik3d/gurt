@@ -33,7 +33,7 @@ export function DpmChatLine({ line, entryText }: { line: Line; entryText?: strin
   }
   const label =
     pr !== undefined && host ? (
-      <button type="button" className="btn-link rpm-link" title="open the pull request" onClick={openPr}>
+      <button type="button" className="btn-link rpm-link" title="Open the pull request" onClick={openPr}>
         {line.label}
       </button>
     ) : (

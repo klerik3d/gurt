@@ -75,7 +75,7 @@ export const VIEWS = ['work', 'dashboard', 'archive', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
 export const WORK_MODES = ['sessions', 'diff', 'files', 'proactive', 'watchers', 'delivery'] as const
-export type WorkMode = (typeof WORK_MODES)[number]
+type WorkMode = (typeof WORK_MODES)[number]
 
 // Draggable sidebar width, persisted across launches.
 const SIDEBAR_MIN = 200
@@ -105,7 +105,7 @@ function capPopups(list: NotificationRecord[]): NotificationRecord[] {
 }
 
 /** Global FIFO positions (1-based) of every queued session, keyed by id. */
-export function queuePositions(tree: Tree | null): Record<string, number> {
+function queuePositions(tree: Tree | null): Record<string, number> {
   const queued: SessionInfo[] = []
   for (const ws of tree?.workspaces ?? [])
     for (const task of ws.tasks)
@@ -1159,7 +1159,7 @@ export default function App() {
                       <span className="grow">{w.name}</span>
                       <button
                         className="icon-sq sb-act"
-                        title="delete workspace"
+                        title="Delete workspace"
                         onMouseDown={(e) => {
                           e.preventDefault()
                           e.stopPropagation()

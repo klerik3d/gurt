@@ -24,7 +24,7 @@ function NotificationPopup({ notification, onDismiss, onOpen }: {
         <span className="notif-loc mono">{notification.ref.workspace} / {notification.title}</span>
         <span className="notif-detail">{notification.detail}</span>
       </button>
-      <CopyButton text={`${notification.title}\n${notification.detail}`} title="copy notification" />
+      <CopyButton text={`${notification.title}\n${notification.detail}`} title="Copy notification" />
       <button className="notif-dismiss" aria-label="Dismiss notification" onClick={() => onDismiss(notification.id)}>
         <Icon name="x" size={12} />
       </button>

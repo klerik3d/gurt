@@ -10,7 +10,6 @@ import {
   type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
-  type RepoMode,
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
@@ -19,7 +18,7 @@ import type { AcpToolContent } from '../acp'
 import type { AgentEvent, BackgroundWork, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
-import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
+import type { GurtHooks, ProactiveHooks, RpmToolHooks } from '../mcp/gurtServer'
 import { logPhase } from '../provision'
 import { modeOption, normalizeConfigOptions } from './modes'
 import {
@@ -527,19 +526,7 @@ export function onComplete(mgr: AgentEventsCtx, sessionId: string, p: ChangeProp
  *  decides its tool set and instructions) plus the callbacks that route into
  *  this manager. Rebuilt on every start/attach, so a re-ensured server always
  *  talks to the live session record. */
-export function gurtHooks(mgr: AgentEventsCtx, s: Session): {
-  role: SessionRole
-  mounts: { repo: string; mode: RepoMode }[]
-  onComplete: (p: ChangeProposal) => void
-  onCreateSession: (req: AgentSessionRequest) => Promise<{ sessionId: string; title: string }>
-  onUpdateSession: (sessionId: string, upd: AgentSessionUpdate) => Promise<AgentDraftSummary>
-  onListDrafts: () => AgentDraftSummary[]
-  admin?: AdminHooks
-  proactive?: ProactiveHooks
-  watcher?: WatcherToolHooks
-  cacheSeconds?: number
-  rpm?: RpmToolHooks
-} {
+export function gurtHooks(mgr: AgentEventsCtx, s: Session): GurtHooks {
   const role = sessionRole(s.info)
   return {
     role,
