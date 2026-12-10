@@ -594,6 +594,8 @@ textarea.input {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  /* A <button> when it opens a menu: undo the UA font so it matches the span. */
+  font: inherit;
   font-family: var(--mono);
   font-size: var(--fs-11);
   color: var(--faint);
@@ -2942,12 +2944,17 @@ textarea.input {
   gap: 1px;
   padding: 10px 8px;
 }
+/* Nav items and group folds are <button>s: full-width, left-aligned, and the
+   UA font undone (before font-size, so .set-nav-fold's own font still wins). */
 .set-nav-item {
   display: flex;
   align-items: center;
+  width: 100%;
+  text-align: left;
   gap: 9px;
   padding: 7px 10px;
   border-radius: var(--r-sm);
+  font: inherit;
   font-size: var(--fs-13);
   color: var(--dim);
   cursor: pointer;
@@ -3032,6 +3039,12 @@ textarea.input {
 .set-row.clickable:hover {
   border-color: var(--border2);
   color: inherit;
+}
+/* A collapsed, expandable row is a <button>: keep it a full-width block row. */
+button.set-row {
+  width: 100%;
+  text-align: left;
+  font: inherit;
 }
 .set-row-label {
   font-size: var(--fs-13);
@@ -3281,6 +3294,24 @@ textarea.input {
   border-bottom: 1px solid var(--border);
   border-radius: var(--r-md) var(--r-md) 0 0;
   cursor: pointer;
+}
+/* The head is a <button> when it holds no other control (credentials)... */
+button.set-card-head {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+}
+/* ...else only its title part is (clients: the head also holds delete). The
+   toggle takes the head's place in its flex row, laying its children out the
+   same way, so the head looks as it did when they were its own children. */
+.set-card-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  text-align: left;
+  font: inherit;
 }
 .set-card-body {
   display: flex;

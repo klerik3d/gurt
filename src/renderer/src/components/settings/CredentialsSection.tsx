@@ -10,7 +10,7 @@ import {
   type CredentialKind,
   type CredentialKindDef
 } from '../../../../shared/credentials'
-import { useOutsideClose } from '../../hooks'
+import { useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { run } from '../../async'
@@ -45,6 +45,8 @@ const KIND_TAG: Record<CredentialKind, string> = {
  *  an entry still round-trips through credentials.json, so the UI has to be
  *  able to draw it. */
 const kindTag = (kind: string): string => KIND_TAG[kind as CredentialKind] ?? kind
+/** The carried-focus key of "+ New credential" — not a credential id. */
+const ADD_FOCUS = '+add'
 
 export function CredentialsSection() {
   const [usage, setUsage] = useState<Record<string, string[] | null>>({})
@@ -64,6 +66,11 @@ export function CredentialsSection() {
   // first save. For anything already stored, an empty secret field means
   // "keep the stored one" — so only fresh entries get the required check.
   const freshIds = useRef(new Set<string>())
+  // Keyboard focus follows the open card's trigger as rows expand and collapse
+  // (the row and the card head are different elements), and lands on "+ New
+  // credential" when the row goes away.
+  const focus = useCarriedFocus()
+  const cardRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     window.gurt
@@ -101,6 +108,8 @@ export function CredentialsSection() {
     // Dismissing the card abandons its pending sign-in: the loopback listener
     // must not outlive the UI that started it.
     if (signingIn && open) void window.gurt.oauthCancel(open)
+    // A row with no stored name is dropped below (a new entry never saved).
+    if (open) focus.carry(entries?.find((c) => c.id === open)?.label.trim() ? open : ADD_FOCUS, cardRef.current)
     setSigningIn(false)
     setOpen(null)
     setDraft(null)
@@ -159,6 +168,7 @@ export function CredentialsSection() {
     try {
       await persist(out)
       freshIds.current.delete(draft.id)
+      focus.carry(draft.id, cardRef.current)
       setOpen(null)
       setDraft(null)
     } catch (e) {
@@ -230,6 +240,7 @@ export function CredentialsSection() {
     try {
       await persist(out)
       if (open === c.id) {
+        focus.carry(ADD_FOCUS, cardRef.current)
         setOpen(null)
         setDraft(null)
       }
@@ -260,7 +271,7 @@ export function CredentialsSection() {
           </span>
         </div>
         <span className="spacer" />
-        <button className="btn btn-primary" onClick={add}>
+        <button className="btn btn-primary" ref={focus.target(ADD_FOCUS)} onClick={add}>
           + New credential
         </button>
       </div>
@@ -282,7 +293,17 @@ export function CredentialsSection() {
           if (open !== c.id) {
             if (!c.label.trim()) return null
             return (
-              <div key={c.id} className="set-row clickable" onClick={() => expand(c)}>
+              <button
+                type="button"
+                key={c.id}
+                ref={focus.target(c.id)}
+                className="set-row clickable"
+                aria-expanded={false}
+                onClick={(e) => {
+                  focus.carry(c.id, e.currentTarget)
+                  expand(c)
+                }}
+              >
                 <Icon name="key" size={13} className="faint icon-fixed" />
                 <span className="cred-name mono">{c.label}</span>
                 <span className="cred-tag">
@@ -291,13 +312,19 @@ export function CredentialsSection() {
                 {usageMarkers(c.id)}
                 <span className="cred-preview mono">{maskedPreview(c)}</span>
                 <Icon name="chevron" size={12} className="faint chev-closed" />
-              </div>
+              </button>
             )
           }
           const def = draft ? kindDef(draft.kind) : null
           return (
-            <div key={c.id} className="set-card">
-              <div className="set-card-head" onClick={collapse}>
+            <div key={c.id} ref={cardRef} className="set-card">
+              <button
+                type="button"
+                ref={focus.target(c.id)}
+                className="set-card-head"
+                aria-expanded={true}
+                onClick={collapse}
+              >
                 <Icon name="key" size={13} className="icon-warn" />
                 <span className="cred-name mono">{draft?.label || c.label || 'new credential'}</span>
                 <span className="cred-tag">
@@ -306,7 +333,7 @@ export function CredentialsSection() {
                 {usageMarkers(c.id)}
                 <span className="cred-preview mono">{maskedPreview(c)}</span>
                 <Icon name="chevron" size={12} className="faint" />
-              </div>
+              </button>
               {draft && (
                 <div className="set-card-body">
                   <div className="cred-grid">

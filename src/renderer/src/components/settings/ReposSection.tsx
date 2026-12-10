@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { PublishResult, RepoConfig, Tree } from '../../../../shared/types'
 import {
   credentialKindLabel,
@@ -7,7 +7,7 @@ import {
   type CredentialEntry
 } from '../../../../shared/credentials'
 import { canonicalRepoId } from '../../../../shared/repoId'
-import { useOutsideClose } from '../../hooks'
+import { useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { Modal } from '../Modal'
@@ -99,7 +99,52 @@ function RepoModal({
   // operator's repo writes are refused for it.
   const [check, setCheck] = useState(initial?.check ?? '')
   const credRef = useRef<HTMLDivElement>(null)
-  useOutsideClose(credMenu, credRef, () => setCredMenu(false))
+  // The credential picker is a menu button (WAI-ARIA APG): opening it focuses
+  // an item, arrows move, Enter/Space pick, Escape returns to the button. The
+  // button and the linked chip's × swap places as a credential is linked and
+  // unlinked; focus follows whichever replaced the one it was on.
+  const credMenuRef = useRef<HTMLDivElement | null>(null)
+  const credBtnId = useId()
+  const focus = useCarriedFocus()
+  const closeCredMenu = useCallback(() => {
+    focus.carry('add', credMenuRef.current)
+    setCredMenu(false)
+  }, [focus])
+  useOutsideClose(credMenu, credRef, closeCredMenu)
+  /** The item the menu focuses as it mounts. */
+  const openAt = useRef<'first' | 'last'>('first')
+  const openCredMenu = (at: 'first' | 'last') => {
+    openAt.current = at
+    setCredMenu(true)
+  }
+  const credMenuMounted = useCallback((el: HTMLDivElement | null) => {
+    credMenuRef.current = el
+    const items = el?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []
+    items[openAt.current === 'first' ? 0 : items.length - 1]?.focus()
+  }, [])
+  const pickCred = (id: string) => {
+    focus.carry(id ? 'unlink' : 'add', credMenuRef.current)
+    setCredentialId(id)
+    setCredMenu(false)
+  }
+  // Items pick on click — the event a pointer, the keys below and an assistive
+  // technology's activate action all produce; mousedown only keeps focus put.
+  const keepFocus = (e: MouseEvent) => e.preventDefault()
+  const onCredMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const move = (i: number) => items[(i + items.length) % items.length]?.focus()
+    if (e.key === 'ArrowDown') move(at + 1)
+    else if (e.key === 'ArrowUp') move(at - 1)
+    else if (e.key === 'Home') move(0)
+    else if (e.key === 'End') move(-1)
+    else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) items[at]?.click()
+    else {
+      if (e.key === 'Tab') setCredMenu(false)
+      return
+    }
+    e.preventDefault()
+  }
 
   useEffect(() => {
     window.gurt.getCredentials().then((f) => setCredentials(f.credentials)).catch(() => {})
@@ -220,24 +265,52 @@ function RepoModal({
                   <span className="chip-tag">
                     <Icon name="key" size={11} className="icon-warn" />
                     {linked.label}
-                    <span className="chip-x" title="unlink" onClick={() => setCredentialId('')}>
+                    <button
+                      type="button"
+                      className="chip-x"
+                      aria-label="Unlink credential"
+                      title="unlink"
+                      ref={focus.target('unlink')}
+                      onClick={(e) => {
+                        focus.carry('add', e.currentTarget)
+                        setCredentialId('')
+                      }}
+                    >
                       ×
-                    </span>
+                    </button>
                   </span>
                 ) : (
-                  <span className="chip-dashed clickable" onClick={() => setCredMenu((o) => !o)}>
+                  <button
+                    type="button"
+                    id={credBtnId}
+                    ref={focus.target('add')}
+                    className="chip-dashed clickable"
+                    aria-haspopup="menu"
+                    aria-expanded={credMenu}
+                    onClick={() => (credMenu ? setCredMenu(false) : openCredMenu('first'))}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                      e.preventDefault()
+                      openCredMenu(e.key === 'ArrowDown' ? 'first' : 'last')
+                    }}
+                  >
                     + credential
-                  </span>
+                  </button>
                 )}
                 {credMenu && (
-                  <div className="menu pick-menu">
+                  <div
+                    ref={credMenuMounted}
+                    className="menu pick-menu"
+                    role="menu"
+                    aria-labelledby={credBtnId}
+                    onKeyDown={onCredMenuKey}
+                  >
                     <div
                       className="menu-item"
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        setCredentialId('')
-                        setCredMenu(false)
-                      }}
+                      role="menuitem"
+                      tabIndex={-1}
+                      onMouseDown={keepFocus}
+                      onClick={() => pickCred('')}
                     >
                       auto (match by host)
                     </div>
@@ -245,11 +318,10 @@ function RepoModal({
                       <div
                         key={c.id}
                         className="menu-item"
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          setCredentialId(c.id)
-                          setCredMenu(false)
-                        }}
+                        role="menuitem"
+                        tabIndex={-1}
+                        onMouseDown={keepFocus}
+                        onClick={() => pickCred(c.id)}
                       >
                         <Icon name="key" size={11} className="faint" />
                         {c.label} · {credentialKindLabel(c.kind)}

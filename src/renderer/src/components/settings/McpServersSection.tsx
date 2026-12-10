@@ -291,13 +291,15 @@ function McpValueRowEditor({
               <span className="menu-item-name">
                 {pend ? `new credential · ${pend.name}` : (cred?.label ?? 'missing credential')}
               </span>
-              <span
+              <button
+                type="button"
                 className="chip-x"
+                aria-label={pend ? 'Keep it inline instead' : 'Unlink credential'}
                 title={pend ? 'keep it inline instead' : 'unlink'}
                 onClick={onUnlink}
               >
                 ×
-              </span>
+              </button>
             </span>
           </div>
         ) : (
