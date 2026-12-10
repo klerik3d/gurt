@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
 import {
   BASE_ENV_NAME,
   DEFAULT_BASE_IMAGE,
@@ -22,6 +22,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
   const [adding, setAdding] = useState(false)
   const [operatorError, setOperatorError] = useState('')
   const [baseImage, setBaseImage] = useState(DEFAULT_BASE_IMAGE)
+  const baseImageLabelId = useId()
   const [baseDraft, setBaseDraft] = useState(DEFAULT_BASE_IMAGE)
   const [statuses, setStatuses] = useState<Record<string, EnvImageStatus>>({})
   const [building, setBuilding] = useState<Set<string>>(new Set())
@@ -131,8 +132,9 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
         {/* The base image: one app-level setting, the default of every new
             session. Not editable per workspace; replace it here. */}
         <div className="set-row" title="The image new sessions run on unless an env is picked">
-          <span className="set-row-label">{BASE_ENV_NAME}</span>
+          <span className="set-row-label" id={baseImageLabelId}>{BASE_ENV_NAME}</span>
           <input
+            aria-labelledby={baseImageLabelId}
             className="input mono grow"
             value={baseDraft}
             spellCheck={false}
@@ -290,6 +292,11 @@ function EnvModal({
     initial?.dockerfile ? 'dockerfile' : 'image'
   )
   const [image, setImage] = useState(initial?.image ?? '')
+  const dockerfileLabelId = useId()
+  const buildArgsLabelId = useId()
+  const envLabelId = useId()
+  const setupLabelId = useId()
+  const startLabelId = useId()
   const [dockerfile, setDockerfile] = useState(initial?.dockerfile ?? '')
   const [dockerfilePath, setDockerfilePath] = useState(initial?.dockerfilePath ?? '')
   const [buildContext, setBuildContext] = useState(initial?.build?.context ?? '')
@@ -491,7 +498,7 @@ function EnvModal({
         {source === 'dockerfile' && (
           <div className="fld">
             <div className="fld-head">
-              <span className="seclabel">DOCKERFILE</span>
+              <span className="seclabel" id={dockerfileLabelId}>DOCKERFILE</span>
               <span className="fld-hint mono">
                 {dockerfile
                   ? dockerfilePath
@@ -544,6 +551,7 @@ function EnvModal({
               </div>
             )}
             <CodeEditor
+              labelledBy={dockerfileLabelId}
               value={dockerfile}
               onChange={setDockerfile}
               placeholder={'FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npm ci'}
@@ -567,8 +575,9 @@ function EnvModal({
                 <span className="fld-hint">relative to the repo root, inside it</span>
               </label>
               <div className="fld">
-                <span className="seclabel">BUILD ARGS</span>
+                <span className="seclabel" id={buildArgsLabelId}>BUILD ARGS</span>
                 <CodeEditor
+                  labelledBy={buildArgsLabelId}
                   value={buildArgs}
                   onChange={setBuildArgs}
                   placeholder={'NODE_VERSION=22'}
@@ -588,14 +597,24 @@ function EnvModal({
         )}
 
         <div className="fld">
-          <span className="seclabel">ENVIRONMENT</span>
-          <CodeEditor value={envText} onChange={setEnvText} placeholder={'KEY=VALUE'} />
+          <span className="seclabel" id={envLabelId}>ENVIRONMENT</span>
+          <CodeEditor
+            labelledBy={envLabelId}
+            value={envText}
+            onChange={setEnvText}
+            placeholder={'KEY=VALUE'}
+          />
           <span className="fld-hint">container environment variables, KEY=VALUE per line</span>
         </div>
 
         <div className="fld">
-          <span className="seclabel">SETUP SCRIPT</span>
-          <CodeEditor value={setup} onChange={setSetup} placeholder={'npm ci'} />
+          <span className="seclabel" id={setupLabelId}>SETUP SCRIPT</span>
+          <CodeEditor
+            labelledBy={setupLabelId}
+            value={setup}
+            onChange={setSetup}
+            placeholder={'npm ci'}
+          />
           <span className="fld-hint">
             runs once when the container is created, in the repo, with network access; skipped for
             read-only roles
@@ -603,8 +622,13 @@ function EnvModal({
         </div>
 
         <div className="fld">
-          <span className="seclabel">START SCRIPT</span>
-          <CodeEditor value={start} onChange={setStart} placeholder={'service postgresql start'} />
+          <span className="seclabel" id={startLabelId}>START SCRIPT</span>
+          <CodeEditor
+            labelledBy={startLabelId}
+            value={start}
+            onChange={setStart}
+            placeholder={'service postgresql start'}
+          />
           <span className="fld-hint">runs every time the container starts</span>
         </div>
 
@@ -635,11 +659,13 @@ function CodeEditor({
   value,
   onChange,
   highlight,
+  labelledBy,
   placeholder
 }: {
   value: string
   onChange: (v: string) => void
   highlight?: (src: string) => JSX.Element[]
+  labelledBy: string
   placeholder?: string
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
@@ -671,6 +697,7 @@ function CodeEditor({
           {'\n'}
         </pre>
         <textarea
+          aria-labelledby={labelledBy}
           ref={taRef}
           className="jsoned-input mono"
           spellCheck={false}

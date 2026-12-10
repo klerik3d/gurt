@@ -513,6 +513,7 @@ export function Welcome({
               {showKey && (
                 <div className="wc-keyblock">
                   <input
+                    aria-label="API key"
                     className="wc-token"
                     type="password"
                     autoComplete="off"

@@ -1,4 +1,4 @@
-import { useState, type JSX } from 'react'
+import { useId, useState, type JSX } from 'react'
 import type { SessionNetwork } from '../../../shared/types'
 import {
   BUILTIN_DENY_ENTRIES,
@@ -234,6 +234,7 @@ export function NetworkPicker({
   // no folds inside it — opening shows everything at once. Opens already open
   // when there is an allow list, so an edited draft doesn't look like it lost
   // its list.
+  const allowListLabelId = useId()
   const [open, setOpen] = useState(allow.length > 0)
 
   return (
@@ -310,11 +311,12 @@ export function NetworkPicker({
 
           <div className="hc-block">
             <div className="seclabel-row">
-              <span className="seclabel">ALLOW LIST</span>
+              <span className="seclabel" id={allowListLabelId}>ALLOW LIST</span>
               <InfoDot text="Empty means open: everything outward is allowed except what is blocked by default. Add at least one entry and the session is restricted to what is listed — nothing else gets out. A bare host covers every port on it and its subdomains (example.com also covers api.example.com); host:port narrows the entry to one port. No wildcards, and an IP literal matches exactly." />
             </div>
             <HostList
               hosts={allow}
+              labelledBy={allowListLabelId}
               placeholder={
                 'one host per line\nexample.com also covers api.example.com\nhost.docker.internal:5173'
               }
@@ -347,16 +349,19 @@ export function NetworkPicker({
  */
 function HostList({
   hosts,
+  labelledBy,
   placeholder,
   onChange
 }: {
   hosts: string[]
+  labelledBy: string
   placeholder: string
   onChange: (hosts: string[]) => void
 }): JSX.Element {
   const [text, setText] = useState(hosts.join('\n'))
   return (
     <textarea
+      aria-labelledby={labelledBy}
       className="net-domains mono"
       rows={3}
       spellCheck={false}

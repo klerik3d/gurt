@@ -3,6 +3,7 @@ import { Icon } from './icons'
 
 export function Modal({
   title,
+  titleId,
   onClose,
   dismissible = true,
   wide,
@@ -11,6 +12,7 @@ export function Modal({
   children
 }: {
   title: string
+  titleId?: string
   onClose: () => void
   dismissible?: boolean
   wide?: boolean
@@ -37,7 +39,7 @@ export function Modal({
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
-          <span className="modal-title">{title}</span>
+          <span className="modal-title" id={titleId}>{title}</span>
           <span className="spacer" />
           {dismissible && <span className="kbd-tag">esc</span>}
           <button className="icon-sq" onClick={onClose} disabled={!dismissible} title="Close">

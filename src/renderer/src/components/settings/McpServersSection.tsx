@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
 import {
   credentialKindLabel,
   mcpCredentials,
@@ -270,6 +270,7 @@ function McpValueRowEditor({
     <div>
       <div className="mcp-hdr">
         <input
+          aria-label={kind === 'env' ? 'Environment variable name' : 'Header name'}
           className="input mono"
           placeholder={kind === 'env' ? 'KUBECONFIG' : 'X-Workspace'}
           value={name}
@@ -278,6 +279,7 @@ function McpValueRowEditor({
         {linked ? (
           <div className="mcp-ref">
             <input
+              aria-label={kind === 'env' ? 'Environment variable prefix' : 'Header prefix'}
               className="input mono mcp-prefix"
               placeholder="prefix"
               title="Sent in front of the secret, verbatim — “Bearer ” for most Authorization headers"
@@ -312,6 +314,7 @@ function McpValueRowEditor({
           </div>
         ) : (
           <input
+            aria-label={kind === 'env' ? 'Environment variable value' : 'Header value'}
             ref={focus.target('value')}
             className="input mono"
             placeholder="value"
@@ -393,12 +396,14 @@ function McpServerModal({
   const [kind, setKind] = useState<McpEntryKind>(initial ? mcpEntryKind(initial) : initialKind)
   const [id, setId] = useState(initial?.id ?? '')
   const [label, setLabel] = useState(initial?.label ?? '')
+  const endpointLabelId = useId()
   const [url, setUrl] = useState(http?.url ?? '')
   const [headers, setHeaders] = useState<McpRow[]>(http?.headers?.map((h) => ({ ...h })) ?? [])
   const [pkg, setPkg] = useState(local?.kind === 'npm' ? local.package : '')
   const [version, setVersion] = useState((local?.kind === 'npm' && local.version) || '')
   const [command, setCommand] = useState(local?.kind === 'command' ? local.command : '')
   const [cwd, setCwd] = useState((local?.kind === 'command' && local.cwd) || '')
+  const argsLabelId = useId()
   const [argsText, setArgsText] = useState(argsToText(local?.args))
   const [envRows, setEnvRows] = useState<McpRow[]>(mcpEnvRows(local?.env))
   /** An http entry's legacy single link, until the credentials arrive to lift
@@ -406,6 +411,7 @@ function McpServerModal({
    *  in that instant does not drop it. */
   const [legacy, setLegacy] = useState(http?.credentialId ? http : undefined)
   const [pending, setPending] = useState<Record<string, PendingSecret>>({})
+  const snippetLabelId = useId()
   const [snippet, setSnippet] = useState('')
   const [snippetError, setSnippetError] = useState('')
   const [credentials, setCredentials] = useState<CredentialEntry[]>([])
@@ -843,7 +849,7 @@ function McpServerModal({
         {isLocal && (
           <div className="fld">
             <div className="fld-head">
-              <span className="seclabel">PASTE FROM README</span>
+              <span className="seclabel" id={snippetLabelId}>PASTE FROM README</span>
               <InfoDot text="The block a README gives you — `mcpServers`, `servers`, or the bare body. A `uvx` or `docker` invocation fills in the command form instead. Test then runs exactly what it filled in, so you can see what the snippet meant before saving it." />
               <span className="spacer" />
               <button className="btn-link" onClick={() => applySnippet(snippet)}>
@@ -851,6 +857,7 @@ function McpServerModal({
               </button>
             </div>
             <textarea
+              aria-labelledby={snippetLabelId}
               className="input mono snippet-input"
               rows={4}
               spellCheck={false}
@@ -897,10 +904,11 @@ function McpServerModal({
         {kind === 'http' && (
           <div className="fld">
             <span className="seclabel-row">
-              <span className="seclabel">ENDPOINT URL</span>
+              <span className="seclabel" id={endpointLabelId}>ENDPOINT URL</span>
               <InfoDot text="A remote http(s) endpoint the session proxy calls — nothing runs on this machine." />
             </span>
             <input
+              aria-labelledby={endpointLabelId}
               className="input mono"
               placeholder="https://mcp.example.com/mcp"
               value={url}
@@ -966,10 +974,11 @@ function McpServerModal({
         {isLocal && (
           <div className="fld">
             <span className="seclabel-row">
-              <span className="seclabel">ARGUMENTS</span>
+              <span className="seclabel" id={argsLabelId}>ARGUMENTS</span>
               <InfoDot text="One per line, passed verbatim. A server's own read-only flag lives here — gurt reports the argv, and does not claim to enforce what it means." />
             </span>
             <textarea
+              aria-labelledby={argsLabelId}
               className="input mono snippet-input"
               rows={3}
               spellCheck={false}
@@ -1021,6 +1030,7 @@ function McpServerModal({
                   {signedIn && !urlDrifted ? 'Re-authenticate' : 'Sign in'}
                 </button>
                 <input
+                  aria-label="OAuth scopes"
                   className="input mono"
                   placeholder="scopes (optional, space-separated)"
                   value={scopesText ?? oauthCred?.data['scopes'] ?? ''}

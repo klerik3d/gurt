@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { SessionSnapshot, Tree } from '../../../shared/types'
 import {
   WATCHER_BOUNDS,
@@ -95,6 +95,7 @@ export function WatcherPane({
     // Re-seeded whenever the stored config changes, and only then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configKey])
+  const instructionsLabelId = useId()
   const [prompt, setPrompt] = useState(snapshot?.info.startPrompt ?? '')
   const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
@@ -317,10 +318,11 @@ export function WatcherPane({
           <div className="tp-sep" />
           <div className="tp-section">
             <div className="seclabel-row">
-              <span className="seclabel">INSTRUCTIONS</span>
+              <span className="seclabel" id={instructionsLabelId}>INSTRUCTIONS</span>
               <InfoDot text="What to watch, how to look, when to call you. This is the first turn; further instructions are typed into the chat." />
             </div>
             <textarea
+              aria-labelledby={instructionsLabelId}
               className="draft-prompt"
               rows={8}
               value={prompt}

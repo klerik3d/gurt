@@ -1,6 +1,7 @@
 import { taskKey } from '../../../shared/keys'
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -751,6 +752,7 @@ export function Sidebar({
             <div className="menu sb-newtask-menu">
               <div className="menu-item-input">
                 <input
+                  aria-label="Scope name"
                   autoFocus
                   className="input"
                   placeholder="scope name"
@@ -830,6 +832,7 @@ export function Sidebar({
               >
                 {editing ? (
                   <RenameInput
+                    ariaLabel="Scope name"
                     value={renameDraft}
                     error={renameTaskDraft(task.name).error}
                     onChange={setRenameDraft}
@@ -909,6 +912,7 @@ export function Sidebar({
                       <Dot tone={dot.tone} pulse={dot.pulse} hollow={dot.hollow} />
                       {renamingThis ? (
                         <RenameInput
+                          ariaLabel="Session name"
                           value={renameDraft}
                           onChange={setRenameDraft}
                           onCommit={run(commitRename)}
@@ -991,12 +995,14 @@ function ScopeNameHint({ draft, typed }: { draft: { name: string; error: string 
  *  commit again: a second rename of a name that no longer exists, or a commit
  *  right after Escape cancelled. So callers need no guard of their own. */
 export function RenameInput({
+  ariaLabel,
   value,
   error,
   onChange,
   onCommit,
   onCancel
 }: {
+  ariaLabel: string
   value: string
   /** Shown on the field, and Enter does nothing while it stands. */
   error?: string | null
@@ -1007,6 +1013,7 @@ export function RenameInput({
   const settled = useRef(false)
   return (
     <input
+      aria-label={ariaLabel}
       autoFocus
       className={`sb-rename${error ? ' invalid' : ''}`}
       title={error ?? undefined}
@@ -1052,15 +1059,17 @@ export function NameModal({
   onClose: () => void
   onSubmit: (name: string) => void
 }) {
+  const titleId = useId()
   const [typed, setTyped] = useState('')
   const draft = scopeNames ? scopeNameInput(typed, scopeNames) : { name: typed.trim(), error: null }
   const submit = () => {
     if (draft.name && !draft.error) onSubmit(draft.name)
   }
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal title={title} titleId={titleId} onClose={onClose}>
       <div className="modal-body">
         <input
+          aria-labelledby={titleId}
           autoFocus
           className="input"
           placeholder={placeholder ?? 'name'}
@@ -1096,6 +1105,7 @@ export function DeleteWorkspaceModal({
   onClose: () => void
   onDeleted: () => void
 }) {
+  const confirmationLabelId = useId()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1123,10 +1133,11 @@ export function DeleteWorkspaceModal({
           undone.
         </p>
         <div>
-          <span className="dim">
+          <span className="dim" id={confirmationLabelId}>
             Type <strong>{ws}</strong> to confirm.
           </span>
           <input
+            aria-labelledby={confirmationLabelId}
             autoFocus
             className="input input-below"
             value={name}
