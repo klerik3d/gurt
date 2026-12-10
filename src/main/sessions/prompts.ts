@@ -12,7 +12,7 @@ import {
   type WatcherState
 } from '../../shared/watchers'
 import type { Bus } from '../bus'
-import { keptWhenTyping, pendingInfo } from './pure'
+import { keptWhenTyping, pendingInfo, syncAwaiting } from './pure'
 import type { Connection, PendingPrompt, Session } from './types'
 
 // The prompt queue as the outside sees it: typed prompts, and withdrawing or
@@ -179,11 +179,22 @@ export function cancel(mgr: PromptsCtx, sessionId: string, by: 'user' | 'host' =
   if (!s) return
   if (by === 'user' && s.info.watcher) s.cancelledAt = Date.now()
   const conn = mgr.connections.get(s.info.id)
-  if (s.acpSessionId) conn?.peer.notify('session/cancel', { sessionId: s.acpSessionId })
-  const wasAwaiting = s.pendingPermissions.size > 0
-  for (const resolve of s.pendingPermissions.values())
-    resolve({ outcome: { outcome: 'cancelled' } })
-  s.pendingPermissions.clear()
-  if (wasAwaiting)
-    mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: false })
+  if (s.acpSessionId) {
+    conn?.protocol.cancel(s.acpSessionId)
+    // Stop means stop: v2's `session/cancel` leaves background work running,
+    // so what of it the agent lets gurt stop is stopped too (a no-op in v1).
+    conn?.protocol.stopBackground(s.acpSessionId)
+  }
+  // The prompts of the foreground work close with it. One about a tool call
+  // the agent lists as background work stays: `session/cancel` does not end
+  // that work, and the agent withdraws the request itself if it ends.
+  const background = new Set(s.background?.filter((w) => w.kind === 'tool_call').map((w) => w.id))
+  for (const [entryId, resolve] of [...s.pendingPermissions]) {
+    const call = s.permissionCalls?.get(entryId)
+    if (call !== undefined && background.has(call)) continue
+    s.pendingPermissions.delete(entryId)
+    s.permissionCalls?.delete(entryId)
+    resolve({ outcome: 'cancelled' })
+  }
+  syncAwaiting(mgr.bus, s)
 }

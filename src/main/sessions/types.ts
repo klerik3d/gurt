@@ -10,7 +10,6 @@ import type {
   EnvRef,
   McpSelection,
   PersistedSession,
-  PromptCapabilities,
   PromptContext,
   PromptImage,
   RepoMode,
@@ -26,6 +25,7 @@ import type {
 } from '../../shared/types'
 import type { CreateAction } from '../../shared/api'
 import type { PlanHold } from '../../shared/planUsage'
+import type { LivePlanState } from '../../shared/agentPlugin'
 import type {
   WakeLate,
   WakeOrigin,
@@ -36,7 +36,7 @@ import type { ContainerStatusReason } from '../../shared/events'
 import type { ProxyConfig } from '../../shared/proxy'
 import type { LaunchContext } from '../containers'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
-import type { JsonRpcPeer } from '../jsonrpc'
+import type { AcpProtocol, BackgroundWork, PermissionAnswer } from '../acpProtocol'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
 import type { RpmChatLine } from '../../rpm/core'
@@ -49,16 +49,17 @@ import type { DpmChatLine } from '../../dpm/core'
  * to a container that no longer exists.
  */
 export interface Connection {
-  peer: JsonRpcPeer
+  /** The adapter's protocol — every call to the agent goes through it, and
+   *  what the connection supports is its `capabilities` (prompt content, fork,
+   *  modes, client methods), meaningful once `initialize` answered. */
+  protocol: AcpProtocol
+  /** The ACP version this connection asked for (`acpVersionToAsk`); the one
+   *  it speaks is `protocol.version`. A cached connection is reused only for
+   *  the same ask. */
+  asked: 1 | 2
   sessionId: string
   containerId: string
   agent: string
-  /** Prompt content the agent accepts, from the `initialize` response
-   *  (agent-level). Unset until `initialize` answers, and an agent may report
-   *  none at all. */
-  promptCapabilities?: PromptCapabilities | undefined
-  /** The adapter can `session/fork` (`sessionCapabilities.fork` in `initialize`). */
-  canFork?: boolean | undefined
   kill: () => void
   /** The `fs/*` + `terminal/*` handlers, for a session that masks. Their
    *  processes die with the connection. */
@@ -67,9 +68,13 @@ export interface Connection {
    *  resulting 'close' is expected, not a crash. Lives on the connection
    *  (not the session) so a session that has since reconnected to a
    *  *replacement* adapter can't have its own crash misclassified by a
-   *  flag meant for the old, still-closing one — see the peer identity
+   *  flag meant for the old, still-closing one — see the connection identity
    *  check the close handler already does below. */
   expectedExit?: boolean
+  /** Another connection replaced this one before it ever served the session
+   *  (a v2 probe respawned as v1, an adapter of the other ACP version): its
+   *  exit touches nothing of the session's state. */
+  superseded?: boolean
 }
 
 /** One queued prompt, with the payload the UI never sees (the images). */
@@ -158,6 +163,11 @@ export interface Session {
   info: SessionInfo
   ref: EnvRef
   acpSessionId?: string | undefined
+  /** The ACP version `acpSessionId` was created under — the *negotiated* one,
+   *  not the pick (`info.acpVersion`): a v2 pick an adapter refused is v1
+   *  here. A resume asks for it (`session/load` for v1, `session/resume` for
+   *  v2). Absent = 1. Persisted. */
+  acpSessionVersion?: 2 | undefined
   /** Conversation to hand the agent ahead of the next prompt — set by a rewind
    *  the adapter could not fork natively. Persisted until that prompt is sent. */
   preface?: string | undefined
@@ -257,12 +267,20 @@ export interface Session {
   commands?: SessionSnapshot['commands'] | undefined
   /** Latest context-window usage from ACP's `usage_update`, if the adapter sends it. */
   usage?: SessionSnapshot['usage'] | undefined
+  /** The plan state the session's usage reports add up to, where they patch
+   *  each other (ACP v2): what the kind's `usageMeta` merges the next one
+   *  into. Runtime only; a v1 report stands alone and leaves it unset. */
+  planState?: LivePlanState | undefined
   /** Live agent-reported config selectors (model/effort/…), from session/new & updates. */
   configOptions?: SessionConfigOption[] | undefined
   /** The live connection knows this ACP session (created or loaded this run). */
   attached: boolean
-  /** session/load in progress — drop replayed updates, we keep our own history. */
+  /** A reattach (container wake + resume) in progress — the UI's "resuming". */
   loading: boolean
+  /** The resume in flight replays history (v1 `session/load`): drop the
+   *  replayed updates, we keep our own history. Not set for a v2 resume
+   *  without replay, whose updates (the state snapshot, children) are live. */
+  replaying?: boolean | undefined
   /** Last failure that put the session back to draft. */
   startError?: string | undefined
   /** Wall clock of the current run's start, and the turns it has served — the
@@ -283,7 +301,35 @@ export interface Session {
   /** Consecutive turns that ended on a limit — what `limitBackoffMs` doubles on. */
   limitStrikes: number
   /** entry id -> resolver of a pending permission request. */
-  pendingPermissions: Map<number, (outcome: unknown) => void>
+  pendingPermissions: Map<number, (answer: PermissionAnswer) => void>
+  /** entry id -> the tool call a pending permission request is about, where
+   *  the agent named one (v2 `subject`): a request for background work
+   *  outlives a cancel of the foreground. */
+  permissionCalls?: Map<number, string> | undefined
+  /** v2: the agent's last reported foreground state of this session
+   *  (`state_update`), this run. Absent: none reported (v1 always) — the
+   *  agent is idle as far as gurt knows. Runtime only. */
+  agentState?: string | undefined
+  /** v2: the background work the agent's latest `state_update` listed; absent
+   *  when none runs or the agent reports none. Runtime only. */
+  background?: BackgroundWork[] | undefined
+  /** v2: the agent has reported its foreground blocked on the user
+   *  (`requires_action`) for longer than `REQUIRES_ACTION_GRACE_MS` — one of
+   *  the two things that make the session await the user (see
+   *  `syncAwaiting`). `actionTimer` runs the grace. Runtime only. */
+  agentAwaiting?: boolean | undefined
+  actionTimer?: ReturnType<typeof setTimeout> | undefined
+  /** What `session.awaiting` last said for this session — so a transition is
+   *  emitted once, whichever of its causes flips it. */
+  awaitingSaid?: boolean | undefined
+  /** The ACP version the connection the session last attached over speaks,
+   *  as negotiated (a resume can fall back to v1 under a v2 agent session).
+   *  For the run's log records. Runtime only. */
+  acpSpoken?: 1 | 2 | undefined
+  /** v2: the agent session was last attached over a connection that cannot
+   *  fork (no `session.fork`): it cannot be rewound (plan decision 10).
+   *  Persisted, so the UI knows while the agent is asleep. */
+  forkless?: true | undefined
 }
 
 /** Capabilities the session manager needs from the container/mcp/store layers.
@@ -448,7 +494,7 @@ export interface PreparedDraft {
 
 export type PostTurnAction = 'none' | 'nudge' | 'incomplete'
 
-/** How one `session/prompt` round-trip ended, as `sendTurn` reports it. */
+/** How one prompt round-trip ended, as `sendTurn` reports it. */
 export interface TurnResult {
   stopReason?: string | undefined
   threw: boolean

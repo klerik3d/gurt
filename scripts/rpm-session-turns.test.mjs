@@ -98,15 +98,14 @@ function wire(kernel) {
   const scripts = {}
   kernel.sessions.attach = async (s) => ({
     promptCapabilities: undefined,
-    peer: {
-      request: async (method, params) => {
-        if (method !== 'session/prompt') return {}
+    protocol: {
+      prompt: async (_sessionId, prompt) => {
         const sc = scripts[s.info.id]
         sc.n = (sc.n ?? 0) + 1
-        sc.texts.push(params.prompt[0].text)
+        sc.texts.push(prompt[0].text)
         return { stopReason: 'end_turn', ...(await sc.run(sc.n)) }
       },
-      notify() {}
+      cancel() {}
     }
   })
   const agent = (id, run) => (scripts[id] = { run, texts: [] })
@@ -452,9 +451,18 @@ async function startWithoutContainer(id) {
   mgr['attachMcp'] = async () => []
   mgr['materializeSkills'] = async () => {}
   mgr['applyAutoAllow'] = async () => {}
-  const conn = await kernel.sessions.attach(mgr['sessions'].get(id))
-  const request = conn.peer.request
-  conn.peer.request = async (method, params) => (method === 'session/new' ? { sessionId: `acp-${id}` } : request(method, params))
+  const attached = await kernel.sessions.attach(mgr['sessions'].get(id))
+  // The fake agent's protocol (`wire`), plus what a start asks of it: a v1
+  // connection that opens the agent session.
+  const conn = {
+    ...attached,
+    protocol: {
+      ...attached.protocol,
+      version: 1,
+      capabilities: { fork: false, modes: true, clientFs: false, clientTerminal: false, resumeReplays: true },
+      newSession: async () => ({ sessionId: `acp-${id}` })
+    }
+  }
   mgr['connection'] = async () => conn
   try {
     await mgr['startSession'](id, 'user')

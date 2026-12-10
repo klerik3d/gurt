@@ -20,7 +20,6 @@ import {
   type SessionInfo,
   type SessionRole
 } from '../../shared/types'
-import { SESSION_NEW_RESULT, SET_CONFIG_OPTION_RESULT } from '../acp'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
@@ -31,8 +30,8 @@ import type { PiiMask } from '../pii'
 import { servePiiRewrite, stopPiiRewrite } from '../piiRewrite'
 import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
-import { nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
-import { ACP_REQUEST_TIMEOUT_MS, assertNotTemplate } from './pure'
+import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
+import { assertNotTemplate, noteConnection } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
 // Starting a session: the MCP servers and skills it gets, the config the agent is
@@ -321,20 +320,15 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     // (e.g. fast mode) are reconciled below, before the prompt.
     const meta = mgr.startMeta(ctx.agent, s.info.configValues)
     const result = await timedPhase(s.info.id, 'acp-session-new', () =>
-      conn.peer.request(
-        'session/new',
-        {
-          cwd: ctx.remoteWorkspaceFolder,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {})
-        },
-        SESSION_NEW_RESULT,
-        { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-      )
+      conn.protocol.newSession({ cwd: ctx.remoteWorkspaceFolder, mcpServers, meta })
     )
     s.acpSessionId = result.sessionId
+    // The version it was created under, for every later resume.
+    s.acpSessionVersion = conn.protocol.version === 2 ? 2 : undefined
+    noteConnection(s, conn.protocol)
     s.modes = normalizeModes(result.modes) ?? s.modes
     s.configOptions = normalizeConfigOptions(result.configOptions, ctx.agent.id)
+    if (result.commands) s.commands = result.commands
     s.attached = true
     s.info.state = 'started'
     await mgr.applyStartConfig(s, conn)
@@ -398,7 +392,8 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
   }
 }
 
-/** Build the `_meta` passed to `session/new` and `session/load` from a
+/** Build the `_meta` passed to `session/new`, the resume (`session/load` /
+ *  `session/resume`) and a rewind's `session/fork` from a
  *  draft's chosen config — the kind's plugin says what its adapter reads
  *  (`sessionMeta`). Returns undefined when there is nothing to forward. */
 export function startMeta(agent: AgentManifest,
@@ -442,13 +437,8 @@ export async function pushConfigOption(mgr: StartCtx, s: Session,
   conn: Connection,
   configId: string,
   value: string | boolean): Promise<void> {
-  const params =
-    typeof value === 'boolean'
-      ? { sessionId: s.acpSessionId, configId, type: 'boolean', value }
-      : { sessionId: s.acpSessionId, configId, value }
-  const res = await conn.peer.request('session/set_config_option', params, SET_CONFIG_OPTION_RESULT, {
-    timeoutMs: ACP_REQUEST_TIMEOUT_MS
-  })
+  if (!s.acpSessionId) throw new Error('session was never started')
+  const res = await conn.protocol.setConfigOption(s.acpSessionId, configId, value)
   const next = normalizeConfigOptions(res.configOptions, mgr.agentKinds.get(s.info.agent ?? ''))
   if (next) s.configOptions = next
 }
@@ -456,14 +446,26 @@ export async function pushConfigOption(mgr: StartCtx, s: Session,
 /** Switch the freshly (re)opened ACP session into the mode it belongs in —
  *  the user's own last pick, or the one implied by the session-start
  *  auto/manual choice (see {@link nextModeId}). Best-effort: unknown mode
- *  sets are left alone. */
+ *  sets are left alone.
+ *
+ *  An agent session without modes (ACP v2) keeps its mode in a config option
+ *  its kind's plugin names (`ModeWords.option`): the same choice is put into
+ *  that option. Without one, nothing is switched — an auto-allowing session
+ *  then has its permission requests answered by gurt (`onPermission`). */
 export async function applyAutoAllow(mgr: StartCtx, s: Session, conn: Connection): Promise<void> {
   if (!s.acpSessionId) return
-  const target = nextModeId(s.info, s.modes, mgr.vocabulary(s).modes)
+  const words = mgr.vocabulary(s).modes
+  const opt = conn.protocol.capabilities.modes ? undefined : modeOption(s.configOptions, words)
+  if (!conn.protocol.capabilities.modes && !opt) return
+  const target = nextModeId(s.info, opt ? modesOfOption(opt) : s.modes, words)
   if (!target) return
   try {
-    await conn.peer.request('session/set_mode', { sessionId: s.acpSessionId, modeId: target })
-    if (s.modes) s.modes.currentModeId = target
+    if (opt) {
+      await mgr.pushConfigOption(s, conn, opt.id, target)
+    } else {
+      await conn.protocol.setMode(s.acpSessionId, target)
+      if (s.modes) s.modes.currentModeId = target
+    }
     // The mode chips read `modes.currentModeId`; a start/reattach that lands
     // in a different mode than the last snapshot showed has to say so, or the
     // popup keeps highlighting the mode the session left behind. (claude-code
@@ -514,6 +516,17 @@ export async function setConfigOption(mgr: StartCtx, sessionId: string, configId
     throw e
   }
   s.info.configValues = { ...s.info.configValues, [configId]: value }
+  // In an agent session without modes, its mode-like option *is* the mode:
+  // the pick is what a reattach restores, and it keeps the auto/manual
+  // preference in step — exactly what picking an ACP mode does (`setMode`).
+  const words = mgr.vocabulary(s).modes
+  const modeOpt = conn.protocol.capabilities.modes ? undefined : modeOption(s.configOptions, words)
+  if (modeOpt?.id === configId && typeof value === 'string') {
+    s.info.modeId = value
+    const name = modeOpt.options?.find((o) => o.value === value)?.name ?? ''
+    const auto = autoAllowOfMode({ id: value, name }, words)
+    if (auto !== undefined) s.info.autoAllow = auto
+  }
   // Confirm the change in the timeline. Failures already leave system entries
   // ("could not set …"); a success was only visible as the popup's highlight,
   // which is gone the moment the popup closes — and the switch itself is

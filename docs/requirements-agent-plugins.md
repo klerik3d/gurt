@@ -384,7 +384,8 @@ can import it freely):
   the picker/button label), `clientConfig?` (`{ path, example: { label,
   config, secretEnv? } }`), `instanceHints?` (`{ label, env }` placeholders),
   `seedConfig?` (an `AgentConfig`), `toolTitles?` (regex sources, group 1
-  server, group 2 tool), `modes?` (`{ autoReviewKinds?, bypassWords? }`),
+  server, group 2 tool), `modes?` (`{ autoReviewKinds?, bypassWords?,
+  configOption? }` — the last for ACP v2, §10.8), `acpV2?` (§10.8),
   `limits?` (`{ errors?, replies?, resetStamps? }`, regex sources, compiled
   case-insensitively) and `planWindows?` (`{ labels?, durations?: { match,
   seconds }[], meters?, meterLabels? }`).
@@ -664,3 +665,41 @@ exceptions are:
   (provenance notes) are in the renderer bundle. Harmless — the main halves,
   with OAuth client ids and endpoints, are not — but a later phase that loads
   manifests from files loses them unless the file format keeps notes.
+
+### 10.8 ACP v2 additions
+
+Added with ACP v2 (requirements-acp-v2.md); v1 behaviour is unchanged for
+every kind.
+
+- **`AgentManifest.acpV2?: boolean`** — the *pinned* adapter serves ACP v2
+  (preview). Only then does the session Config tab offer the "ACP v2
+  (preview)" switch for the kind (disabled, with a reason, otherwise), and only
+  then does a start ask for v2 (`acpVersionToAsk`): a v2 pick carried to a kind
+  without the flag starts on v1. Verified against the pinned adapter, same
+  rule as `skillsDir` — a pin bump re-checks it. Set for claude-code
+  (`claude-agent-acp@0.108.1`) and codex (`codex-acp@2.7.0`), with the
+  citations in their manifests.
+- **`ModeVocabulary.configOption?: string`** (`manifest.modes.configOption`) —
+  the `configId` of the config option the adapter keeps its modes in when the
+  agent session has none (v2 has only config options). Its values are matched
+  like modes: gurt's auto/manual choice (`autoAllow`, `modeId`) is put into it
+  at every start and reattach, and picking one of its values keeps
+  `autoAllow` in step. Absent: no mode-like option, and an auto-allowing v2
+  session has gurt answer the agent's permission requests with their allow
+  option itself. claude-code and codex set `'mode'`.
+- **`AgentMainPlugin.usageMeta(meta, prev?)`** — the second argument is new.
+  Without `prev` (v1) a report's `_meta` stands alone, as before. With `prev`
+  (v2) reports patch each other by top-level key (absent = unchanged, `null` =
+  cleared, `meta: null` = all cleared): the hook merges the patch into `prev`
+  (its own previous result, `{ windows: [] }` before the first) and returns
+  the merged state — or `prev` itself when the patch touches nothing it reads,
+  which tells the core nothing changed. The core also calls it once without
+  `prev` for what the report itself says (only a stated refusal marks the
+  running turn). claude-code's `claudeUsageMeta` merges its
+  `_claude/rateLimit` windows field by field.
+
+No new hook was needed for background work, `requires_action`, fork or the
+log fields: they are protocol facts, read the same for every kind. The
+`startMeta` (`sessionMeta`) hook is reused as is — `_meta.claudeCode.options`
+still reaches claude's adapter on v2 `session/new`, `session/resume` and
+`session/fork`.

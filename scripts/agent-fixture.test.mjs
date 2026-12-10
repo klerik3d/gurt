@@ -104,6 +104,7 @@ await bundle({
       export { createPlanUsage } from ${S('src/main/planUsage.ts')}
       export { windowElapsedPercent } from ${S('src/shared/planUsage.ts')}
       export { SessionManager, nextModeId } from ${S('src/main/sessions.ts')}
+      export { decodeSessionUpdate } from ${S('src/main/acpProtocol/index.ts')}
       export { agentVocabulary, isBlanketMode, mcpToolOf } from ${S('src/shared/agentVocabulary.ts')}
       export { firstRunSignIn } from ${S('src/main/firstRun.ts')}
       export { flushSync } from ${S('src/main/log.ts')}
@@ -272,9 +273,12 @@ test('modes, tool titles and limits: the core’s plain words, nobody else’s',
   const bus = m.createBus()
   bus.on('agent.planUsage', () => emitted++)
   const session = { info: { agent: 'fx' } }
-  m.SessionManager.prototype.onSessionUpdate.call(
-    { bySessionId: () => session, agentKinds: new Map([['fx', KIND]]), bus },
+  const u = m.decodeSessionUpdate(
     { sessionId: 's1', update: { sessionUpdate: 'usage_update', used: 1, size: 2, _meta: { '_claude/rateLimit': { status: 'rejected' } } } }
+  )
+  m.SessionManager.prototype.onAgentEvent.call(
+    { bySessionId: () => session, agentKinds: new Map([['fx', KIND]]), bus },
+    u.sessionId, u.event
   )
   assert.equal(emitted, 0)
   assert.deepEqual(session.usage, { used: 1, size: 2 })

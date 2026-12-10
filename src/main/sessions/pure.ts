@@ -6,7 +6,9 @@ import {
   type SessionInfo,
   type SessionRole
 } from '../../shared/types'
-import type { Claim, PendingPrompt, TurnOrigin } from './types'
+import type { AcpProtocol } from '../acpProtocol'
+import type { Bus } from '../bus'
+import type { Claim, PendingPrompt, Session, TurnOrigin } from './types'
 
 /** A signal-killed child reports `code: null`; keep the exit code non-zero and
  *  shell-conventional (128 + signum) so "it died" is never read as "it exited
@@ -97,7 +99,8 @@ export const pendingInfo = (p: PendingPrompt): PendingPromptInfo => ({
 
 /** A tool call that will not change status again. */
 export const isTerminalToolStatus = (status: string | null | undefined): boolean =>
-  status === 'completed' || status === 'failed'
+  // `cancelled` is ACP v2's (a call the user denied, or work a cancel stopped).
+  status === 'completed' || status === 'failed' || status === 'cancelled'
 
 /** True when `title` is still the auto-generated default for `role` — the
  *  bare role name, or role name + index — rather than something the user
@@ -121,6 +124,74 @@ export function assertNotManagerOwned(info: SessionInfo): void {
   if (roleIsManagerOwned(role))
     throw new Error(`this is a ${role} — only ${roleManagerName(role)} creates one, so it cannot be duplicated or recreated`)
 }
+
+/**
+ * ACP v2: the agent is doing work of its own — background work it lists, or
+ * foreground work outside gurt's turn (a cycle it started itself after a
+ * background task; `requires_action`, `unknown` and future states count as
+ * busy, as v2 asks). Such a session is not idle for the auto-stop policy, and
+ * the queue reaper leaves its container alone.
+ */
+export const agentWorking = (s: Pick<Session, 'agentState' | 'background'>): boolean =>
+  (s.agentState !== undefined && s.agentState !== 'idle') || !!s.background?.length
+
+/** Whether the session waits on the user: a permission prompt is open, or the
+ *  agent reports its foreground blocked on the user (v2 `requires_action`,
+ *  past its grace — see `REQUIRES_ACTION_GRACE_MS`). */
+export const awaitingUser = (s: Pick<Session, 'pendingPermissions' | 'agentAwaiting'>): boolean =>
+  s.pendingPermissions.size > 0 || !!s.agentAwaiting
+
+/**
+ * Emit `session.awaiting` when {@link awaitingUser} changed since it was last
+ * emitted: one `true` when the session starts waiting, one `false` when it
+ * stops, whichever of the two causes (prompts, `requires_action`) flips it.
+ * Every place that changes either cause calls this instead of emitting.
+ */
+export function syncAwaiting(bus: Pick<Bus, 'emit'>, s: Session): void {
+  const now = awaitingUser(s)
+  if (now === !!s.awaitingSaid) return
+  s.awaitingSaid = now
+  bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: now })
+}
+
+/** Why an ACP v2 session whose adapter cannot fork is not rewound — shown on
+ *  the disabled Rewind action and returned by the API alike. */
+export const REWIND_NEEDS_FORK =
+  "this agent's ACP v2 adapter cannot fork its session, so it cannot be rewound (Branch still works)"
+
+/** Record the connection the session's agent session now lives on: the ACP
+ *  version it speaks (for the run's log records), and what outlasts it — a
+ *  v2 one without `session.fork` makes the session impossible to rewind (plan
+ *  decision 10), which the UI must know while the agent is asleep too. */
+export function noteConnection(s: Session, protocol: Pick<AcpProtocol, 'version' | 'capabilities'>): void {
+  s.acpSpoken = protocol.version
+  s.forkless = protocol.version === 2 && !protocol.capabilities.fork ? true : undefined
+}
+
+/** The ACP version a session's run speaks, for its log records: the live
+ *  connection's, else the version its agent session was created under. */
+export const acpVersionOf = (s: Pick<Session, 'acpSpoken' | 'acpSessionVersion'>): 1 | 2 =>
+  s.acpSpoken ?? s.acpSessionVersion ?? 1
+
+/** Forget what the agent reported about its own activity (v2): its adapter is
+ *  gone, or the session's agent session was replaced (a rewind). */
+export function dropAgentState(s: Session): void {
+  clearTimeout(s.actionTimer)
+  s.actionTimer = undefined
+  s.agentAwaiting = undefined
+  s.agentState = undefined
+  s.background = undefined
+}
+
+/**
+ * How long a v2 `requires_action` must last before it counts as the session
+ * waiting on the user. The agent reports it for every permission request,
+ * including the ones gurt answers itself at once (its own `complete` tool, an
+ * auto-allow session's): without the grace each of those would flash "waiting
+ * on you" and fire a notification. A request the user has to answer opens a
+ * prompt, which counts at once.
+ */
+export const REQUIRES_ACTION_GRACE_MS = 2000
 
 /** Bound on ACP control-plane calls (initialize, session/new, session/load,
  *  set_config_option): they answer in seconds when the adapter is healthy, and

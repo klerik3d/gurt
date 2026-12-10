@@ -122,6 +122,22 @@ export function createPlanUsage(bus: Bus, deps: PlanUsageDeps): PlanUsageStore {
     bus.emit('usage.changed', undefined)
   })
 
+  // A session's live reports were cleared: withdraw what they had put here,
+  // part by part, where it is still theirs (unchanged since). A poll's
+  // windows, or a refusal another source set, stay.
+  bus.on('agent.planUsageCleared', ({ agent, windows, overage, rejectedUntil }) => {
+    const prev = cache.get(agent)
+    if (!prev) return
+    const next: Partial<PlanUsage> = {}
+    const ours = windows.length > 0 && JSON.stringify(prev.windows) === JSON.stringify(windows)
+    if (ours) Object.assign(next, { windows: [], fetchedAt: undefined })
+    if (ours && overage !== undefined && prev.overage === overage) next.overage = undefined
+    if (rejectedUntil && prev.rejectedUntil === rejectedUntil) next.rejectedUntil = undefined
+    if (!Object.keys(next).length) return
+    patch(agent, next)
+    bus.emit('usage.changed', undefined)
+  })
+
   // A turn the limit detector claimed: the account refused, whatever the
   // windows last said. The session manager has already settled on `until`.
   bus.on('agent.limited', ({ agent, until }) => {

@@ -718,11 +718,18 @@ export interface SessionInfo {
    *  `autoAllow` says only auto-or-manual, and deriving a mode from that bool
    *  is guesswork over an agent-defined list — it cannot tell claude-code's
    *  "Accept edits" from its "Auto". So the pick itself is persisted and
-   *  restored verbatim on every `session/new`/`session/load`; the derivation
+   *  restored verbatim on every `session/new`/`session/load` (in an ACP v2
+   *  session, which has no modes: the value of its mode-like config option,
+   *  `ModeVocabulary.configOption`); the derivation
    *  is only the fallback for a session that has never chosen one (or whose
    *  agent no longer offers it). Cleared when the draft's auto/manual chip is
    *  set again — that is the user re-choosing at the coarser level. */
   modeId?: string | undefined
+  /** The ACP version picked for this session ("ACP v2 (preview)" on its
+   *  Config tab, offered for kinds whose manifest sets `acpV2`). Absent = 1.
+   *  Editable only while a draft, fixed at start; copies carry it. The
+   *  version actually negotiated is the session's `acpSessionVersion`. */
+  acpVersion?: 1 | 2
   state: SessionState
   /** MCP servers to attach when this session starts (empty/undefined = none). */
   mcp?: McpSelection[]
@@ -901,7 +908,8 @@ export interface ChatText {
   text: string
   /** The adapter's `messageId` for an agent message — what a native
    *  `session/fork` names as its fork point on a rewind. Absent when the
-   *  adapter sends none. */
+   *  adapter sends none. ACP v2 keys a thought by one too (its updates find
+   *  their entry by it). */
   acpMessageId?: string
   /** A user message's logical turn (`SettledTurn.turnId`, executor and
    *  reviewer only): what `SessionsPort.userPrompts`/`checkpointBefore` key on. */
@@ -950,9 +958,11 @@ export interface ChatPermission {
   options: PermissionOption[]
   /** optionId picked by the user (or 'auto'/'cancelled'). */
   chosen?: string
-  /** What exactly is being confirmed, rendered by the host — set on gurt's own
-   *  confirmations (an operator's `apply_held`, docs/requirements-session-
-   *  operator.md §4.3), never on an agent's ACP permission request. */
+  /** What exactly is being confirmed, shown as text under the title: on
+   *  gurt's own confirmations (an operator's `apply_held`, docs/requirements-
+   *  session-operator.md §4.3) the host's account of it; on an ACP v2 request
+   *  what the agent names as its subject (the command and its cwd, or the
+   *  tool call) and why it asks. Never on a v1 request. */
   detail?: string
 }
 
@@ -978,7 +988,7 @@ export type SessionLogRecord =
       seq: number
       type: 'patch'
       id: number
-      patch: { status?: string; title?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
+      patch: { status?: string; title?: string; toolKind?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
     }
   /** Rewind: every entry with an id above `afterId` is dropped from the fold.
    *  The file stays append-only — the rewound tail is still on disk, and later
@@ -1194,9 +1204,31 @@ export interface SessionSnapshot {
   logSeq: number
   /** Agent is processing a prompt right now. */
   busy: boolean
-  /** `session/load` in flight — the UI shows a live "resuming" indicator. */
+  /** A resume in flight (ACP v1 `session/load`, v2 `session/resume`) — the
+   *  UI shows a live "resuming" indicator. */
   resuming?: boolean | undefined
+  /** The ACP version the session's agent session speaks, as negotiated —
+   *  `2` when it runs on ACP v2, absent for v1 (a v2 pick the adapter refused
+   *  included). */
+  acpSessionVersion?: 2 | undefined
+  /** Why this session cannot be rewound, when the reason is its agent: an
+   *  ACP v2 agent session whose adapter does not advertise fork (plan
+   *  decision 10 — no emulation). Absent: rewind is up to the usual checks. */
+  rewindUnavailable?: string | undefined
+  /** ACP v2: how many pieces of background work the agent reports running
+   *  (terminals, detached tool calls and subagents). Absent: none, or the
+   *  agent reports none. While any runs the session is not idle (auto-stop). */
+  backgroundWork?: number | undefined
+  /** ACP v2: the agent is doing work of its own outside gurt's turns — the
+   *  background work above, or a foreground cycle it started itself
+   *  (`running`, `requires_action`, `unknown`). The session is not idle, and
+   *  Stop (Esc) applies to it. Absent: nothing of the kind. */
+  agentWorking?: true | undefined
   modes?: SessionModes | undefined
+  /** The agent session has no modes (ACP v2, or a draft that will start on
+   *  it): no mode picker, and its mode-like state is one of its
+   *  `configOptions` (`category: 'mode'`), shown like the others. */
+  modeless?: true | undefined
   plan?: PlanEntry[] | undefined
   commands?: CommandInfo[] | undefined
   /** Live agent-reported config selectors (model, effort, …). */
@@ -1255,6 +1287,12 @@ export interface PersistedSession {
   pending?: PersistedPrompt[] | undefined
   info: SessionInfo
   acpSessionId?: string | undefined
+  /** The ACP version `acpSessionId` was created under, as negotiated (not the
+   *  pick, `info.acpVersion`). Absent = 1. */
+  acpSessionVersion?: 2 | undefined
+  /** ACP v2 only: the agent session's last connection did not advertise
+   *  `session.fork`, so the session cannot be rewound. */
+  acpForkless?: true | undefined
   /** Rewound conversation owed to the agent ahead of its next prompt. */
   preface?: string | undefined
   /** Latest change proposal (outcome=changes) submitted via `complete`; last one wins. */

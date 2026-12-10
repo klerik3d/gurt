@@ -45,7 +45,8 @@ await bundle({
       `    return Sessions.prototype.withLimit.apply(manager, args)`,
       `  }`,
       `}`,
-      `export { createBus } from ${S('src/main/bus.ts')}`
+      `export { createBus } from ${S('src/main/bus.ts')}`,
+      `export { decodeSessionUpdate } from ${S('src/main/acpProtocol/index.ts')}`
     ].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
@@ -54,7 +55,7 @@ await bundle({
   outfile
 })
 
-const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, cleanHoldPercent, cleanSessionCap, holdThreshold, LIMIT_DEFAULT_PERCENT, SessionManager, isOauthToken, tightest, createPlanUsage, createBus } = await import(
+const { parseCodexPlanWindows, windowElapsedPercent, parsePlanWindows, parseClaudeRateLimit, parseClaudeRateLimitState, parseOverage, planHold, cleanHoldPercent, cleanSessionCap, holdThreshold, LIMIT_DEFAULT_PERCENT, SessionManager, isOauthToken, tightest, createPlanUsage, createBus, decodeSessionUpdate } = await import(
   pathToFileURL(outfile).href
 )
 
@@ -341,11 +342,14 @@ test('ACP usage metadata reaches dashboard cache with a token and no profile pol
     agentKinds: new Map([['work', 'claude-code']]),
     bus
   }
-  const update = (metadata) => SessionManager.prototype.onSessionUpdate.call(manager, {
-    sessionId: 's1', update: {
-      sessionUpdate: 'usage_update', used: 100, size: 200000, _meta: metadata
-    }
-  })
+  const update = (metadata) => {
+    const u = decodeSessionUpdate({
+      sessionId: 's1', update: {
+        sessionUpdate: 'usage_update', used: 100, size: 200000, _meta: metadata
+      }
+    })
+    SessionManager.prototype.onAgentEvent.call(manager, u.sessionId, u.event)
+  }
   update({ '_claude/rateLimit': LIVE_LIMIT })
   const first = (await store.get()).work
   assert.deepEqual(first.windows.map((w) => w.utilization), [70, 41])
@@ -639,4 +643,33 @@ test('a refused live event or a limit-worded error is a limit hit', () => {
   assert.ok(detect({ entries: [], turnRejected: true }).limit)
   assert.ok(detect({ entries: [] }, { threw: true }, 'Error: rate_limit_error: usage limit reached').limit)
   assert.equal(detect({ entries: [] }, { threw: true }, 'ECONNRESET').limit, undefined)
+})
+
+test('a cleared live report (ACP v2 null) withdraws what it put in the store, not what others did since', async () => {
+  const bus = createBus()
+  const store = createPlanUsage(bus, {
+    agents: async () => AGENTS,
+    credentials: async () => CREDS,
+    fetchImpl: async () => assert.fail('no poll')
+  })
+  const refused = { ...parseClaudeRateLimitState({ ...LIVE_LIMIT, status: 'rejected' }) }
+  assert.ok(refused.rejectedUntil)
+  bus.emit('agent.planUsage', { agent: 'work', ...refused })
+  let work = (await store.get()).work
+  assert.equal(work.rejectedUntil, refused.rejectedUntil)
+  assert.ok(work.windows.length)
+  bus.emit('agent.planUsageCleared', { agent: 'work', ...refused })
+  work = (await store.get()).work
+  assert.deepEqual(work.windows, [], 'its windows are gone')
+  assert.equal(work.rejectedUntil, undefined, 'its refusal no longer holds work')
+  assert.equal(work.fetchedAt, undefined)
+
+  // A refusal the limit detector set since, and windows replaced since, stay.
+  bus.emit('agent.planUsage', { agent: 'work', ...refused })
+  bus.emit('agent.limited', { agent: 'work', until: '2030-01-01T00:00:00.000Z' })
+  bus.emit('agent.planUsage', { agent: 'work', windows: parseClaudeRateLimit({ rateLimitType: 'five_hour', utilization: 0.1 }) })
+  bus.emit('agent.planUsageCleared', { agent: 'work', ...refused })
+  work = (await store.get()).work
+  assert.equal(work.rejectedUntil, '2030-01-01T00:00:00.000Z')
+  assert.deepEqual(work.windows.map((w) => w.id), ['five_hour'])
 })

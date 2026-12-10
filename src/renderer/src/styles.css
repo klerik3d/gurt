@@ -1515,7 +1515,7 @@ textarea.input {
   color: var(--faint);
   cursor: pointer;
 }
-.msg-action:hover {
+.msg-action:hover:not(:disabled) {
   color: var(--accent);
 }
 .msg-sys {

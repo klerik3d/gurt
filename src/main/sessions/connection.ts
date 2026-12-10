@@ -5,8 +5,14 @@ import type {
   ChatEntryBase,
   SessionInfo
 } from '../../shared/types'
-import { INITIALIZE_RESULT, SESSION_LOAD_RESULT } from '../acp'
-import { createAcpClient } from '../acpClient'
+import {
+  RespawnAsV1,
+  createProtocol,
+  type AgentEvent,
+  type PermissionAnswer,
+  type PermissionRequest
+} from '../acpProtocol'
+import { createAcpClient, type AcpClient } from '../acpClient'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
 import { JsonRpcPeer } from '../jsonrpc'
@@ -15,7 +21,7 @@ import { scopeKeeper } from '../oauth/keeper'
 import type { PiiMask } from '../pii'
 import { lineBuffer, spawnAcpAdapter, spawnInContainer } from '../provision'
 import { normalizeConfigOptions, normalizeModes } from './modes'
-import { ACP_REQUEST_TIMEOUT_MS, adapterExitCode } from './pure'
+import { adapterExitCode, agentWorking, dropAgentState, noteConnection, syncAwaiting } from './pure'
 import type { Connection, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
@@ -42,12 +48,25 @@ export interface ConnectionCtx {
   readonly events: SessionEvents
   readonly mask: PiiMask
   maskEnabled(): boolean
-  onPermission(params: unknown): unknown
-  onSessionUpdate(params: unknown): void
+  onAgentEvent(acpSessionId: string, event: AgentEvent): void
+  onPermission(req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer>
   push(s: Session, entry: ChatEntryBase): ChatEntry
   repoConflict(s: Session): { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string } | undefined
   readonly sessions: Map<string, Session>
   startMeta(agent: AgentManifest, configValues: Record<string, string | boolean> | undefined): Record<string, unknown> | undefined
+}
+
+/**
+ * The ACP version to ask the session's adapter for. Starting, it is the
+ * session's pick (`SessionInfo.acpVersion`) — v2 only for a kind whose
+ * manifest sets `acpV2`, so a pick carried over to a kind without it starts
+ * as v1. Otherwise the session is reattaching to its agent session, and asks
+ * for the version that session was created under (`acpSessionVersion`): a
+ * session that fell back to v1 at its start resumes as v1, never as v2.
+ */
+export function acpVersionToAsk(s: Session, agent: Pick<AgentManifest, 'acpV2'>): 1 | 2 {
+  if (s.info.state !== 'starting' && s.acpSessionId) return s.acpSessionVersion ?? 1
+  return s.info.acpVersion === 2 && agent.acpV2 ? 2 : 1
 }
 
 /**
@@ -61,7 +80,8 @@ export interface ConnectionCtx {
 export function connection(mgr: ConnectionCtx, s: Session, ctx: LaunchContext): Promise<Connection> {
   const key = s.info.id
   const cached = mgr.connections.get(key)
-  if (cached && cached.containerId === ctx.containerId) return Promise.resolve(cached)
+  if (cached && cached.containerId === ctx.containerId && cached.asked === acpVersionToAsk(s, ctx.agent))
+    return Promise.resolve(cached)
   const inflight = mgr.connectsInFlight.get(key)
   if (inflight) return inflight
   const p = mgr.connectionUncoalesced(s, ctx)
@@ -72,9 +92,31 @@ export function connection(mgr: ConnectionCtx, s: Session, ctx: LaunchContext): 
 
 export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx: LaunchContext): Promise<Connection> {
   const key = s.info.id
+  const asked = acpVersionToAsk(s, ctx.agent)
   const existing = mgr.connections.get(key)
-  if (existing && existing.containerId === ctx.containerId) return existing
-  if (existing) mgr.connections.delete(key)
+  if (existing && existing.containerId === ctx.containerId && existing.asked === asked) return existing
+  if (existing) {
+    mgr.connections.delete(key)
+    // Same container, other version: a draft whose start failed after its
+    // adapter came up, restarted with the other pick. That adapter speaks the
+    // old version, and nothing else holds it.
+    if (existing.containerId === ctx.containerId) {
+      existing.expectedExit = true
+      existing.superseded = true
+      existing.kill()
+    }
+  }
+  return openConnection(mgr, s, ctx, asked)
+}
+
+/** Spawn the adapter and run `initialize`, asking for `asked`. `fallback`: the
+ *  reason a v2 connection was already refused, when this is its v1 respawn. */
+async function openConnection(mgr: ConnectionCtx,
+  s: Session,
+  ctx: LaunchContext,
+  asked: 1 | 2,
+  fallback?: string): Promise<Connection> {
+  const key = s.info.id
 
   const child = spawnAcpAdapter(
     ctx.exec,
@@ -115,17 +157,52 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     (err) => log.error('internal.fail', { site: 'agent-process', s: key, pid: child.pid, err }),
     key
   )
+  // The client methods — only for a session that masks, and only in ACP v1
+  // (v2 has none). Advertising them is what makes an agent route its file
+  // access and commands through gurt, where the PII barrier can reach them
+  // (docs/requirements-pii-mask.md §9); a session that does not mask keeps
+  // its agent doing both for itself, exactly as before. The protocol builds
+  // them when it speaks v1 — at once when asked for v1, after a fallback when
+  // asked for v2 — and installs (and advertises) them.
+  // A v1 connection builds them while `conn` below is still being built, a
+  // fallback later: either way they end up on `conn.client`, which the close
+  // handler disposes.
+  const slot: { conn?: Connection; early?: AcpClient } = {}
+  const makeClient = (): AcpClient | undefined => {
+    if (!mgr.maskEnabled()) return undefined
+    const client = createAcpClient({
+      session: key,
+      agent: ctx.agent.id,
+      cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder,
+      exec: (argv, env) => spawnInContainer(ctx.exec, argv, env),
+      encode: (text) => mgr.mask.encode(key, text),
+      reveal: (text) => mgr.mask.decode(key, text)
+    })
+    if (slot.conn) slot.conn.client = client
+    else slot.early = client
+    return client
+  }
   // Built now (not after `initialize` resolves) so the close handler below —
   // which can fire before `initialize` ever comes back — closes over the
   // same object `detach()` marks, rather than reading a variable that may
   // not be assigned yet.
   const conn: Connection = {
-    peer,
+    protocol: createProtocol(
+      peer,
+      {
+        onEvent: (acpSessionId, event) => mgr.onAgentEvent(acpSessionId, event),
+        onPermission: (req) => mgr.onPermission(req)
+      },
+      { version: asked, makeClient }
+    ),
+    asked,
     sessionId: key,
     containerId: ctx.containerId,
     agent: ctx.agent.id,
     kill: () => child.kill()
   }
+  if (slot.early) conn.client = slot.early
+  slot.conn = conn
   child.on('close', (code, signal) => {
     // The last line is often the one that explains the exit — an unterminated
     // remainder must not be dropped just because no further '\n' is coming.
@@ -140,33 +217,41 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     })
     // Only clear the slot if it still holds *this* process — a replaced
     // container's adapter must not evict its successor on its way out.
-    if (mgr.connections.get(key)?.peer === peer) mgr.connections.delete(key)
+    const current = mgr.connections.get(key)
+    if (current === conn) mgr.connections.delete(key)
     conn.client?.dispose()
+    // Every turn still waiting ends here (v1's in-flight `session/prompt`
+    // also rejects with the peer — whichever comes first ends it, once).
+    conn.protocol.close(new Error('agent process exited'))
+    // An adapter another one replaced (a v2 probe that made way for a v1
+    // respawn, one of the other version, or one a newer connection already
+    // took over from) may exit late: the session's state is its successor's,
+    // and nothing of it ended here.
+    if (conn.superseded || (current !== undefined && current !== conn)) return
     const expected = conn.expectedExit === true
     const dead = mgr.sessions.get(key)
     // Captured before anything below resets it — "was this session doing
     // something" at the moment the adapter actually died, for §2's "while
     // running/waiting" rule (an idle session's container going down
     // out-of-band is not a crash mid-work).
-    const wasLive = !!dead && (dead.busy || dead.pendingPermissions.size > 0)
+    const wasLive = !!dead && (dead.busy || dead.pendingPermissions.size > 0 || agentWorking(dead))
     if (dead) {
       dead.attached = false
-      const wasAwaiting = dead.pendingPermissions.size > 0
       for (const resolve of dead.pendingPermissions.values())
-        resolve({ outcome: { outcome: 'cancelled' } })
+        resolve({ outcome: 'cancelled' })
       dead.pendingPermissions.clear()
-      if (wasAwaiting)
-        mgr.bus.emit('session.awaiting', {
-          sessionId: dead.info.id,
-          ref: dead.ref,
-          awaiting: false
-        })
+      dead.permissionCalls = undefined
+      // Whatever the agent was doing on its own went with it (v2); the
+      // `session.adapterExited` below re-runs the idle policy.
+      dropAgentState(dead)
+      syncAwaiting(mgr.bus, dead)
       if (dead.busy) {
         dead.busy = false
         mgr.push(dead, { kind: 'system', text: 'agent process exited' })
       }
-      // The in-flight `session/prompt` of a busy session rejects with the peer,
-      // so its runPrompt still emits the `session.turn` ended the idle policy needs.
+      // The turn in flight of a busy session ends with the adapter (the
+      // protocol's "turn ended" signal, as an error), so its runPrompt still
+      // emits the `session.turn` ended the idle policy needs.
       // The adapter is what makes a session live: its exit ends this run, and
       // the record carries the run's shape (turns, wall time, how it died).
       log.info('session.end', {
@@ -174,7 +259,9 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
         turns: dead.turns,
         ms: dead.startedAt ? Date.now() - dead.startedAt : ms,
         stopReason: dead.lastStopReason,
-        exitCode: adapterExitCode(code, signal)
+        exitCode: adapterExitCode(code, signal),
+        // The ACP version the connection negotiated (the pick is on the record).
+        acp: conn.protocol.version
       })
     }
     // Covers a session that was NOT busy: the auto-stop policy re-evaluates it
@@ -182,56 +269,24 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     mgr.bus.emit('session.adapterExited', { sessionId: key, expected, wasLive })
   })
 
-  peer.onNotification('session/update', (params) => mgr.onSessionUpdate(params))
-  peer.onRequest('session/request_permission', (params) => mgr.onPermission(params))
-
-  // The client methods — only for a session that masks. Advertising them is
-  // what makes an agent route its file access and commands through gurt, where
-  // the PII barrier can reach them (docs/requirements-pii-mask.md §9); a
-  // session that does not mask keeps its agent doing both for itself, exactly
-  // as before.
-  const barrier = mgr.maskEnabled()
-  if (barrier) {
-    conn.client = createAcpClient({
-      session: key,
-      agent: ctx.agent.id,
-      cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder,
-      exec: (argv, env) => spawnInContainer(ctx.exec, argv, env),
-      encode: (text) => mgr.mask.encode(key, text),
-      reveal: (text) => mgr.mask.decode(key, text)
-    })
-    for (const [method, handler] of Object.entries(conn.client.handlers))
-      peer.onRequest(method, handler)
-  }
-
-  let init
   try {
-    init = await peer.request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: barrier, writeTextFile: barrier },
-          terminal: barrier,
-          // Opt in to boolean config options so agents may expose native toggles
-          // (e.g. Claude's "Fast mode") instead of degrading them to a select.
-          session: { configOptions: { boolean: {} } }
-        }
-      },
-      INITIALIZE_RESULT,
-      { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-    )
+    await conn.protocol.initialize()
   } catch (e) {
     // The process is up but never became an ACP peer (hung, or spoke garbage)
     // — it would outlive this failed connect as an orphan inside the
     // container. Its exit is expected: this kill *is* the cleanup.
     conn.expectedExit = true
+    // It answered v1 to our v2, but would not take v1's own `initialize` on
+    // the same connection: a new one, asked for v1 from the start. The probe
+    // is superseded before it is killed, so its exit, however late, leaves
+    // the session to the new one.
+    const respawn = e instanceof RespawnAsV1 && asked === 2
+    if (respawn) conn.superseded = true
     conn.kill()
+    if (respawn) return openConnection(mgr, s, ctx, 1, e.reason)
     throw e
   }
 
-  conn.promptCapabilities = init.agentCapabilities?.promptCapabilities
-  conn.canFork = init.agentCapabilities?.sessionCapabilities?.fork != null
   // The session may have been deleted while the adapter was coming up. Its
   // `detach` found no connection to kill (this one did not exist yet), so
   // this process is the one thing that would outlive it — and caching it
@@ -242,11 +297,18 @@ export async function connectionUncoalesced(mgr: ConnectionCtx, s: Session, ctx:
     throw new Error('session no longer exists')
   }
   mgr.connections.set(key, conn)
+  // The session asked for ACP v2 and the adapter said no: it carries on in v1,
+  // and says so once, where the user reads what happened to it.
+  const refused = fallback ?? conn.protocol.fallback
+  if (refused) {
+    log.info('acp.fallback', { s: key, agent: ctx.agent.id, acp: conn.protocol.version })
+    mgr.push(s, { kind: 'system', text: `ACP v2 is not available (${refused}) — this session speaks ACP v1.` })
+  }
   mgr.cacheAgentConfig(s)
   return conn
 }
 
-/** Reconnect a session: spawn the adapter if needed and session/load.
+/** Reconnect a session: spawn the adapter if needed and resume its agent session.
  *  Concurrent callers share one in-flight attach — a prompt and a config
  *  change on a detached session would otherwise both `session/load`. */
 export function attach(mgr: ConnectionCtx, s: Session): Promise<Connection> {
@@ -299,20 +361,17 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
         // the pin, and the next `session/set_config_option` for it is
         // rejected as an invalid value.
         const meta = mgr.startMeta(ctx.agent, s.info.configValues)
-        const result = await conn.peer.request(
-          'session/load',
-          {
-            sessionId: s.acpSessionId,
-            cwd: ctx.remoteWorkspaceFolder,
-            mcpServers,
-            ...(meta ? { _meta: meta } : {})
-          },
-          SESSION_LOAD_RESULT,
-          { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-        )
+        if (conn.protocol.capabilities.resumeReplays) s.replaying = true
+        const result = await conn.protocol.resumeSession(s.acpSessionId, {
+          cwd: ctx.remoteWorkspaceFolder,
+          mcpServers,
+          meta
+        })
         s.modes = normalizeModes(result.modes) ?? s.modes
         s.configOptions =
           normalizeConfigOptions(result.configOptions, ctx.agent.id) ?? s.configOptions
+        s.commands = result.commands ?? s.commands
+        noteConnection(s, conn.protocol)
         s.attached = true
         // Same reconciliation a start does, for picks `_meta` above can't
         // carry (e.g. fast mode): a resumed adapter otherwise comes back on
@@ -332,6 +391,7 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
     }
     return conn
   } finally {
+    s.replaying = undefined
     if (resuming) {
       s.loading = false
       mgr.bus.emit('session.changed', { sessionId: s.info.id })

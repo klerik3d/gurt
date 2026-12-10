@@ -10,36 +10,32 @@ import {
   type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
-  type PermissionOption,
   type RepoMode,
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
-import {
-  COMMANDS_UPDATE,
-  CONFIG_OPTION_UPDATE,
-  MODE_UPDATE,
-  PERMISSION_REQUEST,
-  PLAN_UPDATE,
-  SESSION_UPDATE,
-  TEXT_CHUNK,
-  TOOL_CALL,
-  USAGE_UPDATE,
-  parseOrDrop,
-  type AcpToolContent
-} from '../acp'
+import type { LivePlanState } from '../../shared/agentPlugin'
+import type { AcpToolContent } from '../acp'
+import type { AgentEvent, BackgroundWork, PermissionAnswer, PermissionRequest } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
 import { logPhase } from '../provision'
-import { normalizeConfigOptions } from './modes'
-import { isTerminalToolStatus, roleSettlesTurns } from './pure'
+import { modeOption, normalizeConfigOptions } from './modes'
+import {
+  agentWorking,
+  isTerminalToolStatus,
+  REQUIRES_ACTION_GRACE_MS,
+  roleSettlesTurns,
+  syncAwaiting
+} from './pure'
 import { assertProposalFits, contractToolFor } from './turnContract'
 import type { RpmTools } from '../../rpm/main'
 import type { NewLogRecord, Session, SessionEvents } from './types'
 
-// What the agent says back: ACP `session/update` notifications and permission
-// requests, and the calls its `gurt` tools make into the host (`complete`, ...).
+// What the agent says back: session events and permission requests (decoded by
+// the connection's protocol, `../acpProtocol`), and the calls its `gurt`
+// tools make into the host (`complete`, ...).
 
 /** What agentEvents.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
@@ -83,34 +79,36 @@ export function toolDetail(content: AcpToolContent | undefined): string | undefi
 }
 
 /**
- * A `session/update` notification. The envelope says which session and which
- * variant; each variant parses its own payload, so an adapter that changes
- * the shape of one update (or sends one gurt has never heard of) costs that
- * update only — the timeline around it keeps flowing.
+ * What the agent says about a session (`AgentEvent`, decoded by the
+ * connection's protocol). A variant the protocol could not read, or one gurt
+ * does not handle, arrives as `other`: it still counts as the agent speaking.
  */
-export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
-  const p = parseOrDrop(SESSION_UPDATE, params, 'session/update')
-  if (!p?.update) return
-  const s = mgr.bySessionId(p.sessionId)
-  if (!s || s.loading) return
+export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: AgentEvent): void {
+  const s = mgr.bySessionId(acpSessionId)
+  if (!s) return
+  // The end of a history replay a resume asked for (v2): what follows is live.
+  // (gurt asks for none today — a v2 resume has no replay to drop.)
+  if (ev.type === 'replay_complete') {
+    s.replaying = undefined
+    return
+  }
+  // A v1 `session/load` replays the history gurt already has.
+  if (s.replaying) return
   if (s.startTiming?.promptSent) {
     logPhase(s.info.id, 'start-to-first-update', Date.now() - s.startTiming.since)
     s.startTiming = undefined
   }
-  const raw = p.update
-  switch (raw.sessionUpdate) {
-    case 'agent_message_chunk':
-    case 'agent_thought_chunk': {
-      const u = parseOrDrop(TEXT_CHUNK, raw, raw.sessionUpdate)
-      const kind = raw.sessionUpdate === 'agent_message_chunk' ? 'agent' : 'thought'
-      const received = u?.content?.type === 'text' ? (u.content.text ?? '') : ''
+  switch (ev.type) {
+    case 'message_chunk': {
+      const kind = ev.kind
+      const received = ev.text
       if (!received) return
       // Inbound text goes onto the timeline exactly as the agent wrote it,
       // tokens included: a token split across two chunks is whole again in the
       // accumulated entry, and the chat view reveals it at render time.
       const text = received
       const last = s.entries[s.entries.length - 1]
-      const messageId = kind === 'agent' && u?.messageId ? u.messageId : undefined
+      const messageId = kind === 'agent' && ev.messageId ? ev.messageId : undefined
       // A new message id starts a new entry, so each entry names exactly one
       // fork point; chunks without ids (or of one message) still merge.
       if (last && last.kind === kind && (!messageId || messageId === last.acpMessageId)) {
@@ -120,9 +118,103 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       }
       break
     }
+    case 'message': {
+      // v2: one message of `kind` per id; a thought and a message may share one.
+      const entry = findLast(s, (e) => e.kind === ev.kind && e.acpMessageId === ev.messageId)
+      if (entry && 'text' in entry) {
+        if (!ev.replace) {
+          if (ev.text) mgr.append(s, { type: 'append', id: entry.id, text: ev.text, at: Date.now() })
+        } else if (ev.text !== entry.text) {
+          // Re-delivering the entry replaces it in the fold (applyLog).
+          mgr.append(s, { type: 'entry', entry: { ...entry, text: ev.text, endAt: Date.now() } })
+        }
+      } else if (ev.text) {
+        mgr.push(s, { kind: ev.kind, text: ev.text, acpMessageId: ev.messageId })
+      }
+      break
+    }
+    case 'tool_upsert': {
+      // v2 defaults: an unset title shows as the generic one, kind `other`,
+      // status `pending` — what `null` resets a field to.
+      const u = ev
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      const detail = u.content !== undefined ? (mgr.toolDetail(u.content) ?? '') : undefined
+      const status = u.status === null ? 'pending' : u.status
+      const kind = u.kind === null ? 'other' : u.kind
+      if (entry && entry.kind === 'tool') {
+        const title = u.title === null ? (kind ?? entry.toolKind ?? 'tool call') : u.title
+        mgr.append(s, {
+          type: 'patch',
+          id: entry.id,
+          patch: {
+            ...(status ? { status } : {}),
+            ...(title ? { title } : {}),
+            ...(kind ? { toolKind: kind } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+            ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
+          }
+        })
+      } else {
+        mgr.push(s, {
+          kind: 'tool',
+          toolCallId: u.toolCallId,
+          title: u.title ?? kind ?? 'tool call',
+          status: status ?? 'pending',
+          ...(kind ? { toolKind: kind } : {}),
+          ...(detail ? { detail } : {}),
+          ...(isTerminalToolStatus(status) ? { endAt: Date.now() } : {})
+        })
+      }
+      break
+    }
+    case 'tool_content': {
+      const u = ev
+      const more = mgr.toolDetail(u.content)
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      if (entry && entry.kind === 'tool') {
+        if (!more) break
+        // Text continuing text joins it; anything else starts a new line.
+        const sep = entry.detail && !u.joinsPrevious ? '\n' : ''
+        const detail = `${entry.detail ?? ''}${sep}${more}`
+        mgr.append(s, { type: 'patch', id: entry.id, patch: { detail: detail.slice(0, TOOL_DETAIL_MAX) } })
+      } else {
+        // A chunk may come before the call's first update: it creates it.
+        mgr.push(s, { kind: 'tool', toolCallId: u.toolCallId, title: 'tool call', status: 'pending', ...(more ? { detail: more } : {}) })
+      }
+      break
+    }
+    case 'subagent': {
+      // No subagent view yet: one visible placeholder per child, so its work
+      // is never silently gone from the timeline.
+      const u = ev
+      const toolCallId = `subagent:${u.childSessionId}`
+      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === toolCallId)
+      const status = u.state ? subagentStatus(u.state) : undefined
+      if (entry && entry.kind === 'tool') {
+        const title = u.title ? subagentTitle(u.title) : undefined
+        if ((title && title !== entry.title) || (status && status !== entry.status))
+          mgr.append(s, {
+            type: 'patch',
+            id: entry.id,
+            patch: {
+              ...(title ? { title } : {}),
+              ...(status ? { status } : {}),
+              ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
+            }
+          })
+      } else {
+        mgr.push(s, {
+          kind: 'tool',
+          toolCallId,
+          title: subagentTitle(u.title),
+          status: status ?? 'in_progress',
+          toolKind: 'subagent'
+        })
+      }
+      break
+    }
     case 'tool_call': {
-      const u = parseOrDrop(TOOL_CALL, raw, 'tool_call')
-      if (!u) return
+      const u = ev
       const detail = mgr.toolDetail(u.content)
       mgr.push(s, {
         kind: 'tool',
@@ -136,8 +228,7 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     case 'tool_call_update': {
-      const u = parseOrDrop(TOOL_CALL, raw, 'tool_call_update')
-      if (!u) return
+      const u = ev
       const entry = s.entries.find((e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
       if (entry && entry.kind === 'tool') {
         const detail = mgr.toolDetail(u.content)
@@ -155,101 +246,242 @@ export function onSessionUpdate(mgr: AgentEventsCtx, params: unknown): void {
       break
     }
     case 'plan': {
-      const u = parseOrDrop(PLAN_UPDATE, raw, 'plan')
-      if (!u) return
-      s.plan = u.entries.map((e) => ({
-        content: e.content,
-        ...(e.priority ? { priority: e.priority } : {}),
-        status: e.status
-      }))
+      s.plan = ev.entries
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'available_commands_update': {
-      const u = parseOrDrop(COMMANDS_UPDATE, raw, 'available_commands_update')
-      if (!u) return
-      s.commands = u.availableCommands.map((c) => ({
-        name: c.name,
-        ...(c.description ? { description: c.description } : {})
-      }))
+    case 'commands': {
+      s.commands = ev.commands
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'current_mode_update': {
-      const u = parseOrDrop(MODE_UPDATE, raw, 'current_mode_update')
-      if (!u) return
-      if (s.modes) s.modes.currentModeId = u.currentModeId
-      else s.modes = { currentModeId: u.currentModeId, availableModes: [] }
+    case 'mode': {
+      if (s.modes) s.modes.currentModeId = ev.currentModeId
+      else s.modes = { currentModeId: ev.currentModeId, availableModes: [] }
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'config_option_update': {
-      const u = parseOrDrop(CONFIG_OPTION_UPDATE, raw, 'config_option_update')
-      if (!u) return
+    case 'config_options': {
       s.configOptions =
-        normalizeConfigOptions(u.configOptions, mgr.agentKinds.get(s.info.agent ?? '')) ??
+        normalizeConfigOptions(ev.configOptions, mgr.agentKinds.get(s.info.agent ?? '')) ??
         s.configOptions
       mgr.cacheAgentConfig(s)
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
-    case 'usage_update': {
-      const u = parseOrDrop(USAGE_UPDATE, raw, 'usage_update')
-      if (!u) return
+    case 'usage': {
+      const u = ev
       const agent = s.info.agent
       const usageMeta = agent ? agentMain(mgr.agentKinds.get(agent))?.usageMeta : undefined
       if (agent && usageMeta) {
-        // Plan state some adapters attach to their usage reports.
-        const state = usageMeta(u._meta ?? undefined)
-        if (state.rejected && s.busy) s.turnRejected = true
-        if (state.windows.length || state.overage !== undefined || state.rejected !== undefined)
-          mgr.bus.emit('agent.planUsage', { agent, ...state })
+        // Plan state some adapters attach to their usage reports. Where the
+        // reports patch each other (v2), the plugin merges this one into what
+        // the session's earlier ones said; returning that state unchanged
+        // means the patch said nothing about the plan — nothing to act on.
+        const prev = u.metaPatch ? (s.planState ?? { windows: [] }) : undefined
+        const state = usageMeta(u.metaPatch ? u.meta : (u.meta ?? undefined), prev)
+        // What this report itself says, read on its own: only a refusal it
+        // states is this turn's — the merged state keeps an earlier turn's.
+        const own = u.metaPatch ? usageMeta(u.meta, undefined) : state
+        if (u.metaPatch) s.planState = state
+        // A report stating a refusal marks the turn even when the merged
+        // state already held one (the same refusal, restated).
+        if (own.rejected && s.busy) s.turnRejected = true
+        if (state !== prev) {
+          if (!planSays(state) && prev && planSays(prev))
+            // Cleared (`null`): what the session's reports had told the plan
+            // store is withdrawn there too.
+            mgr.bus.emit('agent.planUsageCleared', { agent, ...prev })
+          else if (planSays(state)) mgr.bus.emit('agent.planUsage', { agent, ...state })
+        }
       }
       s.usage = { used: u.used, size: u.size, ...(u.cost ? { cost: u.cost } : {}) }
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
+    case 'state': {
+      onAgentState(mgr, s, ev.state, ev.background)
+      break
+    }
+    case 'compaction': {
+      // The agent compacted the conversation (v2): worth a line once it is
+      // over, since everything after it reads a summary of what came before.
+      const text =
+        ev.status === 'completed' ? 'context compacted' : ev.status === 'failed' ? 'context compaction failed' : undefined
+      if (text) mgr.push(s, { kind: 'system', text })
+      break
+    }
     default:
-      break // user_message_chunk — we add our own copy of the prompt
+      break // `other` — nothing gurt shows
   }
 }
 
-/** Permission requests are always interactive — use session modes (e.g. a
- *  bypass/accept-edits mode) to reduce how often the agent asks. */
-export function onPermission(mgr: AgentEventsCtx, params: unknown): unknown {
-  const p = parseOrDrop(PERMISSION_REQUEST, params, 'session/request_permission')
-  // A request we cannot read is one the user can never answer: refuse it
-  // rather than leave the agent waiting on a prompt that was never shown.
-  if (!p) return { outcome: { outcome: 'cancelled' } }
-  const s = mgr.bySessionId(p.sessionId)
-  const options: PermissionOption[] = p.options.map((o) => ({
-    optionId: o.optionId,
-    name: o.name ?? o.optionId,
-    ...(o.kind ? { kind: o.kind } : {})
-  }))
-  const title = p.toolCall?.title ?? 'permission request'
-  if (!s) return { outcome: { outcome: 'cancelled' } }
+/**
+ * The agent's report of its own activity (v2 `state_update`): its foreground
+ * state, and the background work it lists. gurt's turn ends on the protocol's
+ * own signal; this is what the rest of gurt reads —
+ *
+ *  - whether the agent works on its own (background work, or a cycle outside
+ *    gurt's turn): such a session is not idle, so its container stays up
+ *    (`session.agentWork` on each change; `isSessionIdle`);
+ *  - whether it waits on the user (`requires_action`), which joins the open
+ *    permission prompts in `session.awaiting` after a grace.
+ */
+function onAgentState(mgr: AgentEventsCtx,
+  s: Session,
+  state: string,
+  background: BackgroundWork[] | undefined): void {
+  const wasWorking = agentWorking(s)
+  const before = s.background?.length ?? 0
+  s.agentState = state
+  // Not reported reads as none known: gurt cannot hold a container for work
+  // it is never told the end of.
+  s.background = background?.length ? background : undefined
+  if (state === 'requires_action') {
+    // Repeated snapshots of the same state keep the running grace.
+    if (!s.agentAwaiting && !s.actionTimer) {
+      const timer = setTimeout(() => {
+        // Cleared since, or the session was deleted meanwhile.
+        if (s.actionTimer !== timer || mgr.sessions.get(s.info.id) !== s) return
+        s.actionTimer = undefined
+        s.agentAwaiting = true
+        syncAwaiting(mgr.bus, s)
+        mgr.bus.emit('session.changed', { sessionId: s.info.id })
+      }, REQUIRES_ACTION_GRACE_MS)
+      timer.unref?.()
+      s.actionTimer = timer
+    }
+  }
+  const awaitingEnded = state !== 'requires_action' && !!s.agentAwaiting
+  if (state !== 'requires_action') {
+    clearTimeout(s.actionTimer)
+    s.actionTimer = undefined
+    s.agentAwaiting = undefined
+    if (awaitingEnded) syncAwaiting(mgr.bus, s)
+  }
+  const working = agentWorking(s)
+  if (working !== wasWorking) mgr.bus.emit('session.agentWork', { sessionId: s.info.id, working })
+  if (awaitingEnded || working !== wasWorking || (s.background?.length ?? 0) !== before)
+    mgr.bus.emit('session.changed', { sessionId: s.info.id })
+}
+
+/** Whether a plan state says anything the plan store keeps. */
+const planSays = (p: LivePlanState): boolean =>
+  p.windows.length > 0 || p.overage !== undefined || p.rejected !== undefined
+
+/** Cap on a tool call's preview built from streamed content chunks (v2). */
+const TOOL_DETAIL_MAX = 4000
+
+/** The last timeline entry matching `pred`, searching from the end — where an
+ *  entry still receiving updates almost always is. */
+function findLast(s: Session, pred: (e: ChatEntry) => boolean): ChatEntry | undefined {
+  for (let i = s.entries.length - 1; i >= 0; i--) {
+    const e = s.entries[i]
+    if (e && pred(e)) return e
+  }
+  return undefined
+}
+
+/** The placeholder's title for a child session (v2 subagent). */
+const subagentTitle = (title: string | undefined): string =>
+  `Subagent: ${title || 'untitled'} — subagent view not implemented yet`
+
+/** A child's foreground state, as its placeholder's tool status: working
+ *  while it runs (or waits on the user), done when idle. */
+const subagentStatus = (state: string): string =>
+  state === 'idle'
+    ? 'completed'
+    : state === 'requires_action'
+      ? 'pending'
+      : // Lost observability (v2): the last activity is no longer confirmed —
+        // neither shown as running nor as an outcome.
+        state === 'unknown'
+        ? 'unknown'
+        : 'in_progress'
+
+/** What a permission prompt shows under its title: what the agent says the
+ *  request is about (v2) — the command and where it would run, or the tool
+ *  call's own title when the prompt has a title of its own — and why it asks.
+ *  Agent text, shown as text. Undefined when there is nothing beyond the title. */
+export function permissionDetail(req: PermissionRequest): string | undefined {
+  const lines: string[] = []
+  const sub = req.subject
+  if (sub?.type === 'command') {
+    lines.push(`$ ${sub.command}`)
+    if (sub.cwd) lines.push(`in ${sub.cwd}`)
+  } else if (sub?.title && sub.title !== req.title) {
+    lines.push(sub.title)
+  }
+  if (req.description) lines.push(req.description)
+  return lines.length ? lines.join('\n') : undefined
+}
+
+/** The option that says "yes, this once" — or any yes. */
+const allowOption = (options: PermissionRequest['options']): string | undefined =>
+  (options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind?.startsWith('allow')))?.optionId
+
+/** Permission requests are interactive — use session modes (e.g. a
+ *  bypass/accept-edits mode) to reduce how often the agent asks. Two kinds
+ *  are answered without asking: gurt's own tools, and — in an auto-allowing
+ *  session whose agent has neither modes nor a mode-like option to put it
+ *  in — every request. */
+export function onPermission(mgr: AgentEventsCtx, req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer> {
+  const s = mgr.bySessionId(req.sessionId)
+  const options = req.options
+  const title = req.title ?? 'permission request'
+  if (!s) return { outcome: 'cancelled' }
 
   // The gurt tools are our own plumbing: every turn must end with `complete`,
   // and `create_session` only ever produces an inert draft the user still has
   // to launch — that launch *is* the approval step, so a permission prompt
   // here is pure friction (and a walked-away session would hang on it).
   // Always allow, no timeline entry. Recognized by the session's agent's own
-  // MCP tool-title format (its plugin's `toolTitles`).
-  if (mcpToolOf(title, mgr.vocabulary(s).toolTitles)?.server === 'gurt') {
-    const allow =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind?.startsWith('allow'))
-    if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+  // MCP tool-title format (its plugin's `toolTitles`), on the tool's name or
+  // the call's title where the request names its tool call (v2), else on the
+  // request's title.
+  const vocabulary = mgr.vocabulary(s)
+  const sub = req.subject?.type === 'tool_call' ? req.subject : undefined
+  const named = [sub?.name, sub?.title, req.title].filter((t): t is string => !!t)
+  if (named.some((t) => mcpToolOf(t, vocabulary.toolTitles)?.server === 'gurt')) {
+    const allow = allowOption(options)
+    if (allow) return { outcome: 'selected', optionId: allow }
   }
 
-  const entry = mgr.push(s, { kind: 'permission', title, options })
+  // Auto-allow without a mode to carry it (plan decision 9): the agent asks
+  // because it cannot be told not to, so gurt says yes for the user — as
+  // quietly as an auto mode would have let the call through.
+  if (req.modeless && (s.info.autoAllow ?? true) && !modeOption(s.configOptions, vocabulary.modes)) {
+    const allow = allowOption(options)
+    if (allow) return { outcome: 'selected', optionId: allow }
+  }
+
+  const detail = permissionDetail(req)
+  const entry = mgr.push(s, { kind: 'permission', title, options, ...(detail ? { detail } : {}) })
   return new Promise((resolve) => {
-    s.pendingPermissions.set(entry.id, resolve)
-    if (s.pendingPermissions.size === 1)
-      mgr.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
+    const settle = (answer: PermissionAnswer): void => {
+      req.signal?.removeEventListener('abort', withdrawn)
+      resolve(answer)
+    }
+    // The agent withdrew the request (v2 `$/cancel_request`), or the
+    // connection is gone: the prompt closes as unanswered.
+    const withdrawn = (): void => {
+      if (s.pendingPermissions.get(entry.id) !== settle) return
+      s.pendingPermissions.delete(entry.id)
+      s.permissionCalls?.delete(entry.id)
+      mgr.append(s, { type: 'patch', id: entry.id, patch: { chosen: 'cancelled' } })
+      settle({ outcome: 'cancelled' })
+      syncAwaiting(mgr.bus, s)
+      mgr.bus.emit('session.changed', { sessionId: s.info.id })
+    }
+    s.pendingPermissions.set(entry.id, settle)
+    // What the request is about, so a cancel of the foreground can tell a
+    // request for background work (which stays) from the rest.
+    if (sub) (s.permissionCalls ??= new Map()).set(entry.id, sub.toolCallId)
+    syncAwaiting(mgr.bus, s)
+    if (req.signal?.aborted) withdrawn()
+    else req.signal?.addEventListener('abort', withdrawn, { once: true })
   })
 }
 

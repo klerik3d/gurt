@@ -184,6 +184,24 @@ test('a draft config pick keeps the picks before it; another client starts from 
   assert.deepEqual(kernel.sessions.snapshot(d.id).info.configValues, { model: 'opus' })
 })
 
+// --- the ACP version pick: a draft's, carried by copies ---
+test('the ACP version: editable while a draft, absent means 1, copies carry it', async () => {
+  const d = kernel.sessions.createSession(ref, ['alpha'], 'a1', '', 'draft', [], true, {}, 'executor')
+  assert.equal(kernel.sessions.snapshot(d.id).info.acpVersion, undefined, 'absent = v1')
+  await kernel.editDraft(d.id, { acpVersion: 2 })
+  assert.equal(kernel.sessions.snapshot(d.id).info.acpVersion, 2)
+  const dup = kernel.sessions.duplicateSession(d.id)
+  assert.equal(kernel.sessions.snapshot(dup.id).info.acpVersion, 2, 'the copy carries the pick')
+  // Back to v1 drops the field rather than storing a 1.
+  await kernel.editDraft(d.id, { acpVersion: 1 })
+  assert.equal('acpVersion' in kernel.sessions.snapshot(d.id).info, false)
+  assert.equal(kernel.sessions.snapshot(dup.id).info.acpVersion, 2, 'the copy keeps its own')
+  // The IPC boundary refuses anything else.
+  await assert.rejects(kernel.editDraft(d.id, { acpVersion: 3 }), /unknown ACP version/)
+  const v1copy = kernel.sessions.duplicateSession(d.id)
+  assert.equal('acpVersion' in kernel.sessions.snapshot(v1copy.id).info, false, 'a v1 source copies as v1')
+})
+
 // --- RPM's copy of the review settings (requirements-rpm-review-entry §6.4) ---
 test('a copy whose RPM settings cannot be written is taken back and the call fails; the source stays', async () => {
   await kernel.ready // RPM listens once the kernel is up

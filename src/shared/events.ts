@@ -96,6 +96,10 @@ export interface DomainEvents {
    *  started is over" (the notifications subscriber's `turn-ended`) must not. */
   'session.turn': { sessionId: string; ref: EnvRef; phase: 'started' | 'ended'; final?: boolean }
   'session.awaiting': { sessionId: string; ref: EnvRef; awaiting: boolean }
+  /** ACP v2: the agent started (`working`) or stopped doing work of its own
+   *  outside gurt's turns — background work, or a foreground cycle it began
+   *  itself. While it works, the session is not idle for auto-stop. */
+  'session.agentWork': { sessionId: string; working: boolean }
   /** Coarse "snapshot changed" — the UI's re-render trigger. */
   'session.changed': { sessionId: string }
   /** A prompt landed in a started session's queue instead of running — the
@@ -146,6 +150,17 @@ export interface DomainEvents {
     /** The request was refused (`true`) or accepted (`false`) — when the event said. */
     rejected?: boolean | undefined
     /** The refusal's own reset instant (ISO), when it named one. */
+    rejectedUntil?: string | undefined
+  }
+  /** A session's live plan reports were cleared (ACP v2 `_meta` `null`):
+   *  what they had said — the last `agent.planUsage` they sent — is
+   *  withdrawn. The store drops each part it still holds unchanged from
+   *  them; a part a poll or the limit detector has replaced since stays. */
+  'agent.planUsageCleared': {
+    agent: string
+    windows: PlanWindow[]
+    overage?: boolean | undefined
+    rejected?: boolean | undefined
     rejectedUntil?: string | undefined
   }
   /** A turn ended on a provider limit (the session manager's detector): the

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Vocabulary } from '../../shared/agentVocabulary'
 import type { PlanHold } from '../../shared/planUsage'
 import {
@@ -18,14 +19,13 @@ import {
   watcherTurnSatisfied,
   withoutWatch
 } from '../../shared/watchers'
-import { PROMPT_RESULT } from '../acp'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
 import type { SettledTurn } from '../../rpm/main'
 import { chatLineSummary, type RpmChatLine } from '../../rpm/core'
 import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
-import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, isChange, roleSettlesTurns, turnOriginOf } from './pure'
+import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, acpVersionOf, isChange, roleSettlesTurns, turnOriginOf } from './pure'
 import { contractToolFor, nudgePromptFor, postTurnDecision } from './turnContract'
 import type {
   Connection,
@@ -106,9 +106,12 @@ export function promptBlocks(s: Session,
 
 /**
  * Run one prompt turn end-to-end: push its timeline entry (a `user` message or,
- * for the nudge, a `system` line), reset the turn-complete flag, run
- * `session/prompt`, and surface a non-`end_turn` stop or a thrown error. Returns
- * the raw turn outcome the enforcement decision consumes.
+ * for the nudge, a `system` line), reset the turn-complete flag, send the
+ * prompt and wait for the protocol's "turn ended" signal (`AcpProtocol.prompt`),
+ * and surface a non-`end_turn` stop or a failed turn. Returns the raw turn
+ * outcome the enforcement decision consumes — every turn-end reaction (the
+ * contract and its nudge, watcher wakes, limits, `session.turn`, auto-stop)
+ * hangs off this return.
  */
 export async function sendTurn(mgr: TurnsCtx, s: Session,
   text: string,
@@ -157,6 +160,11 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   // The fix in flight, written with `interrupted` below; `delivered` once its
   // message and checkpoint are on disk, right before the agent is asked.
   if (dpmTurn) s.dpmInFlight = { ...(s.turn?.key ? { key: s.turn.key } : {}), entry: promptEntry.id }
+  // This message's submission: its key (ACP v2's `idempotencyKey`) names it on
+  // every attempt to send it, so an agent that already inserted it answers a
+  // resend with the original instead of a second copy. A new message — even
+  // the same text again — is a new submission with a new key.
+  const submission = { idempotencyKey: randomUUID() }
   // Prompt start: the turn is incomplete until `complete` fires; clear any
   // prior violation overlay.
   s.turnComplete = false
@@ -209,23 +217,20 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     // The start's own prompt: the end-to-end start phase ends at the first
     // update the agent sends back for it (`onSessionUpdate`).
     if (s.startTiming) s.startTiming.promptSent = true
-    const result = await conn.peer.request(
-      'session/prompt',
-      {
-        sessionId: s.acpSessionId,
-        prompt: [
-          ...(preface ? [{ type: 'text', text: preface }] : []),
-          ...mgr.promptBlocks(s, outbound, context, images)
-        ]
-      },
-      PROMPT_RESULT
+    // `attach` saw to the agent session: it throws for one never started.
+    const ended = await conn.protocol.prompt(
+      s.acpSessionId!,
+      [...(preface ? [{ type: 'text', text: preface }] : []), ...mgr.promptBlocks(s, outbound, context, images)],
+      submission
     )
-    // Only once the agent has taken it: a failed send keeps it for the retry.
-    if (preface && s.preface === preface) {
+    if (ended.error) throw ended.error
+    // Only once the agent has taken it: a failed send keeps it for the retry,
+    // and so does a prompt cancelled before the agent took it in.
+    if (preface && s.preface === preface && ended.inserted !== false) {
       s.preface = undefined
       mgr.schedulePersist(s.ref)
     }
-    const reason = result.stopReason ?? undefined
+    const reason = ended.stopReason
     s.lastStopReason = reason
     if (reason && reason !== 'end_turn') {
       mgr.push(s, { kind: 'system', text: `stopped: ${reason}` })
@@ -334,7 +339,7 @@ export function withLimit(mgr: TurnsCtx, s: Session, outcome: TurnResult, detail
         : undefined
   if (!signal) return outcome
   const resetAt = limitResetAt(detail, limits) ?? limitResetAt(reply, limits)
-  log.info('turn.limited', { s: s.info.id, agent: s.info.agent, signal, resetAt })
+  log.info('turn.limited', { s: s.info.id, agent: s.info.agent, acp: acpVersionOf(s), signal, resetAt })
   return { ...outcome, limit: { ...(resetAt ? { resetAt } : {}) } }
 }
 
