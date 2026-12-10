@@ -19,7 +19,7 @@ import { keyedChain } from './keyedChain'
 const log = createLogger('changes')
 
 /** Bounds a fetch against an unreachable origin; failure is non-fatal anyway. */
-export const FETCH_TIMEOUT_MS = 30_000
+const FETCH_TIMEOUT_MS = 30_000
 
 /** Bounds a push — fatal (unlike a fetch) and legitimately slower on a thin
  *  uplink, so generous; a dead network must still surface as an error rather
@@ -84,7 +84,7 @@ export async function git(dir: string, access: HostGitAccess, args: string[], op
 export const branchFor = scopeBranch
 
 /** SHA of `ref`, or '' when it does not exist. */
-export async function revParse(dir: string, access: HostGitAccess, ref: string): Promise<string> {
+async function revParse(dir: string, access: HostGitAccess, ref: string): Promise<string> {
   return (
     await git(dir, access, ['rev-parse', '--verify', '--quiet', ref], { okCodes: [0, 1] })
   ).trim()
@@ -383,7 +383,7 @@ function treeEnds(target: Extract<DiffTarget, { kind: 'tree' }>): [string, strin
 }
 
 /** `--name-status -z --no-renames`: NUL-separated `<status>\0<path>\0` pairs, paths unquoted. */
-export function parseNameStatusZ(out: string): ChangedFile[] {
+function parseNameStatusZ(out: string): ChangedFile[] {
   const parts = out.split('\0')
   const files: ChangedFile[] = []
   for (let i = 0; i + 1 < parts.length; i += 2) {

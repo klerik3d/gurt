@@ -85,7 +85,7 @@ export class Checkpoints {
   }
 }
 
-export async function sessionCheckpoints(info: SessionInfo, allRepos = false): Promise<Checkpoints[]> {
+async function sessionCheckpoints(info: SessionInfo, allRepos = false): Promise<Checkpoints[]> {
   return Promise.all((allRepos ? info.repos : writeRepos(info)).map(async (repo) => new Checkpoints(
     cloneDir(info.workspace, info.task, repo), await hostGitAccessForRepo(info.workspace, repo))))
 }

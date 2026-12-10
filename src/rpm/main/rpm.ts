@@ -32,7 +32,7 @@ const SEVERITIES: readonly Severity[] = ['blocker', 'major', 'minor', 'nit']
 const REVIEWS = [1, 2, 3, 5, 10]
 const VERDICT_STATE = { must: 'must', reject: 'rejected', defer: 'defer' } as const
 
-export const systemClock: Clock = {
+const systemClock: Clock = {
   now: () => Date.now(),
   every(ms, fn) {
     const t = setInterval(fn, ms)
@@ -324,7 +324,7 @@ function checkPatch(patch: Partial<RpmConfig>): void {
 }
 
 /** `skip-check` is for a check that is running, or one that failed or could not run while no step runs. */
-export function canSkipCheck(run: ReturnType<typeof fold>): boolean {
+function canSkipCheck(run: ReturnType<typeof fold>): boolean {
   if (run.step) return run.step.what === 'check'
   return (run.lastCheck !== undefined && !run.lastCheck.ok) || run.failed === 'check-error' || run.called === 'check-error'
 }
