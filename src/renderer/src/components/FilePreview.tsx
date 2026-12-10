@@ -15,20 +15,22 @@ import { linkToFile, type FileLinkScope } from '../fileLinks'
 import { logErr } from '../log'
 import { linkScheme, PREVIEW_SANDBOX, previewDocument, scopeImageSources } from '../htmlPreview'
 
-/** An image file: fitted to the pane, or at its own size (click to switch),
+/** An image file: fitted to the pane, or at its own size via the status bar,
  *  over a checkerboard so transparency reads as such. */
 export function ImageView({ tab }: { tab: FileTab }) {
   const [actual, setActual] = useState(false)
   const [size, setSize] = useState<{ w: number; h: number } | null>(null)
   return <>
     <div className={`file-image${actual ? ' actual' : ''}`}>
-      <img src={tab.image} alt={tab.file.path} title={actual ? 'Click to fit the pane' : 'Click for the actual size'}
-        onClick={() => setActual((a) => !a)}
+      <img src={tab.image} alt={tab.file.path}
         onLoad={(event) => setSize({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })} />
     </div>
     <div className="file-statusbar">
       {size && <span>{size.w} × {size.h}</span>}
-      <span>{actual ? '100%' : 'Fit'}</span>
+      <button type="button" className="btn-link file-image-size" aria-label="Show actual size" aria-pressed={actual}
+        title={actual ? 'Fit to pane' : 'Show actual size'} onClick={() => setActual((a) => !a)}>
+        {actual ? '100%' : 'Fit'}
+      </button>
       <span>{imageType(tab.file.path)}</span>
     </div>
   </>

@@ -537,7 +537,7 @@ function WorkspaceBoardView({
   }
   return (
     <div className="dash-group">
-      <div className="dash-group-head" onClick={onToggle}>
+      <button type="button" className="dash-group-head" aria-expanded={!collapsed} onClick={onToggle}>
         <span className="sb-chev">
           <Icon
             name="chevron"
@@ -549,7 +549,7 @@ function WorkspaceBoardView({
         <span className="dash-count">{board.total}</span>
         <span className="spacer" />
         <span className="dash-group-sum faint">{summarize(board.columns.flat())}</span>
-      </div>
+      </button>
       {!collapsed && (
         <div className="dash-board">
           {COLUMNS.map((col, i) => {
@@ -637,7 +637,16 @@ function BoardCard({
     <div className="dash-card-row clickable" onClick={onOpen} title={dot.label}>
       <div className="dash-card-line">
         <Dot tone={failed ? 'red' : dot.tone} pulse={dot.pulse} hollow={!failed && dot.hollow} />
-        <span className="dash-row-title">{row.info.title}</span>
+        <button
+          type="button"
+          className="dash-row-title"
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpen()
+          }}
+        >
+          {row.info.title}
+        </button>
         {row.info.agent && (
           <AgentIcon
             kind={agents[row.info.agent]?.kind}
@@ -649,15 +658,16 @@ function BoardCard({
         )}
       </div>
       <div className="dash-card-line dash-card-sub">
-        <span
-          className="dash-row-where dim clickable"
+        <button
+          type="button"
+          className="btn-link dash-row-where dim"
           onClick={(e) => {
             e.stopPropagation()
             onTask()
           }}
         >
           {row.info.task}
-        </span>
+        </button>
         {meta && <span className="faint">{meta}</span>}
         {row.info.incomplete && (
           <span className="tag tag-red" title="The turn ended without a `complete` call">

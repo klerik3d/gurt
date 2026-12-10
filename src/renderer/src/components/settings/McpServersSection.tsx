@@ -35,7 +35,7 @@ import {
   type McpSnippetResult,
   type McpValue
 } from '../../../../shared/mcp'
-import { useOutsideClose } from '../../hooks'
+import { useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon, InfoDot } from '../icons'
 import { Modal } from '../Modal'
@@ -247,6 +247,11 @@ function McpValueRowEditor({
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   useOutsideClose(menu, menuRef, () => setMenu(false))
+  // Unlinking swaps the reference (and its ×) for the value input; focus on ×
+  // moves to that input rather than falling to <body>. Only for a keyboard or
+  // assistive-technology click (detail 0): .input:focus is styled, and a mouse
+  // unlink should look as it always has.
+  const focus = useCarriedFocus()
   const { name, value } = row
   const linked = isMcpCredentialRef(value) ? value : null
   const pend = linked && isPending(linked.credentialId) ? pending[linked.credentialId] : undefined
@@ -291,17 +296,23 @@ function McpValueRowEditor({
               <span className="menu-item-name">
                 {pend ? `new credential · ${pend.name}` : (cred?.label ?? 'missing credential')}
               </span>
-              <span
+              <button
+                type="button"
                 className="chip-x"
+                aria-label={pend ? 'Keep it inline instead' : 'Unlink credential'}
                 title={pend ? 'Keep it inline instead' : 'Unlink'}
-                onClick={onUnlink}
+                onClick={(e) => {
+                  if (e.detail === 0) focus.carry('value', e.currentTarget)
+                  onUnlink()
+                }}
               >
                 ×
-              </span>
+              </button>
             </span>
           </div>
         ) : (
           <input
+            ref={focus.target('value')}
             className="input mono"
             placeholder="value"
             value={value as string}
