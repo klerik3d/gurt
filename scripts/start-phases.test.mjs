@@ -21,7 +21,8 @@ const outfile = path.join(GURT_ROOT, 'entry.mjs')
 await bundle({
   stdin: {
     contents: `
-      export { onSessionUpdate } from ${S('src/main/sessions/agentEvents.ts')}
+      export { onAgentEvent } from ${S('src/main/sessions/agentEvents.ts')}
+      export { decodeSessionUpdate } from ${S('src/main/acpProtocol/index.ts')}
       export { flushSync } from ${S('src/main/log.ts')}
     `,
     resolveDir: ROOT,
@@ -48,16 +49,17 @@ const phases = () => {
 test('the first update after the start prompt ends the phase, once; earlier ones do not', () => {
   const s = { info: { id: 'sp1' }, startTiming: { since: Date.now() - 50, promptSent: false } }
   const mgr = { bySessionId: () => s }
-  const update = { sessionId: 'a', update: { sessionUpdate: 'some_future_update' } }
-  m.onSessionUpdate(mgr, update)
+  const { sessionId, event } = m.decodeSessionUpdate({ sessionId: 'a', update: { sessionUpdate: 'some_future_update' } })
+  const onSessionUpdate = () => m.onAgentEvent(mgr, sessionId, event)
+  onSessionUpdate()
   assert.ok(s.startTiming, 'an update before the prompt does not end it')
   assert.equal(phases().length, 0)
   s.startTiming.promptSent = true
-  m.onSessionUpdate(mgr, update)
+  onSessionUpdate()
   assert.equal(s.startTiming, undefined)
   const lines = phases()
   assert.equal(lines.length, 1)
   assert.match(lines[0], /sp1/)
-  m.onSessionUpdate(mgr, update)
+  onSessionUpdate()
   assert.equal(phases().length, 1, 'logged once')
 })

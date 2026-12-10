@@ -32,13 +32,7 @@ import {
 } from '../../shared/types'
 import { defaultAgentConfig } from '../../shared/agentConfig'
 import type { AgentManifest } from '../../shared/agentPlugin'
-import {
-  AUTO_WORDS,
-  MANUAL_WORDS,
-  agentVocabulary,
-  modeHas,
-  type Vocabulary
-} from '../../shared/agentVocabulary'
+import { agentVocabulary, type Vocabulary } from '../../shared/agentVocabulary'
 import { agentDef } from '../../shared/agents'
 import type { SessionDraftPatch } from '../../shared/api'
 import { taskKey } from '../../shared/keys'
@@ -58,11 +52,17 @@ import type { resolveProxyPlan, ResolvedProxyPlan } from '../proxy/config'
 import type {
   AcpToolContent
 } from '../acp'
+import { versionHasModes, type AgentEvent, type PermissionAnswer, type PermissionRequest } from '../acpProtocol'
 import { errCtx } from '../log'
 
 import {
   pendingInfo,
+  acpVersionOf,
+  agentWorking,
   assertNotTemplate,
+  awaitingUser,
+  REWIND_NEEDS_FORK,
+  syncAwaiting,
 } from './pure'
 import {
   proposalForRepo,
@@ -96,6 +96,7 @@ import * as agentEvents from './agentEvents'
 import * as prompts from './prompts'
 import * as persistence from './persistence'
 import * as drafts from './drafts'
+import { autoAllowOfMode } from './modes'
 import * as lifecycle from './lifecycle'
 import * as rpm from './rpm'
 import * as dpm from './dpm'
@@ -193,6 +194,7 @@ export class SessionManager {
       assertSessionWritable: (id) => m.assertSessionWritable(id),
       get bus() { return m.bus },
       clearCheckpoints: (s) => m.clearCheckpoints(s),
+      get connections() { return m.connections },
       detach: (sessionId) => m.detach(sessionId),
       get events() { return m.events },
       get mask() { return m.mask },
@@ -364,7 +366,7 @@ export class SessionManager {
     if (!agentId) return
     const prev = this.agentConfigs.get(agentId)
     const modes = s.modes ?? prev?.modes
-    const promptCapabilities = this.connections.get(s.info.id)?.promptCapabilities ?? prev?.promptCapabilities
+    const promptCapabilities = this.connections.get(s.info.id)?.protocol.capabilities.prompt ?? prev?.promptCapabilities
     const cfg: AgentConfig = {
       configOptions: s.configOptions ?? prev?.configOptions ?? [],
       commands: s.commands ?? prev?.commands ?? [],
@@ -401,7 +403,7 @@ export class SessionManager {
     return {
       ...s.info,
       busy: s.busy || undefined,
-      awaitingInput: s.pendingPermissions.size > 0 || undefined,
+      awaitingInput: awaitingUser(s) || undefined,
       flow: this.flows.get(s.info.id),
       pending: s.pending.length ? s.pending.map(pendingInfo) : undefined,
       queueWaiting: s.recovering ? 'waiting for resume' : this.pendingBlocked(s) ?? (s.info.state === 'queued' ? this.queuedWaiting(s) : undefined)
@@ -426,18 +428,27 @@ export class SessionManager {
     // back one step further, to the kind's hardcoded seed (e.g. claude-code's
     // model row), so the composer offers a model pick from the first draft on.
     const kind = s.info.agent ? this.agentKinds.get(s.info.agent) : undefined
+    // An agent session without modes (ACP v2) shows none — not even the ones
+    // an earlier session of the same agent cached: its mode-like state is one
+    // of its config options, shown with the others (`modeless`).
+    const manifest = kind ? agentDef(kind) : undefined
+    const modeless = !versionHasModes(connection.acpVersionToAsk(s, manifest ?? {}))
     return {
       info: this.infoWithRuntime(s),
       entries: s.entries,
       logSeq: s.lastSeq,
       busy: s.busy,
       resuming: s.loading || undefined,
-      modes: s.modes ?? cached?.modes,
+      ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
+      ...(s.acpSessionVersion === 2 && s.forkless ? { rewindUnavailable: REWIND_NEEDS_FORK } : {}),
+      ...(s.background?.length ? { backgroundWork: s.background.length } : {}),
+      ...(agentWorking(s) ? { agentWorking: true as const } : {}),
+      ...(modeless ? { modeless: true as const } : { modes: s.modes ?? cached?.modes }),
       plan: s.plan,
       commands: s.commands ?? cached?.commands,
       configOptions:
         s.configOptions ?? cached?.configOptions ?? (kind ? defaultAgentConfig(kind).configOptions : undefined),
-      promptCapabilities: this.connections.get(sessionId)?.promptCapabilities ?? cached?.promptCapabilities,
+      promptCapabilities: this.connections.get(sessionId)?.protocol.capabilities.prompt ?? cached?.promptCapabilities,
       startError: s.startError,
       queuePosition: this.queuePosition(sessionId),
       waiting: s.info.state === 'queued' ? this.queuedWaiting(s) : undefined,
@@ -777,11 +788,20 @@ export class SessionManager {
     return best
   }
 
+  /** The ACP version the session's run speaks (its log records'), or
+   *  undefined for an unknown session. */
+  acpVersion(sessionId: string): 1 | 2 | undefined {
+    const s = this.sessions.get(sessionId)
+    return s ? acpVersionOf(s) : undefined
+  }
+
   /** No session sharing this env is busy or mid-start. */
   isSessionIdle(sessionId: string): boolean {
     const s = this.sessions.get(sessionId)
     if (!s) return false
-    return !s.busy && !s.nudgePending && s.info.state !== 'starting'
+    // An agent at work of its own (ACP v2: background work, or a cycle it
+    // started itself) is not idle either: its container must stay up.
+    return !s.busy && !s.nudgePending && s.info.state !== 'starting' && !agentWorking(s)
   }
 
   /** Ping from the UI (e.g. typing in the composer) — postpones a pending auto-stop. */
@@ -813,17 +833,17 @@ export class SessionManager {
     const s = this.sessions.get(sessionId)
     if (!s) throw new Error('unknown session')
     const conn = this.connections.get(s.info.id)
-    if (!conn) throw new Error('agent is not running — send a prompt first')
-    await conn.peer.request('session/set_mode', { sessionId: s.acpSessionId, modeId })
+    if (!conn || !s.acpSessionId) throw new Error('agent is not running — send a prompt first')
+    if (!conn.protocol.capabilities.modes) throw new Error('this agent session has no modes')
+    await conn.protocol.setMode(s.acpSessionId, modeId)
     if (s.modes) s.modes.currentModeId = modeId
     // The pick itself is what a reattach restores — the bool below only drives
     // the auto/manual tag and is far too coarse to rebuild a mode from.
     s.info.modeId = modeId
     // Keep the persisted preference in step so a later reattach restores this choice.
     const mode = s.modes?.availableModes.find((m) => m.id === modeId)
-    const picked = { id: mode?.id ?? modeId, name: mode?.name ?? '' }
-    if (modeHas(picked, [...this.vocabulary(s).modes.bypass, ...AUTO_WORDS])) s.info.autoAllow = true
-    else if (modeHas(picked, MANUAL_WORDS)) s.info.autoAllow = false
+    const auto = autoAllowOfMode({ id: mode?.id ?? modeId, name: mode?.name ?? '' }, this.vocabulary(s).modes)
+    if (auto !== undefined) s.info.autoAllow = auto
     this.bus.emit('session.changed', { sessionId })
     this.schedulePersist(s.ref)
   }
@@ -851,12 +871,10 @@ export class SessionManager {
       ]
     })
     return new Promise((resolve) => {
-      s.pendingPermissions.set(entry.id, (outcome) => {
-        const o = (outcome as { outcome?: { outcome?: string; optionId?: string } }).outcome
-        resolve({ ok: o?.outcome === 'selected' && o.optionId === 'apply', entryId: entry.id })
+      s.pendingPermissions.set(entry.id, (answer) => {
+        resolve({ ok: answer.outcome === 'selected' && answer.optionId === 'apply', entryId: entry.id })
       })
-      if (s.pendingPermissions.size === 1)
-        this.bus.emit('session.awaiting', { sessionId: s.info.id, ref: s.ref, awaiting: true })
+      syncAwaiting(this.bus, s)
     })
   }
 
@@ -866,12 +884,12 @@ export class SessionManager {
     const resolve = s.pendingPermissions.get(entryId)
     if (!resolve) return
     s.pendingPermissions.delete(entryId)
+    s.permissionCalls?.delete(entryId)
     const entry = s.entries.find((e) => e.id === entryId)
     if (entry && entry.kind === 'permission')
       this.append(s, { type: 'patch', id: entryId, patch: { chosen: optionId } })
-    resolve({ outcome: { outcome: 'selected', optionId } })
-    if (s.pendingPermissions.size === 0)
-      this.bus.emit('session.awaiting', { sessionId, ref: s.ref, awaiting: false })
+    resolve({ outcome: 'selected', optionId })
+    syncAwaiting(this.bus, s)
     this.bus.emit('session.changed', { sessionId })
     this.schedulePersist(s.ref)
   }
@@ -915,8 +933,8 @@ export class SessionManager {
   setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<void> { return start.setConfigOption(SessionManager.startCtx(this), sessionId, configId, value) }
   private applyAutoAllow(s: Session, conn: Connection): Promise<void> { return start.applyAutoAllow(SessionManager.startCtx(this), s, conn) }
   private toolDetail(content: AcpToolContent | undefined): string | undefined { return agentEvents.toolDetail(content) }
-  private onSessionUpdate(params: unknown): void { return agentEvents.onSessionUpdate(SessionManager.agentEventsCtx(this), params) }
-  private onPermission(params: unknown): unknown { return agentEvents.onPermission(SessionManager.agentEventsCtx(this), params) }
+  private onAgentEvent(acpSessionId: string, event: AgentEvent): void { return agentEvents.onAgentEvent(SessionManager.agentEventsCtx(this), acpSessionId, event) }
+  private onPermission(req: PermissionRequest): PermissionAnswer | Promise<PermissionAnswer> { return agentEvents.onPermission(SessionManager.agentEventsCtx(this), req) }
 
   // --- what the modules are given of this manager ---------------------------------
 
@@ -1140,8 +1158,8 @@ export class SessionManager {
       get events() { return m.events },
       get mask() { return m.mask },
       maskEnabled: () => m.maskEnabled(),
-      onPermission: (params) => m.onPermission(params),
-      onSessionUpdate: (params) => m.onSessionUpdate(params),
+      onAgentEvent: (acpSessionId, event) => m.onAgentEvent(acpSessionId, event),
+      onPermission: (req) => m.onPermission(req),
       push: (s, entry) => m.push(s, entry),
       repoConflict: (s) => m.repoConflict(s),
       get sessions() { return m.sessions },

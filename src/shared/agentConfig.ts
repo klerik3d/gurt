@@ -6,6 +6,7 @@
 // misrepresent) what the agent actually offers.
 import type { AgentConfig, AgentOptionView, SessionConfigOption } from './agentPlugin'
 import { agentDef, agentPlugin } from './agents'
+import { agentVocabulary, isBlanketMode } from './agentVocabulary'
 
 export type { AgentOptionView }
 
@@ -100,4 +101,26 @@ export function modelAndEffort(
     out[key] = name ?? String(v)
   }
   return out
+}
+
+/**
+ * The config options a live session's settings show. An agent may report its
+ * mode as a config option too (`category: 'mode'`); where the session has
+ * modes, the mode group renders them, so that option is left out. A session
+ * without modes (`modeless`, ACP v2) has no mode group: its mode-like option
+ * is shown like the others — without the blanket-bypass values, which the
+ * mode group hides too (`isBlanketMode`).
+ */
+export function shownConfigOptions(
+  options: SessionConfigOption[],
+  modeless: boolean | undefined,
+  kind?: string
+): SessionConfigOption[] {
+  if (!modeless) return options.filter((o) => o.category !== 'mode')
+  const words = agentVocabulary(kind).modes
+  return options.map((o) =>
+    o.category === 'mode' && o.type === 'select'
+      ? { ...o, options: (o.options ?? []).filter((v) => !isBlanketMode({ id: v.value, name: v.name }, words)) }
+      : o
+  )
 }

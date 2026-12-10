@@ -8,7 +8,7 @@ import type { Bus } from '../bus'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
 import { stopPiiRewrite } from '../piiRewrite'
-import type { Session, SessionEvents } from './types'
+import type { Connection, Session, SessionEvents } from './types'
 
 const log = createLogger('sessions')
 
@@ -22,6 +22,7 @@ export interface LifecycleCtx {
   assertSessionWritable(id: string): void
   readonly bus: Bus
   clearCheckpoints(s: Session): Promise<void>
+  readonly connections: Map<string, Connection>
   detach(sessionId: string): void
   readonly events: SessionEvents
   readonly mask: PiiMask
@@ -46,7 +47,12 @@ export function deleteSession(mgr: LifecycleCtx, sessionId: string): void {
   const s = mgr.sessions.get(sessionId)
   if (!s) return
   for (const resolve of s.pendingPermissions.values())
-    resolve({ outcome: { outcome: 'cancelled' } })
+    resolve({ outcome: 'cancelled' })
+  clearTimeout(s.actionTimer)
+  // ACP v2 background work the agent lets gurt stop is asked to stop first:
+  // the container going down ends what runs inside it, not necessarily what
+  // the agent runs elsewhere. Best effort — the adapter dies right after.
+  if (s.acpSessionId) mgr.connections.get(sessionId)?.protocol.stopBackground(s.acpSessionId)
   // The container is bound to this session — take it down with the session.
   // Before the record goes: the container manager finds the container through
   // this map, so a session dropped first would leave its container orphaned

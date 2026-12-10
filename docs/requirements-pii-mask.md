@@ -246,6 +246,12 @@ which main emits before the timeline entry that uses a new token.
 
 ## 9. ACP client methods (built) and MCP traffic (next)
 
+> **ACP v2 limitation** (requirements-acp-v2.md §8): §9.1 is ACP v1 only. A
+> session on ACP v2 (the preview switch on its Config tab) has no client
+> `fs/*` / `terminal/*` — the protocol removed them — so gurt advertises
+> neither and builds no `acpClient`: the barrier covers chat (and MCP traffic,
+> §9.2) only. See §9.3.
+
 ### 9.1 `fs/*` and `terminal/*` — `src/main/acpClient.ts`
 
 For a session that masks, `initialize` advertises `fs: {readTextFile,
@@ -303,3 +309,17 @@ is a stock-alpine container with no table and no detector, so it asks the host:
 Not covered: arbitrary HTTPS the agent opens itself (a CONNECT tunnel is
 opaque) — a token reaching an external host is harmless, and what the agent
 reads from there it reads in the clear.
+
+### 9.3 ACP v2 sessions
+
+ACP v2 has no client methods at all, so §9.1 cannot apply: a v2 connection's
+`initialize` advertises `capabilities: {}` and no `acpClient` is built (it is
+built through `makeClient` only when v1 is spoken — at once when v1 is asked
+for, after a fallback when v2 was refused). What stays covered: the prompt
+going out (the ACP seam, §6), the chat coming back, and MCP traffic at the
+proxy (§9.2). What does not: the agent's own file reads and commands, which
+the v2 agent does itself in the container. When masking is configured
+(`PiiStatus.settings.backend`) and v2 is picked, the draft's Config tab and
+the live Config page show a note under the ACP v2 switch; nothing is
+blocked. A v2 pick that the adapter refuses falls back to v1 and gets §9.1
+as before.

@@ -25,7 +25,7 @@ import type {
   SessionSnapshot,
   Tree
 } from '../../../shared/types'
-import { agentOptionView, withPickedValues } from '../../../shared/agentConfig'
+import { agentOptionView, shownConfigOptions, withPickedValues } from '../../../shared/agentConfig'
 import { agentVocabulary, isBlanketMode } from '../../../shared/agentVocabulary'
 import { agentKind, useAgents } from '../useAgents'
 import { useMcpFailures } from '../useMcp'
@@ -111,7 +111,7 @@ function useEntryTimes(sessionId: string, raw: ChatEntry[] | undefined): ChatEnt
       }
       if (status !== seen.status) {
         seen.status = status as string
-        if (status === 'completed' || status === 'failed') seen.endAt = now
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') seen.endAt = now
       }
     }
     const t = seenTimes.get(key)!
@@ -399,6 +399,10 @@ export function Chat({
   // and while any modal/dialog is open — there Esc means "dismiss it", and both
   // listeners live on window, so this one must stand down explicitly.
   const busy = snapshot?.busy ?? false
+  // ACP v2: the agent works on its own outside gurt's turn — background work,
+  // or a cycle it started itself (`requires_action` with nothing to answer
+  // included). Stop applies to it as to a turn.
+  const agentActive = snapshot?.agentWorking ?? false
   const pending = snapshot?.pending ?? []
   const pendingCount = pending.length
   /** Text (and chips) handed back to the composer when a queued prompt is
@@ -406,7 +410,7 @@ export function Chat({
    *  registers as a second hand-back. */
   const [restore, setRestore] = useState<{ text: string; context: PromptContext[]; at: number } | null>(null)
   useEffect(() => {
-    if (!busy && !pendingCount) return
+    if (!busy && !pendingCount && !agentActive) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       const t = e.target as HTMLElement | null
@@ -428,11 +432,13 @@ export function Chat({
           })
         })
         .catch(logErr('sessionClearPending'))
-      if (busy) window.gurt.sessionCancel(sessionId).catch(logErr('sessionCancel'))
+      // Stopping also stops the agent's own work (ACP v2): its foreground
+      // cycle and, where the agent allows it, its background work.
+      if (busy || agentActive) window.gurt.sessionCancel(sessionId).catch(logErr('sessionCancel'))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, pendingCount, sessionId])
+  }, [busy, pendingCount, agentActive, sessionId])
 
   if (!snapshot) return <div className="placeholder">loading session…</div>
 
@@ -457,9 +463,14 @@ export function Chat({
         ? null
         : 'thinking…'
 
-  // Rewind needs an agent that is idle: the turn in flight, a queued message or
-  // an unanswered permission would each be cut off mid-sentence.
-  const canRewind = info.state === 'started' && !busy && !pendingCount && !info.awaitingInput
+  // Rewind needs an agent that is idle: the turn in flight, a queued message,
+  // an unanswered permission or work the agent runs on its own (ACP v2:
+  // background work, a cycle it started) would each be cut off mid-sentence. An ACP v2 agent
+  // that cannot fork cannot be rewound at all: the action stays, disabled,
+  // with the reason.
+  const background = snapshot?.backgroundWork ?? 0
+  const rewindUnavailable = snapshot?.rewindUnavailable
+  const canRewind = info.state === 'started' && !busy && !pendingCount && !info.awaitingInput && !agentActive
   const rewindTo = async (entryId: number) => {
     if (
       !(await confirmDialog(
@@ -509,7 +520,14 @@ export function Chat({
             is noticed — duplicate/delete belong on this header, not only on the
             draft pane the session has left behind. */}
         <SessionMenu info={info} onSelect={onSelect} onDeleted={onDeleted} />
-        {(busy || pendingCount > 0) && <span className="chat-hint mono">esc to stop</span>}
+        {/* ACP v2: the agent keeps work running on its own (terminals, detached
+            tool calls, subagents) — the session is not idle, and Esc stops it. */}
+        {!busy && agentActive && (
+          <span className="chat-hint mono" title="The agent works on its own, outside a turn of yours; the container stays up while it does">
+            {background > 0 ? `background work running (${background})` : 'agent working on its own'}
+          </span>
+        )}
+        {(busy || pendingCount > 0 || agentActive) && <span className="chat-hint mono">esc to stop</span>}
       </div>
 
       {/* A local MCP server that would not start does not fail the session
@@ -580,6 +598,7 @@ export function Chat({
                       entry={b.entry}
                       sessionId={sessionId}
                       {...(canRewind ? { onRewind: (id: number) => void rewindTo(id) } : {})}
+                      {...(canRewind && rewindUnavailable ? { rewindDisabled: rewindUnavailable } : {})}
                       {...(snapshot.info.role !== 'watcher' ? { onBranch: (id: number) => void branchAt(id) } : {})}
                     />
                   )
@@ -601,6 +620,7 @@ export function Chat({
             restore={restore}
             flush={!hasPlan}
             modes={modes}
+            modeless={snapshot.modeless}
             commands={commands ?? []}
             configOptions={configOptions ?? []}
             configValues={info.configValues}
@@ -740,6 +760,7 @@ function Msg({
   sessionId,
   readOnly = false,
   onRewind,
+  rewindDisabled,
   onBranch
 }: {
   entry: ChatEntry
@@ -747,6 +768,8 @@ function Msg({
   readOnly?: boolean
   /** Offered on a user message while the session can be rewound. */
   onRewind?: (entryId: number) => void
+  /** Why Rewind is shown disabled (an ACP v2 agent that cannot fork). */
+  rewindDisabled?: string
   /** Offered on a user message: a new draft carrying the conversation before it. */
   onBranch?: (entryId: number) => void
 }) {
@@ -764,7 +787,8 @@ function Msg({
               {onRewind && (
                 <button
                   className="msg-action"
-                  title="Remove this message and everything after it, and let the agent forget them"
+                  disabled={!!rewindDisabled}
+                  title={rewindDisabled ?? 'Remove this message and everything after it, and let the agent forget them'}
                   onClick={() => onRewind(entry.id)}
                 >
                   Rewind
@@ -1030,6 +1054,7 @@ function Composer({
   restore,
   flush,
   modes,
+  modeless,
   commands,
   configOptions,
   configValues,
@@ -1054,6 +1079,9 @@ function Composer({
   /** No plan bar above — the composer sits flush against the feed. */
   flush: boolean
   modes?: SessionModes | undefined
+  /** The agent session has no modes (ACP v2): its mode-like config option
+   *  is shown with the others (`shownConfigOptions`). */
+  modeless?: boolean | undefined
   commands: CommandInfo[]
   configOptions: SessionConfigOption[]
   /** The picks this session was started (or last switched) with — what the gear
@@ -1687,6 +1715,7 @@ function Composer({
                   sessionId={sessionId}
                   agentKind={agentKind}
                   modes={modes}
+                  modeless={modeless}
                   configOptions={configOptions}
                   configValues={configValues}
                 />
@@ -1727,6 +1756,7 @@ function GearPopup({
   sessionId,
   agentKind,
   modes,
+  modeless,
   configOptions,
   configValues
 }: {
@@ -1734,6 +1764,7 @@ function GearPopup({
   /** The session agent's kind — passed to the kind-scoped model resolver. */
   agentKind?: string | undefined
   modes?: SessionModes | undefined
+  modeless?: boolean | undefined
   configOptions: SessionConfigOption[]
   configValues?: Record<string, string | boolean> | undefined
 }) {
@@ -1746,14 +1777,11 @@ function GearPopup({
   // the view — this component renders whatever it hands back.
   const view = agentOptionView(agentKind)
   // The agent may surface Mode as a config option too; the dedicated mode group
-  // already renders it, so drop the duplicate control. What the session itself
-  // picked is layered back on for the agents that never echo a choice — see
-  // `withPickedValues`.
-  const cfg = withPickedValues(
-    configOptions.filter((o) => o.category !== 'mode'),
-    configValues,
-    agentKind
-  )
+  // already renders it, so drop the duplicate control — unless the session has
+  // no modes (ACP v2), where that option is its mode (`shownConfigOptions`).
+  // What the session itself picked is layered back on for the agents that
+  // never echo a choice — see `withPickedValues`.
+  const cfg = withPickedValues(shownConfigOptions(configOptions, modeless, agentKind), configValues, agentKind)
   const sectionTitle = (o: SessionConfigOption) =>
     o.category === 'model' ? 'MODEL' : o.category === 'thought_level' ? 'EFFORT' : o.name.toUpperCase()
 

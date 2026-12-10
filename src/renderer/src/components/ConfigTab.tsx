@@ -25,12 +25,13 @@ import {
   type McpEntry
 } from '../../../shared/mcp'
 import { resolveSkillSelection, type SkillEntry } from '../../../shared/skills'
-import { agentOptionView, pickerValue, withPickedValues } from '../../../shared/agentConfig'
+import { agentOptionView, pickerValue, shownConfigOptions, withPickedValues } from '../../../shared/agentConfig'
 import { agentVocabulary, isBlanketMode } from '../../../shared/agentVocabulary'
 import { agentDef } from '../../../shared/agents'
 import { agentKind, agentName, useAgentConfig, useAgents } from '../useAgents'
 import { useMcpEntries } from '../useMcp'
 import { useSkillEntries } from '../useSkills'
+import { usePiiStatus } from '../usePii'
 import { NetworkPicker } from './Network'
 import { PickerField } from './PickerField'
 import { useOutsideClose } from '../hooks'
@@ -219,6 +220,11 @@ function SkillSelectedRow({
 }
 
 /** `https://github.com/acme/checkout-web.git` → `acme/checkout-web`. */
+/** Masking under ACP v2 (docs/requirements-pii-mask.md §9): v2 has no client
+ *  file/terminal methods, so the barrier reaches the chat only. */
+const V2_MASKING_NOTE =
+  'Masking covers the chat only in ACP v2: the agent reads files and runs commands itself, so file and command access are not masked.'
+
 function shortRepoUrl(url: string): string {
   const cleaned = url.replace(/\.git$/, '').replace(/\/+$/, '')
   return /[:/]([^:/]+\/[^:/]+)$/.exec(cleaned)?.[1] ?? cleaned
@@ -455,6 +461,17 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
   // switching to a supporting agent and back loses nothing.
   const draftAgentDef = agentDef(agentKind(agents, info.agent) ?? '')
   const skillsUnsupported = !!draftAgentDef && draftAgentDef.skillsDir === null
+  // ACP v2 (preview) is offered only for a kind whose pinned adapter serves it
+  // (`AgentManifest.acpV2`). The pick is saved like any other draft setting
+  // and read at the start: the session asks its adapter for v2 (and carries
+  // on in v1, saying so in the chat, if the adapter refuses).
+  const acpV2Supported = !!draftAgentDef?.acpV2
+  const acpV2 = info.acpVersion === 2
+  // v2 has no client file/terminal methods, so masking cannot reach the
+  // agent's own file reads and commands there (docs/requirements-pii-mask.md
+  // §9): only the chat is masked. Said where the pick is made.
+  const piiStatus = usePiiStatus(info.id)
+  const maskingOn = !!piiStatus?.settings.backend
 
   const setSkill = (name: string, on: boolean): void =>
     patch({
@@ -837,6 +854,40 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
         {advancedOpen && (
           <>
             {advancedOptions.map(configBlock)}
+            <div className="hc-block">
+              <div className="seclabel-row">
+                <span className="seclabel">ACP V2 (PREVIEW)</span>
+                <InfoDot text="speak the preview version 2 of the Agent Client Protocol with this session's agent. Fixed once the session starts." />
+              </div>
+              <div className="chip-row">
+                <button
+                  type="button"
+                  className={`chip-btn ${acpV2 ? 'on' : ''}`}
+                  disabled={!acpV2Supported}
+                  onClick={() => patch({ acpVersion: 2 })}
+                >
+                  on
+                </button>
+                <button
+                  type="button"
+                  className={`chip-btn ${!acpV2 ? 'on' : ''}`}
+                  disabled={!acpV2Supported}
+                  onClick={() => patch({ acpVersion: 1 })}
+                >
+                  off
+                </button>
+              </div>
+              {!acpV2Supported && (
+                <div className="hc-note">
+                  {draftAgentDef
+                    ? `${draftAgentDef.label}'s adapter does not support ACP v2 yet.`
+                    : 'Pick an agent first.'}
+                </div>
+              )}
+              {acpV2Supported && acpV2 && maskingOn && (
+                <div className="hc-note">{V2_MASKING_NOTE}</div>
+              )}
+            </div>
             <div className="hc-foot">
               <span className="spacer" />
               <button
@@ -873,6 +924,10 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
   // as active tags — the note below says what happened to it instead.
   const liveAgentDef = agentDef(agentKind(agents, info.agent) ?? '')
   const skillsUnsupported = !!liveAgentDef && liveAgentDef.skillsDir === null
+  // The draft page's ACP v2 masking note, for a session that does speak v2
+  // (negotiated, not just picked): masking may have been turned on since.
+  const piiStatus = usePiiStatus(info.id)
+  const v2Unmasked = snapshot.acpSessionVersion === 2 && !!piiStatus?.settings.backend
   return (
     <div className="ns-body">
       <div className="draft-settings">
@@ -908,6 +963,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           {skills.length === 1 ? 'skill was' : 'skills were'} not mounted
         </div>
       )}
+      {v2Unmasked && <div className="hc-note">{V2_MASKING_NOTE}</div>}
       {/* A queued session has not started yet: everything here is still a
           draft's, one step away — taking it off the queue makes it editable
           in place (the pane follows the state, see main's `session.state`). */}
@@ -928,6 +984,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           sessionId={info.id}
           agentKind={agentKind(agents, info.agent)}
           modes={snapshot.modes}
+          modeless={snapshot.modeless}
           configOptions={snapshot.configOptions ?? []}
           configValues={info.configValues}
         />
@@ -943,12 +1000,15 @@ function LiveHarness({
   sessionId,
   agentKind: kind,
   modes,
+  modeless,
   configOptions,
   configValues
 }: {
   sessionId: string
   agentKind?: string | undefined
   modes?: SessionModes | undefined
+  /** No modes (ACP v2): the mode-like config option is shown with the others. */
+  modeless?: boolean | undefined
   configOptions: SessionConfigOption[]
   /** The session's own picks — layered over an agent that never echoes a
    *  choice back, exactly as the composer's gear popup does (`withPickedValues`). */
@@ -958,11 +1018,7 @@ function LiveHarness({
     window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(String(e)))
   const setConfig = (opt: SessionConfigOption, value: string | boolean) =>
     window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(String(e)))
-  const cfg = withPickedValues(
-    configOptions.filter((o) => o.category !== 'mode'),
-    configValues,
-    kind
-  )
+  const cfg = withPickedValues(shownConfigOptions(configOptions, modeless, kind), configValues, kind)
   const view = agentOptionView(kind)
   const sectionTitle = (o: SessionConfigOption) =>
     o.category === 'model' ? 'MODEL' : o.category === 'thought_level' ? 'EFFORT' : o.name.toUpperCase()

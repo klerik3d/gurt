@@ -8,7 +8,7 @@ import {
 } from '../../shared/types'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
-import { claimsCollide } from './pure'
+import { agentWorking, claimsCollide } from './pure'
 import type { Claim, Session } from './types'
 
 /** RPM's hold on an executor's write clones (`SessionsPort.hold`, t3v2 §6.2):
@@ -491,6 +491,8 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
     // A queued holder is the scheduler's business, not the reaper's: it owns
     // a container it is about to start into.
     if (o.info.state === 'queued' || o.info.state === 'starting' || o.busy || o.nudgePending) continue
+    // Its agent is at work of its own (ACP v2 background work): not idle.
+    if (agentWorking(o)) continue
     // RPM holds it (a step is running or waits): a handoff would stop it.
     if (mgr.cloneHolds.has(o.info.id)) continue
     // Only a fully-up container is stoppable — one still building/post is

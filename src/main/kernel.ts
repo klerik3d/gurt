@@ -350,8 +350,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   // Accounting, not content: `detail` carries the adapter's own stop/error
   // prose and is deliberately left out — the failure itself is already logged
   // by the turn that threw it.
+  // `acp`: the ACP version the run speaks — a log field only, never part of
+  // the usage ledger's record.
   bus.on('agent.turn', ({ sessionId, agent, kind, ms, outcome }) =>
-    sessionLog.info('agent.turn', { s: sessionId, agent, kind, ms, outcome })
+    sessionLog.info('agent.turn', { s: sessionId, agent, kind, acp: sessions.acpVersion(sessionId), ms, outcome })
   )
   // Provisioning output is volume, and per session: it goes to that session's
   // own file and never to the app log.
@@ -497,6 +499,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   })
   bus.on('session.awaiting', ({ sessionId, awaiting }) => {
     if (!awaiting) idle(sessionId)
+  })
+  // ACP v2: the agent's own work (background work, a cycle it started) holds
+  // the container like a turn does; its end is a turn end for this policy.
+  bus.on('session.agentWork', ({ sessionId, working }) => {
+    if (working) containers.noteActive(sessionId)
+    else idle(sessionId)
   })
   // A dead adapter leaves a non-busy session with no turn end to emit — its
   // container would otherwise keep running if a pending stop had been cancelled.
@@ -749,6 +757,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     async editDraft(sessionId: string, patch: SessionDraftPatch): Promise<void> {
       if (patch.role !== undefined && !isSessionRole(patch.role))
         throw new Error(`unknown session role "${String(patch.role)}"`)
+      if (patch.acpVersion !== undefined && patch.acpVersion !== 1 && patch.acpVersion !== 2)
+        throw new Error(`unknown ACP version "${String(patch.acpVersion)}"`)
       assertRepoModes(patch.repoModes)
       const info = sessions.snapshot(sessionId)?.info
       // A watcher or a reviewer is its manager's alone (docs/requirements-watchers.md

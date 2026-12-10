@@ -245,6 +245,14 @@ body {
   flex: none;
   background: var(--dot);
 }
+.dot-md {
+  width: 7px;
+  height: 7px;
+}
+.dot-sm {
+  width: 6px;
+  height: 6px;
+}
 .dot-green {
   --dot: var(--green);
 }
@@ -1507,7 +1515,7 @@ textarea.input {
   color: var(--faint);
   cursor: pointer;
 }
-.msg-action:hover {
+.msg-action:hover:not(:disabled) {
   color: var(--accent);
 }
 .msg-sys {

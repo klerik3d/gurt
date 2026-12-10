@@ -64,6 +64,22 @@ the manager, so the dependencies run one way: `types` → `pure`, `modes`,
   deleting/renaming/archiving sessions, and draft
   creation/copy/rewind/branch.
 
+None of them speaks ACP on the wire. Each connection holds an `AcpProtocol`
+(`src/main/acpProtocol/`) that turns gurt's operations (start, resume, fork,
+prompt, cancel, set mode or option) into the version's methods, and the agent's
+traffic into `AgentEvent`s and `PermissionRequest`s. It also carries the one
+"turn ended" signal: `prompt()` settles with a `TurnEnd`. `v1.ts` speaks ACP v1
+(schemas in `src/main/acp.ts`), `v2.ts` the v2 Preview (schemas in
+`src/main/acpV2.ts`); `createProtocol` asks for the session's version, and
+`negotiate.ts` falls back to v1 when an adapter refuses v2. `capabilities` says
+what the connection supports (prompt content, fork, modes, client fs/terminal).
+The version a session's agent session was created under is persisted
+(`acpSessionVersion`), and a resume asks for that one. ACP v2 is an opt-in
+preview per session (the Config tab switch, for kinds whose manifest sets
+`acpV2`): no modes (config options only), no client fs/terminal, background
+work that keeps a session from idling, and rewind only through a native fork
+— see [requirements-acp-v2.md](requirements-acp-v2.md).
+
 Historical specs and design notes live in this folder — see its [index](README.md).
 
 ### Agents
@@ -522,7 +538,10 @@ the agent's own state lives in the container and does not survive recreation.
   Config tab picks **auto / manual** per session — `auto` switches the ACP
   session into the agent's auto/accept mode, it does not answer prompts itself
 - **Esc** → `session/cancel` (the chat header shows "esc to stop"; queued
-  prompts go back to the composer); stop reasons surfaced
+  prompts go back to the composer); stop reasons surfaced. On ACP v2 it also
+  stops the agent's background work where the agent allows it
+  (`tool_call/cancel`, `terminal/cancel`); the header shows "background work
+  running (N)" while there is any, and the session is not idle meanwhile
 - session modes and config options (model, effort, boolean options such as
   fast mode) → chips in the composer's ⚙ "Session settings" popup and the
   Config tab, applied with `session/set_config_option`; blanket-bypass modes
@@ -533,9 +552,14 @@ the agent's own state lives in the container and does not survive recreation.
   attachments, "Add context" for files and folders, dictation
 
 Client fs read/write and client-side terminals (`src/main/acpClient.ts`) are
-advertised in the ACP handshake only for a masking session (see PII / secret
-masking below); otherwise they are declared unsupported and agents use their
-own tools inside the container.
+advertised in the ACP handshake only for a masking session on ACP v1 (see PII /
+secret masking below); otherwise they are declared unsupported and agents use
+their own tools inside the container. ACP v2 has no such methods, so a v2
+session never advertises them, masking or not.
+
+On ACP v2 the chat also shows each subagent as one placeholder row, and Rewind
+is disabled (with the reason) for a session whose adapter does not advertise
+`session/fork` — v2 never falls back to a new session plus a preface.
 
 A turn that ends without `complete` gets one automatic nudge, then the session
 is marked `incomplete` (researcher, inspector and operator have no turn contract). MCP
@@ -753,11 +777,12 @@ agent sees. See [requirements-pii-mask.md](requirements-pii-mask.md).
 - **Fails closed.** If the detector is unavailable (a sidecar still building,
   say), the turn ends with a visible error and nothing is sent unmasked.
 
-For a masking session Gurt also advertises the ACP `fs/*` and `terminal/*`
-client methods and answers them itself in the container, encoding what it hands
-the agent and revealing what the agent sends (requirements doc §9.1) — whether
-an adapter routes its file access and commands through them is up to the
-adapter; `acp.client.call` in the log shows which do.
+For a masking session on ACP v1 Gurt also advertises the ACP `fs/*` and
+`terminal/*` client methods and answers them itself in the container, encoding
+what it hands the agent and revealing what the agent sends (requirements doc
+§9.1) — whether an adapter routes its file access and commands through them is
+up to the adapter; `acp.client.call` in the log shows which do. ACP v2 removed
+those methods: on v2 the barrier covers chat and MCP traffic only (§9.3).
 
 MCP traffic is rewritten at the session proxy, which asks the host to reveal
 what goes to a server and encode what comes back (§9.2); a message that cannot

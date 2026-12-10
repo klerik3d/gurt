@@ -10,15 +10,16 @@ export default tseslint.config(
 
   js.configs.recommended,
 
-  // TypeScript sources. `projectService` resolves each file to its real project
-  // through the solution-style tsconfig.json (node config for main/preload/
-  // shared, web config for the renderer), which is what the type-aware rules
-  // below need.
+  // Reuse a TypeScript program per project during repository-wide lint.
+  // List the node project first for sources shared with the renderer.
   {
     files: ['src/**/*.{ts,tsx}', 'packages/*/src/**/*.ts', 'electron.vite.config.ts'],
     extends: [tseslint.configs.recommendedTypeChecked],
     languageOptions: {
-      parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname }
+      parserOptions: {
+        project: ['./tsconfig.node.json', './tsconfig.web.json', './packages/remote-protocol/tsconfig.json'],
+        tsconfigRootDir: import.meta.dirname
+      }
     },
     rules: {
       // One import statement per module: a type and a value from the same

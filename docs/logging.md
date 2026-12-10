@@ -143,7 +143,10 @@ escaped, and `\n` written as `\\n`, so one record stays one line.
 | `relay.protocol-error`    | WRN   | `what` (a frame error code or the out-of-order frame)      |
 | `relay.push-refused`      | WRN   | `code` (`PUSH_ERR`)                                        |
 | `relay.send-failed`       | WRN   | `type`, `err`                                              |
-| `session.end`             | INF   | `s`, `turns`, `ms`, `stopReason`, `exitCode`               |
+| `session.end`             | INF   | `s`, `turns`, `ms`, `stopReason`, `exitCode`, `acp` (the ACP version the connection negotiated: `1` or `2`) |
+| `agent.turn`              | INF   | `s`, `agent`, `kind`, `acp` (the run's ACP version), `ms`, `outcome` — one finished round-trip (accounting; the adapter's stop/error prose is left out) |
+| `turn.limited`            | INF   | `s`, `agent`, `acp`, `signal`, `resetAt` — the turn ended on a plan limit |
+| `acp.fallback`            | INF   | `s`, `agent`, `acp` — the session asked for ACP v2 and its adapter refused; it speaks v1 |
 | `agent.spawn`             | INF   | `s`, `cmd`, `pid`, `c`, `env` (injected variable *names*)   |
 | `agent.exit`              | INF   | `s`, `pid`, `code`, `signal`, `ms`                         |
 | `proc.spawn`              | DBG † | `cmd`, `argv`, `pid`                                       |
