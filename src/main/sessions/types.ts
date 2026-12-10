@@ -1,10 +1,7 @@
 import type {
   AcpHttpMcpServer,
   AgentConfig,
-  AgentDraftSummary,
   AgentSessionRequest,
-  AgentSessionUpdate,
-  ChangeProposal,
   ChatEntry,
   DpmInFlight,
   EnvRef,
@@ -12,13 +9,11 @@ import type {
   PersistedSession,
   PromptContext,
   PromptImage,
-  RepoMode,
   SessionConfigOption,
   SessionInfo,
   SessionLogRecord,
   SessionNetwork,
   SessionModes,
-  SessionRole,
   SessionSnapshot,
   SkillSelection,
   StoredProposal
@@ -35,7 +30,7 @@ import type {
 import type { ContainerStatusReason } from '../../shared/events'
 import type { ProxyConfig } from '../../shared/proxy'
 import type { LaunchContext } from '../containers'
-import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
+import type { AdminHooks, GurtHooks, ProactiveHooks, WatcherToolHooks } from '../mcp/gurtServer'
 import type { AcpProtocol, BackgroundWork, PermissionAnswer } from '../acpProtocol'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
@@ -360,24 +355,7 @@ export interface SessionEvents {
   resolveGurtServer: (
     ref: EnvRef,
     sessionId: string,
-    hooks: {
-      role: SessionRole
-      mounts: { repo: string; mode: RepoMode }[]
-      onComplete: (p: ChangeProposal) => void
-      onCreateSession: (req: AgentSessionRequest) => Promise<{ sessionId: string; title: string }>
-      onUpdateSession: (sessionId: string, upd: AgentSessionUpdate) => Promise<AgentDraftSummary>
-      onListDrafts: () => AgentDraftSummary[]
-      /** Present only for an inspector or operator session — routes its admin
-       *  tools into the ws-bound admin surface
-       *  (docs/requirements-session-operator.md §3). */
-      admin?: AdminHooks
-      /** Present only for a proactive run (docs/design-proactive-agents.md §4). */
-      proactive?: ProactiveHooks
-      /** Present only for a watcher (docs/requirements-watchers.md §4). */
-      watcher?: WatcherToolHooks
-      /** RPM's tools, for an executor or reviewer while RPM has registered them. */
-      rpm?: RpmToolHooks
-    }
+    hooks: GurtHooks
   ) => Promise<AcpHttpMcpServer>
   /** A proactive run's tools, bound by the session manager to the run's own
    *  workspace, agent (= its scope) and session id — never to anything the

@@ -6,24 +6,18 @@ import {
   missingRepoReason,
   sessionRole,
   type AcpHttpMcpServer,
-  type AgentDraftSummary,
-  type AgentSessionRequest,
-  type AgentSessionUpdate,
-  type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
   type EnvRef,
   type McpSelection,
   type PromptContext,
   type PromptImage,
-  type RepoMode,
   type SessionInfo,
-  type SessionRole
 } from '../../shared/types'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
-import type { AdminHooks, ProactiveHooks, RpmToolHooks, WatcherToolHooks } from '../mcp/gurtServer'
+import type { GurtHooks } from '../mcp/gurtServer'
 import { oauthStoredAccess } from '../oauth'
 import { scopeKeeper } from '../oauth/keeper'
 import type { PiiMask } from '../pii'
@@ -52,19 +46,7 @@ export interface StartCtx {
   readonly detachEpoch: Map<string, number>
   emitState(s: Session, reason?: SessionStateReason, err?: unknown): void
   readonly events: SessionEvents
-  gurtHooks(s: Session): {
-    role: SessionRole
-    mounts: { repo: string; mode: RepoMode }[]
-    onComplete: (p: ChangeProposal) => void
-    onCreateSession: (req: AgentSessionRequest) => Promise<{ sessionId: string; title: string }>
-    onUpdateSession: (sessionId: string, upd: AgentSessionUpdate) => Promise<AgentDraftSummary>
-    onListDrafts: () => AgentDraftSummary[]
-    admin?: AdminHooks
-    proactive?: ProactiveHooks
-    watcher?: WatcherToolHooks
-    cacheSeconds?: number
-    rpm?: RpmToolHooks
-  }
+  gurtHooks(s: Session): GurtHooks
   keepOAuthScopeFresh(s: Session, ctx: LaunchContext, selection: McpSelection[] | undefined, planOpts: Parameters<typeof resolveProxyPlan>[4], pushedPlan: ResolvedProxyPlan): void
   readonly mask: PiiMask
   maskEnabled(): boolean
