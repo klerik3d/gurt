@@ -142,7 +142,7 @@ const waitSession = async (title, labels, timeout = 900000) => {
 // Task-pane CONTAINERS rows, matched by the owning session's title.
 const CONTAINER_ROW = (title) => `.env-row:has(.env-name:text-is("${title}"))`
 const containerAction = async (title, action) => {
-  await page.click(`${CONTAINER_ROW(title)} button[title="container actions"]`)
+  await page.click(`${CONTAINER_ROW(title)} button[title="Container actions"]`)
   await page.click(`${CONTAINER_ROW(title)} .session-menu-pop .menu-item:text-is("${action}")`)
 }
 const waitContainerStatus = (title, status, timeout = 180000) =>
