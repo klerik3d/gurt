@@ -2292,6 +2292,12 @@ textarea.input {
   flex-direction: column;
   box-shadow: var(--shadow-lg);
 }
+/* The dialog container only takes focus as a fallback (useDialogFocus); it is
+   not a control, so it wears no ring. */
+.modal:focus,
+.dialog:focus {
+  outline: none;
+}
 .modal-wide {
   width: 760px;
 }

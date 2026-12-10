@@ -52,7 +52,7 @@ import {
 } from '../../shared/doctor'
 import { NotificationsPanel } from './components/NotificationsPanel'
 import { NotificationPopups } from './components/NotificationPopups'
-import { useOutsideClose } from './hooks'
+import { hasOpenDialog, useOutsideClose } from './hooks'
 import { isReviewed, lastTurns, markSeen, useSeen, useUsage } from './reviewed'
 import { scopeStatus, type ScopeStatus } from './scopeStatus'
 import { useRpmOverview } from './useRpmOverview'
@@ -799,7 +799,10 @@ export default function App() {
   // macOS never lets ⌘`/⌘⇧` reach here as a keydown (see `cycleWorkspace`
   // above) — main forwards it over IPC instead once its hidden accelerator
   // fires. Harmless no-op on other platforms, which just never emit it.
-  useEffect(() => window.gurt.onHotkeyCycleWorkspace(cycleWorkspace), [cycleWorkspace])
+  useEffect(
+    () => window.gurt.onHotkeyCycleWorkspace((dir) => { if (!hasOpenDialog()) cycleWorkspace(dir) }),
+    [cycleWorkspace]
+  )
 
   const toggleWorkSidebar = useCallback((mode: WorkMode) => {
     setLeftSidebarVisible((visible) => view === 'work' && workMode === mode ? !visible : true)
@@ -814,6 +817,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
+      // What is behind an open modal is inert: no palette, navigation or new
+      // session from under it.
+      if (hasOpenDialog()) return
       if (bindingMatchesEvent(hotkeys.workspaceNext, e)) {
         e.preventDefault()
         cycleWorkspace(1)

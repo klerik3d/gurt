@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { InterruptedSession } from '../../../shared/types'
 import { run } from '../async'
 import { Icon } from './icons'
@@ -13,40 +13,8 @@ export function SessionRecoveryModal({ sessions, onResumed, onClose }: {
   const [busy, setBusy] = useState(false)
   const [resuming, setResuming] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const bodyRef = useRef<HTMLDivElement>(null)
   const chosen = sessions.filter((s) => selected.has(s.id))
   const allSelected = chosen.length === sessions.length
-
-  // Keep keyboard navigation inside this startup prompt and return focus when
-  // it closes. The regular modal handles Escape and backdrop dismissal.
-  useEffect(() => {
-    const previous = document.activeElement
-    const dialog = bodyRef.current?.closest<HTMLElement>('.modal')
-    if (!dialog) return
-    bodyRef.current?.querySelector<HTMLInputElement>('input')?.focus()
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return
-      const controls = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')]
-      const first = controls[0]
-      const last = controls.at(-1)
-      if (!first || !last) { event.preventDefault(); return }
-      if (!dialog.contains(document.activeElement)) {
-        event.preventDefault()
-        first.focus()
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('keydown', onKey, true)
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
-    }
-  }, [])
 
   const resume = async () => {
     if (busy || !chosen.length) return
@@ -72,7 +40,7 @@ export function SessionRecoveryModal({ sessions, onResumed, onClose }: {
   }
 
   return <Modal title="Resume sessions" width={560} dismissible={!busy} onClose={onClose}>
-    <div className="modal-body recovery-body" ref={bodyRef} aria-busy={busy}>
+    <div className="modal-body recovery-body" aria-busy={busy}>
       <div className="recovery-intro">
         <span className="recovery-icon"><Icon name="history" size={22} /></span>
         <div>
@@ -87,8 +55,8 @@ export function SessionRecoveryModal({ sessions, onResumed, onClose }: {
         </button>
       </div>
       <div className="recovery-list" role="group" aria-label="Sessions to resume">
-        {sessions.map((session) => <label key={session.id} className={`recovery-session${selected.has(session.id) ? ' selected' : ''}${busy ? ' busy' : ''}`}>
-          <input type="checkbox" checked={selected.has(session.id)} disabled={busy}
+        {sessions.map((session, index) => <label key={session.id} className={`recovery-session${selected.has(session.id) ? ' selected' : ''}${busy ? ' busy' : ''}`}>
+          <input type="checkbox" autoFocus={index === 0} checked={selected.has(session.id)} disabled={busy}
             onChange={(e) => setSelected((previous) => {
               const next = new Set(previous)
               if (e.target.checked) next.add(session.id)

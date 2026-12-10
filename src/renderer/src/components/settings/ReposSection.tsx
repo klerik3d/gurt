@@ -401,6 +401,13 @@ function PublishRepoModal({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [result, setResult] = useState<PublishResult | null>(null)
+  const doneRef = useRef<HTMLButtonElement>(null)
+  // This Modal is the same instance across Publish and Published, so its
+  // mount-time focus never re-runs: the Publish button that had focus is gone
+  // by now. Say where focus goes once the result is showing.
+  useEffect(() => {
+    if (result) doneRef.current?.focus()
+  }, [result])
 
   // Only a token can create a repository through the forge API, and only on a
   // forge gurt has a provider for — GitHub today.
@@ -450,7 +457,7 @@ function PublishRepoModal({
         </div>
         <div className="modal-foot">
           <span className="spacer" />
-          <button className="btn btn-primary" onClick={onPublished}>
+          <button key="done" ref={doneRef} className="btn btn-primary" onClick={onPublished}>
             Done
           </button>
         </div>
