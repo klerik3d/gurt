@@ -91,6 +91,22 @@
   --scrim: rgb(0 0 0 / 0.5);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+
+  .dot-pulse,
+  .env-building,
+  .diff-refreshing,
+  .ts-item.ts-running,
+  .pinned-req-text {
+    /* Override the animation declarations in the component rules below. */
+    animation: none !important;
+  }
+}
+
 /* Warm paper — the same hues, lifted: `--app` is the page, `--surface` and
    `--panel` the cards on it, darkening toward `--hover` instead of
    lightening. Status colours are deepened to hold contrast on white. */
@@ -1351,14 +1367,6 @@ textarea.input {
 @keyframes pinned-swap {
   from {
     opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pinned-req,
-  .pinned-req-text,
-  .jump-latest {
-    transition: none;
-    animation: none;
   }
 }
 .pinned-req-jump {
