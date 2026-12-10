@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useState, type CSSProperties } from 'react'
 import type { SessionSnapshot, Tree } from '../../../shared/types'
 import {
   HEX_COLOR_RE,
@@ -77,6 +77,7 @@ export function ProactivePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configKey])
 
+  const instructionsLabelId = useId()
   const [prompt, setPrompt] = useState(template?.startPrompt ?? '')
   useEffect(() => setPrompt(template?.startPrompt ?? ''), [template?.startPrompt])
 
@@ -328,7 +329,7 @@ export function ProactivePane({
 
         <div className="tp-section">
           <div className="seclabel-row">
-            <span className="seclabel">INSTRUCTIONS</span>
+            <span className="seclabel" id={instructionsLabelId}>INSTRUCTIONS</span>
             <InfoDot
               text={
                 'What to watch, what to raise, and what to leave out. A scope you delete may come back on a ' +
@@ -337,6 +338,7 @@ export function ProactivePane({
             />
           </div>
           <textarea
+            aria-labelledby={instructionsLabelId}
             className="draft-prompt"
             rows={8}
             value={prompt}

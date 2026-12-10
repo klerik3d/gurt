@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { piiCredentials, type CredentialEntry } from '../../../../shared/credentials'
 import {
   PII_BACKENDS,
@@ -44,6 +44,7 @@ export function MaskingSection() {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [analyzer, setAnalyzer] = useState<PiiAnalyzerStatus | null>(null)
+  const testLabelId = useId()
   const [sample, setSample] = useState('')
   const [result, setResult] = useState<PiiTestResult | null>(null)
   const [testError, setTestError] = useState('')
@@ -399,8 +400,9 @@ export function MaskingSection() {
 
             {status?.ready && (
               <div className="fld">
-                <span className="seclabel">TEST</span>
+                <span className="seclabel" id={testLabelId}>TEST</span>
                 <textarea
+                  aria-labelledby={testLabelId}
                   className="input mono"
                   rows={3}
                   spellCheck={false}

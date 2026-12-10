@@ -90,6 +90,7 @@ function RepoModal({
   const [local, setLocal] = useState(!!initial?.local)
   const [publishing, setPublishing] = useState(false)
   const [name, setName] = useState(initial?.name ?? '')
+  const repoUrlLabelId = useId()
   const [url, setUrl] = useState(initial?.url ?? '')
   const [credentialId, setCredentialId] = useState(initial?.credentialId ?? '')
   const [credentials, setCredentials] = useState<CredentialEntry[]>([])
@@ -251,8 +252,9 @@ function RepoModal({
           </div>
         ) : (
           <div className="fld">
-            <span className="seclabel">REPOSITORY URL</span>
+            <span className="seclabel" id={repoUrlLabelId}>REPOSITORY URL</span>
             <input
+              aria-labelledby={repoUrlLabelId}
               className="input mono"
               placeholder="https://github.com/acme/checkout-web"
               value={url}

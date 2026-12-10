@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import type { Tree } from '../../../../shared/types'
 import {
   skillNameProblem,
@@ -154,6 +154,7 @@ function SkillModal({
 }) {
   const editing = !!initial
   const [name, setName] = useState(initial?.name ?? '')
+  const skillDocLabelId = useId()
   const [doc, setDoc] = useState('')
   const [loaded, setLoaded] = useState(!editing)
   const [error, setError] = useState('')
@@ -255,8 +256,9 @@ function SkillModal({
         </label>
 
         <div className="fld">
-          <span className="seclabel">SKILL.md</span>
+          <span className="seclabel" id={skillDocLabelId}>SKILL.md</span>
           <textarea
+            aria-labelledby={skillDocLabelId}
             className="input mono snippet-input"
             rows={18}
             spellCheck={false}

@@ -181,6 +181,7 @@ export function ProactiveSidebar({
                 <Dot tone={dot.tone} pulse={dot.pulse} hollow={dot.hollow} />
                 {renaming?.name === a.name ? (
                   <RenameInput
+                    ariaLabel="Agent name"
                     value={renaming.draft}
                     error={rename.error}
                     onChange={(draft) => setRenaming({ name: a.name, draft })}

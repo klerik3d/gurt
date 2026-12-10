@@ -132,6 +132,7 @@ export function WatcherSidebar({
                 <Dot tone={dot.tone} pulse={dot.pulse} hollow={dot.hollow} />
                 {renaming?.name === w.name ? (
                   <RenameInput
+                    ariaLabel="Watcher name"
                     value={renaming.draft}
                     error={rename.error}
                     onChange={(draft) => setRenaming({ name: w.name, draft })}
