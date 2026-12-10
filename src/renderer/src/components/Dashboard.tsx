@@ -68,18 +68,10 @@ function usePlanUsage(): Record<string, PlanUsage> {
   return plan
 }
 
-/** What the board files a session under: its status. */
-export type BoardStatus = SessionStatus
-
-/** Exported for scripts/dashboard-groups.test.mjs. */
-export function boardStatus(info: SessionInfo): BoardStatus {
-  return sessionStatus(info)
-}
-
 /** Every session in the tree, with the live overlay folded into its status. */
 interface Row {
   info: SessionInfo
-  status: BoardStatus
+  status: SessionStatus
   /** ISO end of the session's last recorded turn — set only on `idle` rows, and
    *  the order the DONE column reads in. */
   finishedAt?: string
@@ -229,7 +221,7 @@ function allSessions(
     for (const task of ws.tasks)
       for (const s of task.sessions) {
         const info = { ...s, ...activity[s.id] }
-        rows.push({ info, status: boardStatus(info) })
+        rows.push({ info, status: sessionStatus(info) })
       }
   return rows
 }
