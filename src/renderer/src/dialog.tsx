@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
+import { useDialogFocus } from './hooks'
 
 /**
  * App-native replacement for `window.alert` / `window.confirm`. The OS chrome of
@@ -48,8 +49,6 @@ export const confirmDialog = (message: string, opts?: Omit<DialogRequest, 'messa
 /** Root-mounted host that renders queued dialogs one at a time. */
 export function DialogHost(): JSX.Element | null {
   const [queue, setQueue] = useState<ActiveDialog[]>([])
-  const okRef = useRef<HTMLButtonElement>(null)
-  const cancelRef = useRef<HTMLButtonElement>(null)
   const current = queue[0]
 
   useEffect(() => {
@@ -67,36 +66,60 @@ export function DialogHost(): JSX.Element | null {
     })
   }, [])
 
+  if (!current) return null
+  return <DialogView current={current} close={close} />
+}
+
+/** Mounted for as long as the queue is non-empty (not per dialog), so focus
+ *  returns to the opener once, when the queue drains — not between dialogs. */
+function DialogView({ current, close }: { current: ActiveDialog; close: (ok: boolean) => void }): JSX.Element {
+  const okRef = useRef<HTMLButtonElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  const messageId = useId()
+
   // Focus the default action and wire Enter/Esc while a dialog is open. For a
   // destructive confirm the safe button is the default — Enter must not delete;
   // confirming takes a deliberate Tab or click.
+  useDialogFocus(dialogRef, {
+    initial: () => (current.danger ? cancelRef.current ?? okRef.current : okRef.current),
+    refocusKey: current
+  })
   useEffect(() => {
-    if (!current) return
-    ;(current.danger ? cancelRef.current ?? okRef.current : okRef.current)?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         close(false)
       } else if (e.key === 'Enter') {
-        // Enter confirms only from the default action; a user who tabbed to
-        // another button (Cancel) gets that button's own activation instead.
+        // Enter confirms only from the default action. On any other element of
+        // the dialog — Cancel, or the container a click on the message focuses —
+        // it must not: Cancel gets its own activation, the rest does nothing.
+        // With focus outside the dialog a destructive confirm still refuses:
+        // confirming takes a deliberate Tab or click.
         const a = document.activeElement
-        if (a instanceof HTMLButtonElement && a !== okRef.current) return
+        if (a !== okRef.current && (current.danger || dialogRef.current?.contains(a))) return
         e.preventDefault()
         close(true)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [current, close])
-
-  if (!current) return null
+  }, [close, current.danger])
 
   return (
     <div className="modal-backdrop" onMouseDown={() => close(false)}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
-        {current.title && <div className="dialog-title">{current.title}</div>}
-        <div className="dialog-message">{current.message}</div>
+      <div
+        ref={dialogRef} tabIndex={-1}
+        className="dialog"
+        role="alertdialog" aria-modal="true"
+        aria-labelledby={current.title ? titleId : undefined}
+        aria-label={current.title ? undefined : current.kind === 'confirm' ? 'Confirm' : 'Alert'}
+        aria-describedby={messageId}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        {current.title && <div id={titleId} className="dialog-title">{current.title}</div>}
+        <div id={messageId} className="dialog-message">{current.message}</div>
         <div className="dialog-buttons">
           {current.kind === 'confirm' && (
             <button ref={cancelRef} className="dialog-cancel" onClick={() => close(false)}>

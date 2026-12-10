@@ -218,8 +218,8 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
           readAt: new Date().toISOString()
         }
         return pr
-      } catch (err) {
-        return { error: errText(err) }
+      } catch (e) {
+        return { error: errText(e) }
       }
     },
     async prHead(ws, task, pr) {
@@ -229,8 +229,8 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
         const j = JSON.parse(r.text) as { state?: unknown; headRefOid?: unknown }
         if (typeof j.state !== 'string' || typeof j.headRefOid !== 'string') return { error: 'the pull request read has no state or head commit' }
         return { state: j.state, headOid: j.headRefOid }
-      } catch (err) {
-        return { error: errText(err) }
+      } catch (e) {
+        return { error: errText(e) }
       }
     },
     async reviewThreads(ws, task, pr) {
@@ -238,8 +238,8 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
         const r = await call(ws, task, pr.repo, 'list_review_threads', { number: pr.number, repo: target(pr) })
         if (!r.ok) return { error: r.text || 'reading the review threads failed' }
         return keptThreads(JSON.parse(r.text) as ThreadsJson)
-      } catch (err) {
-        return { error: errText(err) }
+      } catch (e) {
+        return { error: errText(e) }
       }
     },
     async publishReview(ws, task, pr, review) {
@@ -255,8 +255,8 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
           // Posted all the same; no link to show.
         }
         return url ? { url } : {}
-      } catch (err) {
-        return { error: errText(err) }
+      } catch (e) {
+        return { error: errText(e) }
       }
     },
     async refreshBase(ws, task, repo, branch) {
@@ -266,8 +266,8 @@ export function createForgePort(server: ForgeServer = githubServer, reposOf: For
         // git's words when origin has no such branch, as opposed to a fetch that never got an answer.
         const missing = /couldn't find remote ref|could not find remote ref/i.test(r.text)
         return { ok: false, detail: r.text || 'git fetch failed', ...(missing && { missing: true as const }) }
-      } catch (err) {
-        return { ok: false, detail: errText(err) }
+      } catch (e) {
+        return { ok: false, detail: errText(e) }
       }
     }
   }

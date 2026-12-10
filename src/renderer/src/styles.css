@@ -2300,6 +2300,12 @@ textarea.input {
   flex-direction: column;
   box-shadow: var(--shadow-lg);
 }
+/* The dialog container only takes focus as a fallback (useDialogFocus); it is
+   not a control, so it wears no ring. */
+.modal:focus,
+.dialog:focus {
+  outline: none;
+}
 .modal-wide {
   width: 760px;
 }
@@ -3605,6 +3611,15 @@ button.set-card-head {
   padding: 10px 8px 12px;
   max-height: 46vh;
   overflow-y: auto;
+}
+.pal-options,
+.pal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pal-list .menu-empty:empty {
+  display: none;
 }
 .pal-group {
   padding: 8px 10px 4px;
