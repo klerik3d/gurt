@@ -21,7 +21,7 @@ export const WATCHER_TONE: Record<WatcherPhrase['tone'], Tone> = {
 }
 
 /** What a watcher's dot and phrase say (docs/requirements-watchers.md §3). */
-export function watcherDot(w: WatcherView, now: number): { phrase: WatcherPhrase; tone: Tone; pulse: boolean; hollow: boolean } {
+function watcherDot(w: WatcherView, now: number): { phrase: WatcherPhrase; tone: Tone; pulse: boolean; hollow: boolean } {
   const phrase = w.session
     ? watcherStatusOf(w.session, w.config, now)
     : ({ status: 'draft', tone: 'hollow', text: 'not started' } as const)

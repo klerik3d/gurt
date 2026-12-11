@@ -25,7 +25,7 @@ export function failedRead<T>(d: Keyed<T>, key: string, empty: T, error: string)
 }
 
 /** One read keyed by `key`, run again on `reload` ticks and when `listen` fires. */
-export function useRead<T>(
+function useRead<T>(
   key: string,
   empty: T,
   read: () => Promise<T>,

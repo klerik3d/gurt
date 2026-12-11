@@ -96,7 +96,7 @@ const POLL_FAST_MS = 60_000
 const POLL_SLOW_MS = 10 * 60_000
 
 /** §12: `<repo>:<n>:<step>`. */
-export const dpmStepKey = (repo: string, n: number, step: number): string => `${repo}:${n}:${step}`
+const dpmStepKey = (repo: string, n: number, step: number): string => `${repo}:${n}:${step}`
 
 /** What an update step came to (§5.4, §7): the new tip, a fail `next` decides again on, or a call. */
 type Follow =

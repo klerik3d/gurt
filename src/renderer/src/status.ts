@@ -51,7 +51,7 @@ export const SESSION_DOT: Record<SessionStatus, DotSpec> = {
 
 /** An idle executor whose RPM run is working around it — never a ring: it is
  *  not settled, it is going to come back. */
-export const FLOW_DOT: Record<SessionFlow, DotSpec> = {
+const FLOW_DOT: Record<SessionFlow, DotSpec> = {
   check: { tone: 'yellow', pulse: true, label: 'checking — gurt is running the check' },
   review: { tone: 'yellow', pulse: true, label: 'review in progress' },
   queued: { tone: 'accent', label: 'review queued — waiting for the plan limit' }
@@ -64,7 +64,7 @@ export function sessionDot(status: SessionStatus, flow?: SessionFlow): DotSpec {
 }
 
 /** The same grammar one level down, over the session's own container. */
-export const CONTAINER_DOT: Record<ContainerStatus, DotSpec> = {
+const CONTAINER_DOT: Record<ContainerStatus, DotSpec> = {
   stopped: { tone: 'faint', hollow: true, label: 'stopped' },
   building: { tone: 'yellow', pulse: true, label: 'building image' },
   post: { tone: 'green', pulse: true, label: 'post-commands' },

@@ -10,7 +10,7 @@ const errText = (e: unknown): string =>
   e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)
 
 /** What the bar says for each state (exported for the tests). */
-export function catchUpText(s: CatchUpState): string {
+function catchUpText(s: CatchUpState): string {
   if (s.review && s.delivery)
     return "Review and delivery are on, but this session's last change came while they were off. Finish the settings, then Run: the review starts on that change and the delivery follows it, as if both had been on from the start."
   if (s.review)

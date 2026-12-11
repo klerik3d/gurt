@@ -19,7 +19,7 @@ const stripName = (s: string, re: RegExp): string => s.replace(re, '')
 /** An MCP tool call, as the session's agent titles one (its plugin's
  *  `toolTitles` — `mcp__server__method`, say): the server's short mark and the
  *  method with the redundant `mcp` and server name cut out. */
-export function parseMcp(
+function parseMcp(
   title: string,
   titles: readonly RegExp[]
 ): { server: string; abbr: string; method: string } | null {

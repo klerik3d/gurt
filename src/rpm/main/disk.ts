@@ -18,13 +18,13 @@ import { randomUUID } from 'node:crypto'
 import type { Entry, EntryChoice, RpmConfig } from '../core'
 
 export const configFile = (dir: string): string => path.join(dir, 'config.json')
-export const overridesFile = (dir: string): string => path.join(dir, 'base-overrides.json')
-export const dpmSeenFile = (dir: string): string => path.join(dir, 'dpm-turn.json')
-export const entryFile = (dir: string): string => path.join(dir, 'entry.json')
+const overridesFile = (dir: string): string => path.join(dir, 'base-overrides.json')
+const dpmSeenFile = (dir: string): string => path.join(dir, 'dpm-turn.json')
+const entryFile = (dir: string): string => path.join(dir, 'entry.json')
 
 /** One base override per message key, oldest first. */
 export type BaseOverrides = Record<string, { repo: string; commit: string }[]>
-export const runsDir = (dir: string): string => path.join(dir, 'runs')
+const runsDir = (dir: string): string => path.join(dir, 'runs')
 export const runFile = (dir: string, n: number): string => path.join(runsDir(dir), `${n}.jsonl`)
 
 /** Run numbers present in `<dir>/runs`, ascending. */

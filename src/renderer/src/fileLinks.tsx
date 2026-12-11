@@ -34,7 +34,7 @@ export const FileOpener = createContext<OpenScopeFile | null>(null)
 export type OpenScopeDiff = (ws: string, task: string, files?: string[]) => void
 
 export const DiffOpener = createContext<OpenScopeDiff | null>(null)
-export const FileLinkScopeContext = createContext<FileLinkScope | null>(null)
+const FileLinkScopeContext = createContext<FileLinkScope | null>(null)
 
 const jumpOf = (ref: PathRef): FileJump | undefined => ref.line ? { line: ref.line, column: ref.column } : undefined
 

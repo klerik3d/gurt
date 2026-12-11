@@ -915,7 +915,7 @@ function tailSince(sessionId: string, label: string, last: ChatEntry | undefined
 }
 
 /** End time of an entry, in the gutter left of the rail. */
-export function MsgTime({ at }: { at?: number | undefined }) {
+function MsgTime({ at }: { at?: number | undefined }) {
   if (at == null) return null
   const t = stamp(at)
   return (
@@ -1075,7 +1075,7 @@ export async function readImages(files: File[]): Promise<PromptImage[]> {
 }
 
 /** Read a File as bare base64 (no `data:...;base64,` prefix), for an ACP image block. */
-export function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader()
     // readAsDataURL always yields a string; anything else is a reader that did
