@@ -33,7 +33,7 @@ export function TaskPane({
   useEffect(() => {
     setCapInput(taskData?.maxConcurrentSessions ? String(taskData.maxConcurrentSessions) : '')
   }, [taskData?.maxConcurrentSessions])
-  if (!taskData) return <div className="placeholder">scope not found</div>
+  if (!taskData) return <div className="pane-note">scope not found</div>
 
   const commitCap = (): void => {
     const n = capInput.trim() === '' ? undefined : Number(capInput)

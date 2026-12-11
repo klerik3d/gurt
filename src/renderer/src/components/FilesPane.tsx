@@ -92,7 +92,7 @@ export function FilesPane({ controller, scope, visible }: {
     else if (event.shiftKey && event.code === 'KeyR') { event.preventDefault(); void reload(activeKey) }
     else if (event.code === 'KeyW') { event.preventDefault(); void close(activeKey) }
   }}>
-    {!scope ? <div className="placeholder">Select a scope to browse its files.</div> : <>
+    {!scope ? <div className="pane-note">Select a scope to browse its files.</div> : <>
       <div className="file-tabs" role="tablist" aria-label="Open files">
         {tabs.map((item) => {
           const key = fileKey(item.file)
@@ -110,7 +110,7 @@ export function FilesPane({ controller, scope, visible }: {
           </div>
         })}
       </div>
-      {!tab ? <div className="placeholder">Open a file from the tree.</div> : <div className="file-document" id="file-document" role="tabpanel" aria-label={tab.file.path}>
+      {!tab ? <div className="pane-note">Open a file from the tree.</div> : <div className="file-document" id="file-document" role="tabpanel" aria-label={tab.file.path}>
         {tab.error && <div className="file-error" role="alert">{tab.error}</div>}
         {!tab.loading && tab.version && preview && <div className="file-toolbar">
           <span className="file-breadcrumb mono">{tab.file.path}</span>
@@ -121,7 +121,7 @@ export function FilesPane({ controller, scope, visible }: {
             <button type="button" role="radio" aria-checked={editing} className={`chip-btn ${editing ? 'on' : ''}`} onClick={() => setEditing(activeKey, true)}>Edit</button>
           </div>
         </div>}
-        {tab.loading ? <div className="placeholder">Loading file…</div> : !tab.version ? <div className="placeholder">This file could not be opened.</div> : <Suspense fallback={<div className="placeholder">Loading editor…</div>}>
+        {tab.loading ? <div className="pane-note" role="status">Loading file…</div> : !tab.version ? <div className="pane-note">This file could not be opened.</div> : <Suspense fallback={<div className="pane-note" role="status">Loading editor…</div>}>
           {tab.image ? <ImageView key={activeKey} tab={tab} />
             : preview === 'markdown' && !editing ? <MarkdownView tab={tab} controller={controller} />
             : preview === 'html' && !editing ? <HtmlView key={activeKey} tab={tab} controller={controller} />
