@@ -67,7 +67,7 @@ const DIFF_MAX = 60_000
 /** The reviewer's plan-limit poll, and the "check command changed while you were called" poll. */
 const POLL_MS = 15_000
 
-type Live = { rec: RunRec; state: RunState }
+interface Live { rec: RunRec; state: RunState }
 
 /** The detail of a `fail check-error` whose container was not confirmed stopped: until it is, no step starts and the clones stay held. */
 const UNCONFIRMED = 'the check was not confirmed stopped'

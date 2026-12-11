@@ -391,7 +391,7 @@ const FILLED = new Set<IconName>([
   'globe-lock'
 ])
 
-type IconProps = {
+interface IconProps {
   size?: number | undefined
   className?: string | undefined
   style?: CSSProperties | undefined

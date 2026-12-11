@@ -81,7 +81,7 @@ const dockerfile = (plan: AnalyzerPlan): string =>
     ''
   ].join('\n')
 
-type Phase = { state: PiiAnalyzerState; detail?: string | undefined }
+interface Phase { state: PiiAnalyzerState; detail?: string | undefined }
 
 /**
  * One sidecar, brought in line with the latest plan. Calls are serialized; a
