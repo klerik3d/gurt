@@ -4,12 +4,12 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 export function useOutsideClose(
   open: boolean,
   ref: RefObject<HTMLElement | null>,
-  close: () => void
+  close: (event: MouseEvent | KeyboardEvent) => void
 ): void {
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) close()
+      if (ref.current && !ref.current.contains(e.target as Node)) close(e)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -18,7 +18,7 @@ export function useOutsideClose(
         const top = openDialogs[openDialogs.length - 1]
         if (top && ref.current && !top.contains(ref.current)) return
         e.stopPropagation()
-        close()
+        close(e)
       }
     }
     document.addEventListener('mousedown', onDown)

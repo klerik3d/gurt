@@ -798,19 +798,32 @@ textarea.input {
   min-width: 180px;
   -webkit-app-region: no-drag;
 }
-.tb-ws-menu .menu-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.tb-ws-row {
+  position: relative;
 }
-.tb-ws-menu .menu-item .sb-act {
-  visibility: hidden;
+.tb-ws-menu .menu-item {
+  width: 100%;
+}
+.tb-ws-menu .tb-ws-name {
+  padding-right: 31px;
+}
+.tb-ws-row .sb-act {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  opacity: 0;
   width: 22px;
   height: 22px;
-  margin: -4px -6px -4px 0;
 }
-.tb-ws-menu .menu-item:hover .sb-act {
-  visibility: visible;
+.tb-ws-row:hover .tb-ws-name {
+  background: var(--hover);
+  color: var(--text);
+}
+.tb-ws-row:hover .sb-act,
+.tb-ws-row:focus-within .sb-act,
+.tb-ws-row .sb-act:focus-visible {
+  opacity: 1;
 }
 /* The auto-updater's "restart into the new version" button — appears in the
    titlebar right of the workspace switcher once an update is downloaded
