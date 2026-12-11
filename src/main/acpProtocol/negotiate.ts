@@ -19,10 +19,10 @@
 import type { AcpClient } from '../acpClient'
 import * as W from '../acpV2'
 import { RpcError, type RequestContext } from '../jsonrpc'
-import { ACP_REQUEST_TIMEOUT_MS } from '../sessions/pure'
-import type { AcpProtocol, ProtocolCapabilities, ProtocolSink } from './types'
-import { createV1Protocol, type ProtocolPeer } from './v1'
+import type { AcpProtocol, ProtocolCapabilities, ProtocolPeer, ProtocolSink } from './types'
+import { createV1Protocol } from './v1'
 import { createV2Protocol, initializeParams } from './v2'
+import { CONTROL, errorCode } from './wire'
 
 /** The adapter answered v1 and refused the repeated `initialize` that would
  *  have set v1's params: open a new connection, asking for v1 only. */
@@ -40,11 +40,6 @@ export class RespawnAsV1 extends Error {
 const ROUTED = new Set(['session/update', 'session/request_permission'])
 
 type Handler = (params: unknown, ctx: RequestContext) => unknown
-
-const errorCode = (e: unknown): number | undefined =>
-  e && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'number'
-    ? (e as { code: number }).code
-    : undefined
 
 export interface NegotiateOptions {
   /** The v1 client methods (`fs/*`, `terminal/*`), built only if the
@@ -132,9 +127,7 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
       try {
         let answer: unknown
         try {
-          answer = await peer.request('initialize', initializeParams(), W.INITIALIZE_VERSION, {
-            timeoutMs: ACP_REQUEST_TIMEOUT_MS
-          })
+          answer = await peer.request('initialize', initializeParams(), W.INITIALIZE_VERSION, CONTROL)
         } catch (e) {
           if (errorCode(e) !== W.UNSUPPORTED_PROTOCOL_VERSION) throw e
           const data = W.UNSUPPORTED_VERSION_DATA.safeParse((e as { data?: unknown }).data)

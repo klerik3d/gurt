@@ -26,21 +26,18 @@ import type { CommandInfo, PermissionOption } from '../../shared/types'
 import { parseOrDrop, type AcpToolContent } from '../acp'
 import * as W from '../acpV2'
 import { formatRpcError } from '../jsonrpc'
-import { ACP_REQUEST_TIMEOUT_MS } from '../sessions/pure'
 import { TurnSignal, type OpenTurn } from './turnSignal'
 import type {
   AcpProtocol,
   AgentEvent,
   BackgroundWork,
-  PermissionAnswer,
   ProtocolCapabilities,
+  ProtocolPeer,
   ProtocolSink,
   SessionSetup,
   TurnEnd
 } from './types'
-import type { ProtocolPeer } from './v1'
-
-const CONTROL = { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
+import { CONTROL, errorCode, metaOf, permissionResult } from './wire'
 
 /** `-32800` (Request cancelled): what a prompt that `session/cancel` dropped
  *  before it was inserted is answered with. */
@@ -70,10 +67,6 @@ export function initializeParams(): Record<string, unknown> {
 }
 
 type InitializeResult = ReturnType<typeof W.INITIALIZE_RESULT.parse>
-
-/** The `_meta` member of a setup request, when there is one to send. */
-const metaOf = (setup: SessionSetup): { _meta?: Record<string, unknown> } =>
-  setup.meta ? { _meta: setup.meta } : {}
 
 const setupParams = (setup: SessionSetup): Record<string, unknown> => ({
   cwd: setup.cwd,
@@ -234,18 +227,6 @@ export function v1ConfigOptions(list: readonly unknown[] | null | undefined): un
   }
   return out
 }
-
-/** The v2 wire answer to a permission request (the same envelope as v1's). */
-function permissionResult(answer: PermissionAnswer): unknown {
-  return answer.outcome === 'selected'
-    ? { outcome: { outcome: 'selected', optionId: answer.optionId } }
-    : { outcome: { outcome: 'cancelled' } }
-}
-
-const errorCode = (e: unknown): number | undefined =>
-  e && typeof e === 'object' && typeof (e as { code?: unknown }).code === 'number'
-    ? (e as { code: number }).code
-    : undefined
 
 /** One prompt's turn, waiting for the `idle` that ends it. */
 interface TurnWatch {

@@ -23,39 +23,21 @@ import {
   parseOrDrop
 } from '../acp'
 import type { AcpClient } from '../acpClient'
-import type { JsonRpcEndpoint } from '../jsonrpc'
-import { ACP_REQUEST_TIMEOUT_MS } from '../sessions/pure'
 import { TurnSignal } from './turnSignal'
 import type {
   AcpProtocol,
   AgentEvent,
-  PermissionAnswer,
   ProtocolCapabilities,
-  ProtocolSink,
-  SessionSetup
+  ProtocolPeer,
+  ProtocolSink
 } from './types'
-
-/** What a protocol needs of its JSON-RPC peer. */
-export type ProtocolPeer = Pick<JsonRpcEndpoint, 'request' | 'notify' | 'onRequest' | 'onNotification'>
+import { CONTROL, metaOf, permissionResult } from './wire'
 
 export interface ProtocolOptions {
   /** The `fs/*` + `terminal/*` handlers, for a session that masks
    *  (docs/requirements-pii-mask.md §9). Present = advertised to the agent. */
   client?: Pick<AcpClient, 'handlers'> | undefined
 }
-
-const CONTROL = { timeoutMs: ACP_REQUEST_TIMEOUT_MS }
-
-/** The v1 wire answer to a permission request. */
-function permissionResult(answer: PermissionAnswer): unknown {
-  return answer.outcome === 'selected'
-    ? { outcome: { outcome: 'selected', optionId: answer.optionId } }
-    : { outcome: { outcome: 'cancelled' } }
-}
-
-/** The `_meta` member of a setup request, when there is one to send. */
-const metaOf = (setup: SessionSetup): { _meta?: Record<string, unknown> } =>
-  setup.meta ? { _meta: setup.meta } : {}
 
 /**
  * One `session/update` notification, decoded. The envelope says which session

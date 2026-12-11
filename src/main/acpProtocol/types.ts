@@ -17,6 +17,10 @@
 // hands upward (tolerantly, `acp.ts`'s philosophy) and never logs values.
 import type { CommandInfo, PermissionOption, PlanEntry, PromptCapabilities } from '../../shared/types'
 import type { AcpToolContent } from '../acp'
+import type { JsonRpcEndpoint } from '../jsonrpc'
+
+/** What a protocol needs of its JSON-RPC peer. */
+export type ProtocolPeer = Pick<JsonRpcEndpoint, 'request' | 'notify' | 'onRequest' | 'onNotification'>
 
 /**
  * What the connection supports, as negotiated by `initialize`. Callers ask
