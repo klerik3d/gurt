@@ -828,6 +828,10 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
+      // A pane-local handler already took this keystroke (FilesPane save,
+      // the editor's Mod-s, …): it wins over a global binding on the same
+      // combination. Those handlers run before the window listener.
+      if (e.defaultPrevented) return
       // What is behind an open modal is inert: no palette, navigation or new
       // session from under it.
       if (hasOpenDialog()) return

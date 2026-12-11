@@ -108,6 +108,7 @@ export function GitCommitPanel({ ws, task, repo, local, draft, onDraft, busy, ac
         placeholder="Commit message" aria-label={`Commit message for ${repo}`} value={text} disabled={busy}
         onChange={(e) => { const text = e.target.value; onDraft((prev) => ({ ...prev, text, edited: true })) }}
         onKeyDown={(e) => {
+          // // Fixed shortcut — listed in RESERVED_COMBOS (shared/hotkeys.ts) so Settings → Hotkeys warns before a remap lands on it.
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit') }
         }} />
     </label>
