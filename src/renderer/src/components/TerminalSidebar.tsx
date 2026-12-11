@@ -26,15 +26,15 @@ const scopeKey = (ws: string, task: string) => JSON.stringify([ws, task])
 const TERMINAL_THEME: Record<ColorScheme, ITheme> = {
   dark: {
     background: '#100f0d', foreground: '#eae8e4', cursor: '#eae8e4',
-    selectionBackground: '#3f3c35', black: '#100f0d', brightBlack: '#726e66',
-    red: '#e5544b', green: '#6cc47f', yellow: '#e0a020', blue: '#4da3ff',
+    selectionBackground: '#3f3c35', black: '#100f0d', brightBlack: '#918d86',
+    red: '#e8655d', green: '#6cc47f', yellow: '#e0a020', blue: '#4da3ff',
     magenta: '#c792ea', cyan: '#4ec9b0', white: '#eae8e4'
   },
   light: {
     background: '#ffffff', foreground: '#1d1c1a', cursor: '#1d1c1a',
     selectionBackground: '#b6d2f2', black: '#1d1c1a', brightBlack: '#6b675f',
-    red: '#c4362c', green: '#2b7f41', yellow: '#946000', blue: '#1a6ccc',
-    magenta: '#8a3fb0', cyan: '#0e7568', white: '#6b675f', brightWhite: '#8a857b'
+    red: '#bc342a', green: '#28753c', yellow: '#8e5c00', blue: '#1866c0',
+    magenta: '#8a3fb0', cyan: '#0e7467', white: '#6b675f', brightWhite: '#8a857b'
   }
 }
 
