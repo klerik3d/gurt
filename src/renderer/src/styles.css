@@ -5616,6 +5616,11 @@ button.chip-x {
 .rpm-row {
   cursor: pointer;
 }
+.rpm-row .btn-link.rpm-finding-toggle {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+}
 .rpm-row:hover > td {
   background: var(--hover);
 }
