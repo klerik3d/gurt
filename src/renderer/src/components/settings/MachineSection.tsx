@@ -1,4 +1,4 @@
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useId, useState, type JSX } from 'react'
 import { PREPARE_LOG_KEY, WELCOME_MODES, type WelcomeMode } from '../../../../shared/doctor'
 import { logErr } from '../../log'
 import {
@@ -94,6 +94,8 @@ export function MachineSection(): JSX.Element {
 /** Retention policy for the Docker resources gurt creates, and the "clean now"
  *  button. The same pass runs on its own at startup and every few hours. */
 export function DockerCleanupSection(): JSX.Element {
+  const hoursLabelId = useId()
+  const diskThresholdLabelId = useId()
   const [settings, setSettings] = useState<GcSettings | null>(null)
   const [result, setResult] = useState<GcResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -129,11 +131,12 @@ export function DockerCleanupSection(): JSX.Element {
   const hoursField = (label: string, hint: string, key: 'stoppedContainerHours' | 'buildCacheHours') => (
     <div className="set-row">
       <span className="set-row-label">
-        {label}
+        <span id={`${hoursLabelId}-${key}`}>{label}</span>
         <div className="fld-hint">{hint}</div>
       </span>
       <span className="spacer" />
       <input
+        aria-labelledby={`${hoursLabelId}-${key}`}
         className="input input-num"
         type="number"
         min={GC_HOURS_MIN}
@@ -197,7 +200,7 @@ export function DockerCleanupSection(): JSX.Element {
           hoursField('Build cache older than', 'only cache unused for this long is pruned', 'buildCacheHours')}
         <div className="set-row">
           <span className="set-row-label">
-            Disk-full threshold
+            <span id={diskThresholdLabelId}>Disk-full threshold</span>
             <div className="fld-hint">
               above this, a pass ignores the time limits: every stopped container goes and all
               unused build cache is pruned
@@ -205,6 +208,7 @@ export function DockerCleanupSection(): JSX.Element {
           </span>
           <span className="spacer" />
           <input
+            aria-labelledby={diskThresholdLabelId}
             className="input input-num"
             type="number"
             min={GC_DISK_MIN}

@@ -346,6 +346,7 @@ function NonStartedPane({
             disabled={submitting}
           />
           <textarea
+            aria-label="Session prompt"
             className="draft-prompt"
             rows={10}
             placeholder={entry.review ? GOAL_PLACEHOLDER : undefined}

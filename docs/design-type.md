@@ -22,7 +22,8 @@ Rules:
 - New sizes use only `var(--fs-*)`. No raw pixel `font-size` outside `:root`,
   and no fractional values (`10.5px` and the like were left over from a ×1.333
   rescale and were rounded half-up onto the scale: 8.5→9, 9.5→10, 10.5→11,
-  11.5→12, 12.5→13, 13.5→14, 14.5→15).
+  11.5→12, 12.5→13, 13.5→14, 14.5→15). This also applies to the size in
+  `font` shorthands and to custom properties that supply font sizes.
 - `em`, `rem`, `%` and keywords (`inherit`, `smaller`) are fine as they are.
 - The same applies to inline `fontSize` in `*.tsx`: use the variable or a
   class. The one exception is the xterm.js `Terminal` option `fontSize`
@@ -30,11 +31,19 @@ Rules:
 - The same applies to theme objects in `*.ts` (CodeMirror `EditorView.theme`
   in `codeEditor.ts`): `fontSize: 'var(--fs-*)'`, never a raw pixel value.
 
-Check (the first should print only the `:root` token definitions, the second
-only the xterm option, the third only the CodeMirror `var(--fs-12)` line):
+## Check
+
+The `font-size` and `font` greps should print nothing. The shorthand grep
+checks the portion before the optional line-height slash. The custom property
+grep should print only the `:root` definitions for `--fs-9` through `--fs-18`.
+The TSX grep should print only the xterm option. The TypeScript grep should
+print the CodeMirror `var(--fs-12)` line and the page-zoom comment in
+`src/shared/appearance.ts`.
 
 ```sh
 grep -nE "font-size: *[0-9.]+px" src/renderer/src/styles.css
+grep -nE '(^|[;{[:space:]])font:[^;/]*[0-9.]+px' src/renderer/src/styles.css
+grep -nE -- '--[a-z0-9-]*(font|fs)[a-z0-9-]*:[[:space:]]*[0-9.]+px' src/renderer/src/styles.css
 git grep -nIE "fontSize" -- '*.tsx'
 git grep -nIE "fontSize|font-size" -- '*.ts' ':!*test*'
 ```

@@ -363,8 +363,8 @@ export class Engine {
     let result: NewEntry
     try {
       result = { by: 'rpm', kind: 'published', key, ...(await this.post(f, run, pr, ids)) }
-    } catch (err) {
-      result = { by: 'rpm', kind: 'published', key, inline: 0, inBody: 0, error: errText(err) }
+    } catch (e) {
+      result = { by: 'rpm', kind: 'published', key, inline: 0, inBody: 0, error: errText(e) }
     }
     await this.journals.serial(executor, async () => {
       // The run may have ended meanwhile (Stop): the result still belongs to its journal.
@@ -484,12 +484,12 @@ export class Engine {
         config,
         entry && { id: randomUUID(), start: entry.start, ...(entry.pr && { pr: entry.pr }) }
       )
-    } catch (err) {
+    } catch (e) {
       // The bus only logs a handler that throws: recorded, and the session manager asks for it right after the
       // event (`copyProblem`) and takes the copy back, so a Duplicate, Move or Recreate fails with the source
       // left as it was. What was written of the copy's settings goes: none are better than half of them.
-      this.copyFailures.set(to, errText(err))
-      this.warn(`rpm: copy config ${from} → ${to}: ${String(err)}`)
+      this.copyFailures.set(to, errText(e))
+      this.warn(`rpm: copy config ${from} → ${to}: ${String(e)}`)
       const dir = this.journals.dirOf(to)
       try {
         if (dir) fs.rmSync(dir, { recursive: true, force: true })
@@ -1166,9 +1166,9 @@ export class Engine {
       const got = await this.reviewBase(f, repos, notes, pr)
       if ('refused' in got) return refuse(got.refused)
       base = got.base
-    } catch (err) {
+    } catch (e) {
       // A git failure here would leave the session idle with no word: say it, with the goal.
-      return refuse(`The review could not open: ${errText(err)}`)
+      return refuse(`The review could not open: ${errText(e)}`)
     }
 
     // Phase 3: the PR's open human review comments, read before the run opens (§8.3) and journaled right

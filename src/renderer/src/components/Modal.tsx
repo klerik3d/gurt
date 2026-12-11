@@ -4,6 +4,7 @@ import { Icon } from './icons'
 
 export function Modal({
   title,
+  titleId,
   onClose,
   dismissible = true,
   wide,
@@ -12,6 +13,7 @@ export function Modal({
   children
 }: {
   title: string
+  titleId?: string
   onClose: () => void
   dismissible?: boolean
   wide?: boolean
@@ -21,7 +23,8 @@ export function Modal({
   children: ReactNode
 }) {
   const ref = useRef<HTMLDivElement>(null)
-  const titleId = useId()
+  const generatedTitleId = useId()
+  const headingId = titleId ?? generatedTitleId
   useDialogFocus(ref)
 
   // Esc dismisses the modal — unless a nested popup (menu) captured it first.
@@ -37,13 +40,13 @@ export function Modal({
     <div className="modal-backdrop" onMouseDown={() => { if (dismissible) onClose() }}>
       <div
         ref={ref} tabIndex={-1}
-        role="dialog" aria-modal="true" aria-labelledby={titleId}
+        role="dialog" aria-modal="true" aria-labelledby={headingId}
         className={`modal${wide ? ' modal-wide' : ''}${full ? ' modal-full' : ''}`}
         style={width ? { width } : undefined}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
-          <span id={titleId} className="modal-title">{title}</span>
+          <span id={headingId} className="modal-title">{title}</span>
           <span className="spacer" />
           {dismissible && <span className="kbd-tag">esc</span>}
           <button className="icon-sq" onClick={onClose} disabled={!dismissible} title="Close">

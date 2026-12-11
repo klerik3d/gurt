@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -1130,6 +1131,7 @@ function Composer({
   const [cmdIdx, setCmdIdx] = useState(0)
   /** null → the add-context item list; 'file'/'folder' → an inline path input. */
   const [addKind, setAddKind] = useState<'file' | 'folder' | null>(null)
+  const addPathLabelId = useId()
   const [addPath, setAddPath] = useState('')
   const [micOn, setMicOn] = useState(false)
   /** Last dictation failure, shown inline so the mic never fails silently (#audio). */
@@ -1504,6 +1506,7 @@ function Composer({
 
         <div className="composer-top">
           <textarea
+            aria-label="Message to agent"
             ref={taRef}
             rows={1}
             className="composer-input"
@@ -1595,10 +1598,11 @@ function Composer({
                   </>
                 ) : (
                   <>
-                    <div className="cmp-menu-head seclabel">
+                    <div className="cmp-menu-head seclabel" id={addPathLabelId}>
                       {addKind === 'file' ? 'ADD FILE' : 'ADD FOLDER'}
                     </div>
                     <input
+                      aria-labelledby={addPathLabelId}
                       autoFocus
                       className="cmp-input add-path-input"
                       placeholder="path relative to repo root…"
@@ -1635,6 +1639,7 @@ function Composer({
                 <div className="slash-filter-row">
                   <Icon name="search" size={13} className="faint" />
                   <input
+                    aria-label="Filter commands"
                     ref={cmdRef}
                     className="cmp-input"
                     placeholder="Filter commands…"

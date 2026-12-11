@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useId, useRef, useState, type JSX } from 'react'
 import type { Tree } from '../../../shared/types'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { alertDialog, confirmDialog } from '../dialog'
@@ -28,6 +28,7 @@ export function TaskPane({
   const agents = useAgents()
 
   const taskData = tree?.workspaces.find((w) => w.name === ws)?.tasks.find((t) => t.name === task)
+  const capLabelId = useId()
   const [capInput, setCapInput] = useState('')
   useEffect(() => {
     setCapInput(taskData?.maxConcurrentSessions ? String(taskData.maxConcurrentSessions) : '')
@@ -153,8 +154,9 @@ export function TaskPane({
             <span className="seclabel">QUEUE</span>
             <span className="tp-sec-hint">· FIFO per repository; independent work may run in parallel</span>
             <span className="spacer" />
-            <span className="tp-sec-hint">max concurrent</span>
+            <span className="tp-sec-hint" id={capLabelId}>max concurrent</span>
             <input
+              aria-labelledby={capLabelId}
               type="number"
               min={1}
               className="tp-cap-input"

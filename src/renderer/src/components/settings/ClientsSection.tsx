@@ -3,7 +3,7 @@ import {
   parseClientConfig,
   clientConfigExample
 } from '../../../../shared/clientConfig'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { AgentInstance, AgentsFile } from '../../../../shared/types'
 import { agentCredentials, type CredentialEntry } from '../../../../shared/credentials'
 import { AGENT_MANIFESTS, DEFAULT_AGENT_KIND, agentDef, agentPlugin } from '../../../../shared/agents'
@@ -64,6 +64,7 @@ export function ClientsSection() {
   const [draftConfig, setDraftConfig] = useState('')
   /** The two limits as typed — empty = the default (unlimited / 90%). */
   const [draftCap, setDraftCap] = useState('')
+  const holdAtLabelId = useId()
   const [draftHoldAt, setDraftHoldAt] = useState('')
   const [error, setError] = useState('')
   // Keyboard focus follows the open card's trigger as rows expand and collapse
@@ -342,11 +343,12 @@ export function ClientsSection() {
                   </label>
                   <div className="fld narrow">
                     <div className="fld-head">
-                      <span className="seclabel">HOLD NEW WORK AT</span>
+                      <span className="seclabel" id={holdAtLabelId}>HOLD NEW WORK AT</span>
                       <span className="fld-hint">— % of the plan used</span>
                     </div>
                     <div className="fld-inline">
                       <input
+                        aria-labelledby={holdAtLabelId}
                         className="input input-num"
                         type="number"
                         min={LIMIT_THRESHOLD_MIN}
@@ -451,6 +453,7 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
             <div className="combo-search">
               <Icon name="search" size={12} className="faint" />
               <input
+                aria-label="Search providers"
                 autoFocus
                 className="cmp-input"
                 placeholder="Search providers…"
