@@ -62,7 +62,7 @@ export function redact(s: string): string {
 /** Key substrings that redact their value outright, whatever it holds. The key
  *  is case-folded and stripped of `-`/`_` before matching, so `api_key`,
  *  `api-key` and `apiKey` all hit `apikey` (docs/logging.md, Redaction). */
-export const DENY_KEYS = [
+const DENY_KEYS = [
   'token',
   'authorization',
   'password',

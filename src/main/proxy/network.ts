@@ -313,7 +313,7 @@ async function createNetwork(
  * every endpoint is disconnected first (§9). Best-effort throughout: a network
  * that is already gone is the outcome this asked for.
  */
-export async function removeNetwork(name: string, log: LogSink): Promise<void> {
+async function removeNetwork(name: string, log: LogSink): Promise<void> {
   for (const id of (await networkEndpoints(name)) ?? [])
     await disconnect(name, id, log).catch(() => {})
   await run('docker', ['network', 'rm', name], log, { timeoutMs: DOCKER_TIMEOUT_MS }).catch(() => {})

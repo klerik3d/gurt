@@ -73,7 +73,7 @@ export const CONFIG_OPTION = z.looseObject({
 
 /** The `configOptions` member of every response that carries one. Items stay
  *  `unknown` so one malformed entry is skipped rather than dropping the list. */
-export const CONFIG_OPTIONS = z.array(z.unknown()).optional()
+const CONFIG_OPTIONS = z.array(z.unknown()).optional()
 
 // ---------------------------------------------------------------------------
 // Request results

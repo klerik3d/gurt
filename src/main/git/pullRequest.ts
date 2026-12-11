@@ -97,7 +97,7 @@ export async function requireForgeAccess(
 /** Refused before the push, so a call does not half-succeed: a local repo's
  *  origin is a bare repo on this machine, with no forge to open a pull request
  *  on (docs/requirements-new-projects.md §4). */
-export const localRepoNoPr = (repo: string): string =>
+const localRepoNoPr = (repo: string): string =>
   `repo "${repo}" is local to gurt and not published to a forge yet, so there is ` +
   'nothing to open a pull request on — use git_push to push to its local origin; ' +
   'the user can publish it from Settings → Repos'
@@ -154,10 +154,10 @@ export async function openPullRequest(
 // --- reading a PR and posting a review (requirements-rpm-review-entry §8) -----------------------------
 
 /** `owner/name` or `host/owner/name`: the repo a PR call names, else the clone's own (gh reads its remote). */
-export const PR_REPO = /^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const PR_REPO = /^(?:[A-Za-z0-9.-]+\/)?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 
 /** The fields `get_pull_request` returns (`gh pr view --json`). */
-export const PR_FIELDS = 'number,url,state,title,body,baseRefName,headRefName,headRefOid,isCrossRepository'
+const PR_FIELDS = 'number,url,state,title,body,baseRefName,headRefName,headRefOid,isCrossRepository'
 
 export interface PrTarget {
   number: number

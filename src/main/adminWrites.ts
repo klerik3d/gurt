@@ -44,11 +44,11 @@ import { keyedChain } from './keyedChain'
 import type { Kernel } from './kernel'
 
 /** The revision of an entity that does not exist — what a create carries. */
-export const ABSENT_REV = 'absent'
+const ABSENT_REV = 'absent'
 
 /** §3.5: derived, never stored — correct for an entity the user edited by
  *  hand, which will never carry a counter. */
-export function revOf(value: unknown): string {
+function revOf(value: unknown): string {
   if (value === undefined) return ABSENT_REV
   return createHash('sha256').update(canonicalJson(value)).digest('hex').slice(0, 12)
 }

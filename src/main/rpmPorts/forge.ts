@@ -95,7 +95,7 @@ const plain = (c: CommentJson): { author: string; body: string; url: string } =>
  * comment is a human's; and each human reviewer's latest opinionated review that requested changes, with a body — that
  * summary has no thread, so it comes as one with no file. A bot's replies in a human's thread stay.
  */
-export function keptThreads(j: ThreadsJson): ImportedThread[] {
+function keptThreads(j: ThreadsJson): ImportedThread[] {
   const out: ImportedThread[] = []
   for (const t of j.threads ?? []) {
     const first = t.comments?.[0]

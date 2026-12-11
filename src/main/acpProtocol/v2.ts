@@ -122,7 +122,7 @@ function textOf(blocks: readonly unknown[]): string {
  * operations alone. Agent-owned terminals and child-session links carry
  * nothing to show here (their output streams elsewhere) and are left out.
  */
-export function toolContent(items: readonly unknown[]): AcpToolContent {
+function toolContent(items: readonly unknown[]): AcpToolContent {
   const out: AcpToolContent = []
   for (const raw of items) {
     const item = W.TOOL_CONTENT_ITEM.safeParse(raw)
@@ -154,7 +154,7 @@ const isText = (item: AcpToolContent[number] | undefined): boolean =>
   item?.type === 'content' && item.content?.type === 'text'
 
 /** v2 `availableCommands` (each tagged `command`, `skill`, …) as gurt lists them. */
-export function commandsOf(list: readonly unknown[] | null | undefined): CommandInfo[] | undefined {
+function commandsOf(list: readonly unknown[] | null | undefined): CommandInfo[] | undefined {
   if (!list) return undefined
   const out: CommandInfo[] = []
   for (const raw of list) {

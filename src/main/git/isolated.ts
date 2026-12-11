@@ -30,7 +30,7 @@ export interface Head {
 
 /** HEAD read from the clone's files, without running git on them: `.git/HEAD`, then the loose ref, then
  *  `packed-refs`. TODO(rpm): a reftable clone reads as unborn. */
-export async function readHead(gitDir: string): Promise<Head> {
+async function readHead(gitDir: string): Promise<Head> {
   const head = (await readGitFile(gitDir, 'HEAD')).trim()
   if (SHA.test(head)) return { sha: head, ref: undefined }
   const ref = /^ref: (refs\/[^\s]+)$/.exec(head)?.[1]
@@ -192,7 +192,7 @@ export async function snapshotTree(git: Git, head: string): Promise<{ head: stri
 // --- writing into the clone's .git (DPM, §8) --------------------------------------------------------
 
 /** True when the clone keeps its refs in a reftable, which `publish` cannot write. */
-export async function isReftable(cloneGit: string): Promise<boolean> {
+async function isReftable(cloneGit: string): Promise<boolean> {
   if (await fs.lstat(path.join(cloneGit, 'reftable')).then(() => true, () => false)) return true
   return /^\s*refstorage\s*=\s*reftable\s*$/im.test(await readGitFile(cloneGit, 'config'))
 }

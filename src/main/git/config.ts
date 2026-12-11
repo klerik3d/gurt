@@ -58,7 +58,7 @@ export function rewriteRules(host: string, kind: CredentialKind): ConfigPair[] {
  * provide. An older container git ignores these and fails cleanly (there are no
  * credentials inside to leak to, and the pairs carry none anyway).
  */
-export function gitConfigEnv(pairs: ConfigPair[]): Record<string, string> {
+function gitConfigEnv(pairs: ConfigPair[]): Record<string, string> {
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) }
   pairs.forEach(([k, v], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = k

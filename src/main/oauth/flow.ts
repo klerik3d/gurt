@@ -76,13 +76,13 @@ export const isSignedOut = (e: unknown): boolean =>
 const AUTHORIZE_TIMEOUT_MS = 5 * 60_000
 /** One token-endpoint request, headers *and* body. A server that answers and
  *  then stalls must not hold a sign-in or the single-flight refresh forever. */
-export const TOKEN_TIMEOUT_MS = 30_000
+const TOKEN_TIMEOUT_MS = 30_000
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 /** `expires_in` (seconds) → ISO `expiresAt`; an absent value assumes an hour,
  *  which only means the next resolve refreshes a little early. */
-export const expiryFrom = (expiresIn: unknown): string => {
+const expiryFrom = (expiresIn: unknown): string => {
   const seconds =
     typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600
   return new Date(Date.now() + seconds * 1000).toISOString()
@@ -106,7 +106,7 @@ export function idTokenClaims(idToken: unknown): Record<string, unknown> {
  * Every string that could be a token in the answer is registered with the
  * redactor before this returns (§5.4).
  */
-export async function tokenRequest(
+async function tokenRequest(
   cfg: AuthCodeConfig,
   grant: Record<string, string>,
   signal?: AbortSignal

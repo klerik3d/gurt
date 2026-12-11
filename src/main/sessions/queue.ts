@@ -29,7 +29,7 @@ export interface DpmHold {
 }
 
 /** The holder a DPM hold shows as, in the waits and refusals of others. */
-export const dpmHolder = (h: DpmHold): Holder['holder'] => ({ info: { id: `dpm:${h.ws}/${h.task}/${h.repo}`, title: 'delivery' } })
+const dpmHolder = (h: DpmHold): Holder['holder'] => ({ info: { id: `dpm:${h.ws}/${h.task}/${h.repo}`, title: 'delivery' } })
 
 const log = createLogger('sessions')
 
@@ -142,7 +142,7 @@ export function queuedWaiting(mgr: QueueCtx, s: Session): string | undefined {
 /** The concurrency cap a queued session is waiting under, worded — its
  *  scope's or its client's, whichever is full first. Undefined when neither
  *  is, or when the session is exempt (`capExempt`). */
-export function capWait(mgr: QueueCtx, s: Session): string | undefined {
+function capWait(mgr: QueueCtx, s: Session): string | undefined {
   if (capExempt(s)) return undefined
   const taskCap = mgr.taskCaps.get(taskKey(s.ref.workspace, s.ref.task))
   if (taskCap !== undefined && mgr.activeSessionCount(s.ref.workspace, s.ref.task) >= taskCap)
@@ -338,7 +338,7 @@ export function holdsClone(mgr: QueueCtx, s: Session): boolean {
 
 /** Another executor's RPM hold over one of this session's clones — whether or
  *  not its container is up. The session's own hold is never in its way. */
-export function holdConflict(mgr: QueueCtx, s: Session): Holder | undefined {
+function holdConflict(mgr: QueueCtx, s: Session): Holder | undefined {
   const mine = mgr.claims(s)
   for (const [id, held] of mgr.cloneHolds) {
     if (id === s.info.id) continue
@@ -354,7 +354,7 @@ export function holdConflict(mgr: QueueCtx, s: Session): Holder | undefined {
  *  session that mounts that clone in any mode — a `read` mount, which claims
  *  nothing, included: no session starts on it or takes a queued prompt
  *  while DPM writes its refs and index. */
-export function dpmHoldConflict(mgr: Pick<QueueCtx, 'dpmHolds'>, s: Session): Holder | undefined {
+function dpmHoldConflict(mgr: Pick<QueueCtx, 'dpmHolds'>, s: Session): Holder | undefined {
   if (!mgr.dpmHolds.size) return undefined
   for (const repo of s.info.repos) {
     const h = mgr.dpmHolds.get(`${taskKey(s.ref.workspace, s.ref.task)}/${repo}`)
@@ -364,7 +364,7 @@ export function dpmHoldConflict(mgr: Pick<QueueCtx, 'dpmHolds'>, s: Session): Ho
 }
 
 /** The wait on a DPM hold, as the sessions see it. */
-export const dpmHoldText = (c: Holder): string => `delivery holds ${c.repo} for a moment`
+const dpmHoldText = (c: Holder): string => `delivery holds ${c.repo} for a moment`
 
 /** The wait on an RPM hold, as the others see it (t4v1 task 6). */
 export const holdText = (c: Holder): string => `review of "${c.holder.info.title}" holds ${c.repo}`
@@ -372,7 +372,7 @@ export const holdText = (c: Holder): string => `review of "${c.holder.info.title
 /** A reviewer never waits for a `maxConcurrentSessions` cap — its scope's
  *  (t3v2 §6.4) or its client's: the executor it reviews may hold the only
  *  slot. It still counts as active. */
-export const capExempt = (s: Session): boolean => sessionRole(s.info) === 'reviewer'
+const capExempt = (s: Session): boolean => sessionRole(s.info) === 'reviewer'
 
 /** Take RPM's hold on an executor's write clones. Idempotent. */
 export function holdClones(mgr: QueueCtx, sessionId: string): void {

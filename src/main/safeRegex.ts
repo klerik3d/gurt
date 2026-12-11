@@ -1,7 +1,7 @@
 import vm from 'node:vm'
 
 /** Longest a single regex test may run on the main thread. */
-export const REGEX_TEST_MS = 50
+const REGEX_TEST_MS = 50
 
 /**
  * `re.test(input)` with an enforced execution limit. An agent-supplied pattern
