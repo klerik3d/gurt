@@ -1179,6 +1179,8 @@ textarea.input {
 .sb-filter.invalid { border-color: var(--red); }
 .sb-filter input { flex: 1; min-width: 0; width: 100%; padding: 4px 0; background: transparent; border: 0; color: var(--dim); font: var(--fs-11) var(--ui); outline: none; }
 .sb-filter input:focus-visible { outline: none; }
+/* An invalid filter keeps its red border, so focus needs its own mark. */
+.sb-filter.invalid:focus-within { outline: 1px solid var(--accent); outline-offset: 1px; }
 .sb-filter .icon-sq { width: 18px; height: 18px; flex: none; }
 .sb-filter-error { padding: 4px 0 0; color: var(--red); font-size: var(--fs-11); }
 
@@ -2484,7 +2486,7 @@ textarea.input {
   flex: none;
   vertical-align: middle;
   color: var(--faint);
-  outline: none;
+  border-radius: 50%;
 }
 .info-dot:hover,
 .info-dot:focus {
@@ -4650,14 +4652,21 @@ button.set-card-head {
 
 /* Scope file explorer and CodeMirror workspace. */
 .file-tree { gap: 0; }
-.file-tree:focus-visible { outline: none; }
+/* `.sb-tree { outline: none }` beats the global ring, so restate it. The ring sits
+   on the scroll container (inset, so nothing clips it) and stays put while rows
+   scroll; the cursor row also gets one, since its --hover fill alone matches
+   selected rows. */
+.file-tree:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.file-tree:focus-visible .cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
 .file-tree-row:disabled { cursor: default; }
 .files-pane { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .files-pane .placeholder { display: flex; align-items: center; justify-content: center; padding: 24px; color: var(--faint); font-size: var(--fs-12); text-align: center; }
 .file-tabs { display: flex; min-height: 35px; flex: none; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--surface); }
 .file-tab { display: flex; align-items: center; flex: none; max-width: 260px; border-right: 1px solid var(--border); border-top: 2px solid transparent; color: var(--dim); }
 .file-tab.active { background: var(--hover); color: var(--text); font-weight: 600; }
-.file-tab > button:focus-visible { outline: none; background: var(--hover); color: var(--text); }
+/* Inset ring: the strip scrolls (overflow clips the default outside ring) and the
+   active tab already wears --hover, so the background alone would show nothing. */
+.file-tab > button:focus-visible { outline-offset: -2px; background: var(--hover); color: var(--text); }
 .file-tab > button[role="tab"] { display: flex; align-items: center; gap: 7px; padding: 7px 8px 7px 12px; min-width: 0; font-size: var(--fs-12); }
 .file-tab > button[role="tab"] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-tab-close { flex: none; display: flex; padding: 4px; margin-right: 6px; border-radius: var(--r-sm); color: var(--faint); }
