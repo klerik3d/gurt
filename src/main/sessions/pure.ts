@@ -192,9 +192,3 @@ export function dropAgentState(s: Session): void {
  * prompt, which counts at once.
  */
 export const REQUIRES_ACTION_GRACE_MS = 2000
-
-/** Bound on ACP control-plane calls (initialize, session/new, session/load,
- *  set_config_option): they answer in seconds when the adapter is healthy, and
- *  a hung one would otherwise pin the session in `starting` forever. Never
- *  applied to `session/prompt` — a turn takes as long as it takes. */
-export const ACP_REQUEST_TIMEOUT_MS = 60_000

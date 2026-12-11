@@ -1,11 +1,11 @@
 // The per-connection ACP protocol layer — see `types.ts` for the interface.
 import type { AcpClient } from '../acpClient'
 import { createNegotiatingProtocol } from './negotiate'
-import { createV1Protocol, type ProtocolOptions, type ProtocolPeer } from './v1'
-import type { AcpProtocol, ProtocolSink } from './types'
+import { createV1Protocol, type ProtocolOptions } from './v1'
+import type { AcpProtocol, ProtocolPeer, ProtocolSink } from './types'
 
 export type * from './types'
-export { decodeSessionUpdate, type ProtocolOptions, type ProtocolPeer } from './v1'
+export { decodeSessionUpdate, type ProtocolOptions } from './v1'
 export { RespawnAsV1 } from './negotiate'
 export { CANCEL_GRACE_MS } from './v2'
 
