@@ -19,7 +19,7 @@
 // and keep its scroll position; that is only safe because no script runs in it.
 
 /** No script, no network: the file's own inline styles and `data:` resources. */
-export const PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"
+const PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'"
 
 /** The sandbox tokens of the preview frame — deliberately not `allow-scripts`. */
 export const PREVIEW_SANDBOX = 'allow-same-origin'
@@ -56,7 +56,7 @@ export const linkScheme = (href: string): 'fragment' | 'relative' | 'external' |
 }
 
 /** An `img` source to read from the scope: relative, not a URL of any kind. */
-export const isScopeImageSrc = (src: string): boolean => !!src.trim() && scheme(src) === null && !src.trim().startsWith('//') && !src.trim().startsWith('#')
+const isScopeImageSrc = (src: string): boolean => !!src.trim() && scheme(src) === null && !src.trim().startsWith('//') && !src.trim().startsWith('#')
 
 /** Every element under `root`, template contents included. */
 function* elements(root: ParentNode): Generator<Element> {

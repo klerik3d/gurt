@@ -17,7 +17,7 @@ export const ENTRY_INFO =
 /** The prompt's placeholder while *review* is picked. */
 export const GOAL_PLACEHOLDER = 'Goal for the review — what the change must do'
 
-export const PR_INFO =
+const PR_INFO =
   'Optional: the pull request this branch belongs to, as its URL or #number (of the first repository mounted ' +
   'for write). It is read when the session starts: its base branch is what the diff is against, its title and ' +
   'description are added to the goal, and the scope must be named after its head branch so the clone continues ' +

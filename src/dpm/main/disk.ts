@@ -35,16 +35,16 @@ export function checkTask(task: string): string {
   return task
 }
 
-export const sessionsDir = (dir: string): string => path.join(dir, 'sessions')
+const sessionsDir = (dir: string): string => path.join(dir, 'sessions')
 export const configFile = (dir: string, session: string): string => path.join(sessionsDir(dir), `${checkSegment('session', session)}.json`)
-export const unitsDir = (dir: string): string => path.join(dir, 'units')
-export const unitDir = (dir: string, repo: string): string => path.join(unitsDir(dir), checkSegment('repo', repo))
+const unitsDir = (dir: string): string => path.join(dir, 'units')
+const unitDir = (dir: string, repo: string): string => path.join(unitsDir(dir), checkSegment('repo', repo))
 export const deliveryFile = (dir: string, repo: string, n: number): string => path.join(unitDir(dir, repo), `${n}.jsonl`)
 /** The sources of a delivery waiting to open (T9): no `start` entry yet, so they cannot be journaled. */
-export const waitingFile = (dir: string, repo: string): string => path.join(unitDir(dir, repo), 'waiting.json')
+const waitingFile = (dir: string, repo: string): string => path.join(unitDir(dir, repo), 'waiting.json')
 /** A change of a session that came while it did not deliver (catch-up): it waits for Run, never for recovery. */
-export const catchupFile = (dir: string, session: string): string => path.join(dir, 'catchup', `${checkSegment('session', session)}.json`)
-export const QUEUE_FILE = 'dpm-queue.json'
+const catchupFile = (dir: string, session: string): string => path.join(dir, 'catchup', `${checkSegment('session', session)}.json`)
+const QUEUE_FILE = 'dpm-queue.json'
 export const queueFile = (wsDir: string): string => path.join(wsDir, QUEUE_FILE)
 
 const readdir = (dir: string): fs.Dirent[] => {
@@ -156,7 +156,7 @@ export async function appendEntry(file: string, entry: Entry): Promise<void> {
 const BOOL_KEYS = ['deliver', 'draft', 'autoMerge'] as const
 
 /** The known fields of a stored config, each only when its value is valid (the rest falls back to the defaults). */
-export function sanitizeConfig(v: unknown): Partial<DpmConfig> {
+function sanitizeConfig(v: unknown): Partial<DpmConfig> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
   const o = v as { deliver?: unknown; draft?: unknown; autoMerge?: unknown; requires?: unknown; fixAttempts?: unknown }
   const out: Partial<DpmConfig> = {}

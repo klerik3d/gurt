@@ -66,7 +66,7 @@ export function useDpmOverview(sessions: string): Map<string, DeliveryInput> {
 }
 
 /** The overview, by scope. */
-export function overviewByScope(o: DpmOverview): Map<string, DeliveryInput> {
+function overviewByScope(o: DpmOverview): Map<string, DeliveryInput> {
   const out = new Map<string, DeliveryInput>()
   const at = (ws: string, task: string): DeliveryInput => {
     const key = taskKey(ws, task)
