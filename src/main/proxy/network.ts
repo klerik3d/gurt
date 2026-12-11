@@ -24,7 +24,7 @@
 // not answer". Collapsing the last two is how a converge silently does nothing
 // — see `containerNetworks`, and `assertContainerNetworks` for the post-condition
 // that catches it anyway.
-import { run, type LogSink } from '../provision'
+import { run, type LogSink } from '../proc'
 
 /** Networks (and session containers) carry the session id under this key. */
 export const SESSION_LABEL = 'gurt.session'

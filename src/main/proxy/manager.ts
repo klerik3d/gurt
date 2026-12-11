@@ -28,7 +28,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { run, type LogSink } from '../provision'
+import { run, type LogSink } from '../proc'
 import { createLogger } from '../log'
 import { gurtRoot } from '../paths'
 import {

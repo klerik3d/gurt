@@ -43,7 +43,7 @@ import {
 } from '../../shared/mcp'
 import { hostPath, resolveHostCommand } from '../hostPath'
 import { gurtRoot } from '../paths'
-import { lineBuffer } from '../provision'
+import { lineBuffer } from '../proc'
 import { listenEphemeral } from '../listen'
 import { createLogger } from '../log'
 import { readBody } from '../httpBody'
@@ -113,7 +113,7 @@ export interface JsonRpcMessage {
  * are common enough that dropping those silently would make a working server
  * look like a broken one. A chunk boundary landing mid multi-byte sequence is
  * carried across chunks by the decoder, the same way a partial line is carried
- * by `rest` (`lineBuffer` in provision.ts does this for log output).
+ * by `rest` (`lineBuffer` in proc.ts does this for log output).
  */
 export function stdioFramer(
   onMessage: (msg: JsonRpcMessage) => void,

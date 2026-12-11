@@ -546,7 +546,7 @@ that sounds like "ready".
 
 ### 5.3 Progress, and how it is shown
 
-`docker pull <ref>` through provision.ts's existing `run()`, whose
+`docker pull <ref>` through `proc.ts`'s existing `run()`, whose
 `LogSink` is a line callback, emitting onto the bus event the
 provisioning log already uses:
 

@@ -43,7 +43,7 @@ For every clone `~/.gurt/<ws>/<task>/<repo>/` define:
 
 All git commands run **on the host** against the clone directory (clones
 are host-side bind mounts), so the panel works even when the container is
-stopped. Reuse the `run()` helper from `provision.ts`.
+stopped. Reuse the `run()` helper from `proc.ts`.
 
 ## 3. UI
 

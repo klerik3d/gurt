@@ -17,7 +17,7 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { run } from '../provision'
+import { run } from '../proc'
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 

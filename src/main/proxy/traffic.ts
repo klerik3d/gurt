@@ -20,7 +20,7 @@
 // headers, the scope token. The proxy does not terminate TLS and records a
 // hostname and a port — this module cannot surface what nobody collected.
 import { spawn } from 'node:child_process'
-import { lineBuffer } from '../provision'
+import { lineBuffer } from '../proc'
 import { createLogger } from '../log'
 import { emptyTraffic, type SessionTraffic, type TrafficHost } from '../../shared/proxy'
 
