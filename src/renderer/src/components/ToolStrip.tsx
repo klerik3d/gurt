@@ -6,7 +6,7 @@ import { agentVocabulary, mcpToolOf } from '../../../shared/agentVocabulary'
 import { CopyButton } from './CopyButton'
 
 /** A tool call or a thought — the entries that collapse into one icon strip. */
-type Timed = { id: number; at?: number; endAt?: number }
+interface Timed { id: number; at?: number; endAt?: number }
 export type StripEntry = (ChatToolCall & Timed) | (Omit<ChatText, 'kind'> & { kind: 'thought' } & Timed)
 
 /** Icon box widths + gap, kept in step with `.ts-item` / `.ts-row` in styles.css. */

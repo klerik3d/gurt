@@ -17,7 +17,7 @@ export interface CloneHold {
   info: Pick<SessionInfo, 'id' | 'title'>
   claims: Claim[]
 }
-type Holder = { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string }
+interface Holder { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string }
 
 /** DPM's hold on one clone (docs/requirements-delivery.md §9): a queue-level
  *  claim keyed by the clone (`Claim.key`), tied to no session. Memory only, so

@@ -22,8 +22,8 @@ import type { FilesController } from '../useFiles'
 import { FileTreeRow } from './FileTreeRow'
 import { showToast } from '../toast'
 
-type FolderState = { entries?: FileEntry[]; error?: string }
-type TreeRow = { task: string; path: string; name: string; kind: 'scope' | FileEntry['kind']; depth: number }
+interface FolderState { entries?: FileEntry[]; error?: string }
+interface TreeRow { task: string; path: string; name: string; kind: 'scope' | FileEntry['kind']; depth: number }
 /** The last in-app Copy. It wins over the system clipboard only while that is
  *  unchanged since — a later copy elsewhere (files or text) takes over. */
 let internalCopy: { paths: string[]; signature: string } | null = null

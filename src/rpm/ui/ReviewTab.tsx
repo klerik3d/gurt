@@ -3,7 +3,7 @@
 // quick filters, the findings table with the expanded row, History and the
 // folded Settings. Standard components and metrics only — no dots, no header
 // badges, no coloured rails.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { elapsed, findingsMarkdown, type Entry, type RpmCommand, type RpmConfig, type RpmFinding, type RpmState, type RunSummary, type Severity, type VerdictTo } from '../core'
 import { FindingText } from './FindingPopup'
 import { CheckBlock } from './CheckView'
@@ -614,6 +614,7 @@ function FindingRow({
   severity: (to: Severity, comment?: string) => Promise<boolean>
 }) {
   const { openFile, openChat } = useRpmHost()
+  const detailsId = useId()
   const [comment, setComment] = useState('')
   const [sevMenu, setSevMenu] = useState(false)
   const c = comment.trim() || undefined
@@ -624,8 +625,19 @@ function FindingRow({
     <>
       <tr className={`rpm-row ${open ? 'open' : ''}`} data-fid={f.id} onClick={onToggle}>
         <td className="mono">
-          {f.id}
-          {!open && <span className="faint"> ▸</span>}
+          <button
+            type="button"
+            className="btn-link rpm-finding-toggle"
+            aria-expanded={open}
+            aria-controls={detailsId}
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggle()
+            }}
+          >
+            {f.id}
+            <span className="faint" aria-hidden="true"> {open ? '▾' : '▸'}</span>
+          </button>
         </td>
         <td className={`rpm-sev rpm-sev-${f.severity}`}>{f.severity}</td>
         <td>
@@ -648,9 +660,9 @@ function FindingRow({
           {f.attempts}/{state.config.attempts}
         </td>
       </tr>
-      {open && (
-        <tr className="rpm-x">
-          <td colSpan={6}>
+      <tr className="rpm-x" hidden={!open}>
+        <td id={detailsId} colSpan={6}>
+          {open && (<>
             <div className="rpm-hist">
               {f.history.map((h, i) => (
                 <div key={`${h.seq}-${i}`} className={`rpm-hist-row ${h.ignored ? 'faint' : ''}`}>
@@ -722,9 +734,9 @@ function FindingRow({
                 </Menu>
               </div>
             )}
-          </td>
-        </tr>
-      )}
+          </>)}
+        </td>
+      </tr>
     </>
   )
 }

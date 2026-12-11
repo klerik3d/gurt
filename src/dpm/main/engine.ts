@@ -80,9 +80,9 @@ import { factsOf, headsQueue, queueWorkOf, quietOf } from './facts'
 import { configKey, fullConfig, missedKey, queueKey, unitKey, type DeliveryRec, type Journals, type UnitKey } from './journals'
 import type { DpmPorts, ForgeError, SessionFacts } from './ports'
 
-type Live = { rec: DeliveryRec; state: DeliveryState }
+interface Live { rec: DeliveryRec; state: DeliveryState }
 /** What a `fail` entry may carry besides its reason (T10: a rerun's progress). */
-type FailMore = { rerun?: { head: string; runs: number[] } }
+interface FailMore { rerun?: { head: string; runs: number[] } }
 type EntryOf<K extends Entry['kind']> = Extract<Entry, { kind: K }>
 
 /** Forge backoff (auth, rate limit: §11): the first wait, doubled per failure, capped. */
