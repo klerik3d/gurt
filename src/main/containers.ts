@@ -994,6 +994,10 @@ export class ContainerManager {
     return proxies.pushScope(sessionId, config)
   }
 
+  revokeProxyScope(sessionId: string): Promise<void> {
+    return proxies.revokeScope(sessionId)
+  }
+
   // --- teardown -----------------------------------------------------------
 
   /** Drop every host-side record derived from a container that is going away. */

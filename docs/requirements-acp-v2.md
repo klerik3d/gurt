@@ -62,9 +62,8 @@ Agreed with the owner before the work started; not reopened.
 6. **Background work.** `state_update.background` feeds auto-stop: a v2
    session with live background work is not idle. `requires_action` →
    `session.awaiting`.
-7. **Subagents.** Accepted (v2 requires it), no full UI: one visible timeline
-   placeholder per child, "Subagent: <title> — subagent view not implemented
-   yet". Never a crash, never silently dropped.
+7. **Subagents.** The root chat shows one expandable card per child with
+   its title, state, messages and tool calls. The card is part of the chat log.
 8. **Turn and queue semantics stay gurt's.** gurt never prompts a busy
    session. One internal "turn ended" signal, fed by the v1 prompt response
    or the v2 `idle`; the `complete` contract and its nudge, watcher wakes,
@@ -124,11 +123,12 @@ manager. The manager never names an ACP method.
     `isSessionIdle` false and keeps the queue reaper away. Each change emits
     `session.agentWork`; the kernel's idle policy treats `working: false` as
     a turn end (`containers.noteIdle`) and `true` as activity.
-  - The snapshot carries `backgroundWork` (the count) and `agentWorking`
-    (either kind of the agent's own work). The chat header shows "background
-    work running (N)" or "agent working on its own", and Esc stops it — also
-    a `requires_action` with no prompt to answer, outside gurt's turn. Rewind
-    is not offered meanwhile.
+  - The snapshot carries the count, the current list with cancellation controls,
+    and `agentWorking`. The chat header opens the list with **Background (N)**.
+    Each eligible row stops its own task. Main checks that the item is still
+    listed and still advertises cancellation at the time of the request.
+    Esc still stops the foreground and all cancellable background work from
+    the chat. The list also remains available during a foreground turn.
   - `session/cancel` leaves the latest `background` list running (spec,
     `CancelSessionNotification`), so a Stop (Esc, `SessionManager.cancel`)
     and a delete also call `stopBackground`: `tool_call/cancel` and
@@ -148,9 +148,19 @@ manager. The manager never names an ACP method.
   cause calls `syncAwaiting`, which emits only on a change of the combined
   value — one `true`, one `false`, whichever cause comes first or last.
 - **Subagents** (`v2.ts`): `subagent_update` registers child→parent; every
-  child event lands on the root as a `subagent` event; the manager keeps one
-  tool-style placeholder per child. A child's permission request is shown on
-  the root's timeline; a child's `idle` never ends the parent's turn.
+  child event lands on the root as a `subagent` event. Message and tool ids
+  are scoped to the child's card, and its streaming updates persist as log
+  deltas. A child's permission request is shown on the root's timeline.
+  A child's `idle` never ends the parent's turn.
+- **Live MCP.** The chat header shows the session's selection and the workspace
+  registry. Editing is available on a connected ACP v2 session between turns.
+  gurt rebuilds the proxy scope through the existing MCP and credential
+  resolution, then sends one `session/resume` with the same session id and
+  working directory, its additional directories, and the complete server list.
+  It omits `replayFrom` and keeps the existing timeline and child routing.
+  Prompts received during application remain queued. The selection is persisted
+  after success. On refusal, gurt restores the previous scope and resumes with
+  the previous list when the adapter had received the change.
 
 ## 4. Negotiation and fallback
 
@@ -184,8 +194,8 @@ manager. The manager never names an ACP method.
 
 ## 5. Per-adapter specifics
 
-Both pins were read from their published packages (never executed). Both are
-pre-Preview Draft v2 builds (published before 2026-11-20); the SDK's v2
+Both pins were inspected and run against local test endpoints for live MCP.
+Both are pre-Preview Draft v2 builds (published before 2026-11-20); the SDK's v2
 schema changed only additively for everything gurt reads.
 
 | | claude-code (`claude-agent-acp@0.108.1`, SDK 2.8.0) | codex (`codex-acp@2.7.0`, SDK 2.6.0) |
@@ -194,6 +204,7 @@ schema changed only additively for everything gurt reads.
 | Auto-allow path | mode-like option `mode` (`category: mode`): `auto` = auto, `default` = manual; a saved `modeId` wins. Plugin-mapped (`ModeVocabulary.configOption: 'mode'`) | option `mode`: `agent` "Auto review" = auto; no value reads as manual (as v1). Plugin-mapped |
 | Fork | `session.fork: {}` advertised; v2 `session/fork` runs the v1 fork, which reads the fork point from `_meta.jetbrains.air.fork` | same: `forkSessionV2` → the v1 `forkSession`, `_meta` fork point |
 | Background work | reports `background` on every `state_update` (`v2/background.js`), advertises `cancel` on cancellable tool calls and terminals, serves `tool_call/cancel` / `terminal/cancel` | sends no `background` list (reads as "not reported"); advertises `cancel` on children (`subagent_update.capabilities`) |
+| Live MCP | A single open session accepted adding, removing, clearing and reapplying a list. A newly added server received initialization and tool discovery. The resume notifications contained no replay. | The pinned adapter acknowledged the same-connection resume, including after a turn against a local test model. The newly requested MCP endpoint received no connection. Live editing is disabled for this pin with the reason shown in chat. |
 | `idempotencyKey` | sent, ignored (first honoured in 0.109.0) | sent, ignored (first honoured in 2.8.0) |
 | Known defect | — | an MCP tool approval that goes to the user is cancelled inside the adapter over v2 (no title) — fixed in 2.13.0; bump before v2 leaves preview |
 
@@ -222,7 +233,6 @@ schema changed only additively for everything gurt reads.
 
 Not in any stage of this work:
 
-- **Full subagent UI** — today one placeholder per child.
 - **Structured-diff rendering** — a v2 diff maps onto the v1 preview item
   (paths plus the `git_patch` text, or the operations).
 - **Agent-owned terminal display** — `terminal` content, `terminal_update`
@@ -258,6 +268,7 @@ See requirements-agent-plugins.md §10.8.
   control, cannot be stopped by gurt short of stopping the container; and an
   adapter that never reports `idle` again keeps its container up until the
   adapter exits.
-- **Verified only against fakes.** No real v2 session was run (account
-  credentials). Every v2 behaviour here is checked against the fake adapters
-  in the tests and by reading the pinned adapters' sources.
+- Adapter probes used isolated session directories, local MCP endpoints and no
+  production credentials. Child card streaming and per-task background
+  cancellation are covered by protocol and manager regression tests with
+  simulated adapter events.

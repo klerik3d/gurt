@@ -291,8 +291,7 @@ export const SUBAGENT_UPDATE = z.looseObject({
 })
 
 /** `session_message` / `session_message_chunk`: a message between sessions. */
-export const SESSION_MESSAGE = z.looseObject({
-  messageId: soft,
+export const SESSION_MESSAGE = MESSAGE_UPDATE.extend({
   senderSessionId: soft,
   recipientSessionId: soft
 })

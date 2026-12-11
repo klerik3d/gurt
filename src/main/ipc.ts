@@ -67,6 +67,7 @@ const OPAQUE_ARGS = new Set<keyof GurtApi>([
   'watcherRearm',
   'sessionEditPrompt',
   'sessionEditDraft',
+  'sessionSetLiveMcp',
   'renameSession',
   'changesCommit',
   'setCredentials',
@@ -508,6 +509,8 @@ export function registerIpc(): void {
     sessionClearPending: async (id) => kernel.sessions.clearPending(id),
     sessionCancelPending: async (id, promptId) => kernel.sessions.cancelPending(id, promptId),
     sessionCancel: async (id) => kernel.sessions.cancel(id),
+    sessionStopBackgroundTask: async (id, kind, taskId) => kernel.sessions.stopBackgroundTask(id, kind, taskId),
+    sessionSetLiveMcp: async (id, selection) => kernel.sessions.setLiveMcp(id, selection),
     sessionSetMode: (id, modeId) => kernel.sessions.setMode(id, modeId),
     sessionSetConfigOption: async (id, configId, value) => {
       await kernel.ready

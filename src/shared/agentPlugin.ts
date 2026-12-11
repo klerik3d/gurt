@@ -148,6 +148,8 @@ export interface AgentManifest {
    *  v1 only, and the switch is disabled. Verified against the *pinned*
    *  adapter, same rule as `skillsDir` — a pin bump re-checks it. */
   acpV2?: boolean
+  /** Why the pinned adapter cannot replace MCP servers through live v2 resume. */
+  acpV2LiveMcpUnavailable?: string
 
   /** The CLI's native settings file, written from an instance's config JSON
    *  on every adapter launch. Absent: the kind takes no config JSON, and

@@ -37,6 +37,7 @@ import { Icon, Dot, InfoDot } from './icons'
 import { McpFailBanner } from './tags'
 import { NetButton } from './Network'
 import { ConfigTab } from './ConfigTab'
+import { BackgroundTasks, LiveMcp } from './ChatSessionControls'
 import { SessionMenu } from './SessionActions'
 import { ToolStrip, type StripEntry } from './ToolStrip'
 import { TabBar, deliveryOf, reviewOf, reviewerRun, useSessionTab } from './SessionTabs'
@@ -470,9 +471,9 @@ export function Chat({
   // background work, a cycle it started) would each be cut off mid-sentence. An ACP v2 agent
   // that cannot fork cannot be rewound at all: the action stays, disabled,
   // with the reason.
-  const background = snapshot?.backgroundWork ?? 0
+  const background = snapshot?.backgroundTasks ?? []
   const rewindUnavailable = snapshot?.rewindUnavailable
-  const canRewind = info.state === 'started' && !busy && !pendingCount && !info.awaitingInput && !agentActive
+  const canRewind = info.state === 'started' && !snapshot?.liveMcp?.applying && !busy && !pendingCount && !info.awaitingInput && !agentActive
   const rewindTo = async (entryId: number) => {
     if (
       !(await confirmDialog(
@@ -517,6 +518,8 @@ export function Chat({
         <TabBar active={activeTab} onChange={setActiveTab} review={reviewOf(info)} delivery={deliveryOf(info)} />
         <span className="spacer" />
         <span className="chat-pill">{sizeLabel}</span>
+        {snapshot?.liveMcp && <LiveMcp key={sessionId} info={info} live={snapshot.liveMcp} />}
+        {background.length > 0 && <BackgroundTasks key={sessionId} sessionId={sessionId} tasks={background} />}
         <ContainerTerminalButton info={info} />
         {/* A session already running is exactly where "this was set up wrong"
             is noticed — duplicate/delete belong on this header, not only on the
@@ -524,10 +527,8 @@ export function Chat({
         <SessionMenu info={info} onSelect={onSelect} onDeleted={onDeleted} />
         {/* ACP v2: the agent keeps work running on its own (terminals, detached
             tool calls, subagents) — the session is not idle, and Esc stops it. */}
-        {!busy && agentActive && (
-          <span className="chat-hint mono" title="The agent works on its own, outside a turn of yours; the container stays up while it does">
-            {background > 0 ? `background work running (${background})` : 'agent working on its own'}
-          </span>
+        {!busy && agentActive && !background.length && (
+          <span className="chat-hint mono">agent working on its own</span>
         )}
         {(busy || pendingCount > 0 || agentActive) && <span className="chat-hint mono">esc to stop</span>}
       </div>
@@ -656,7 +657,8 @@ const stripTime = (es: StripEntry[]): number | undefined => {
  *  so it stays in the log but not in the feed. */
 const isCompleteEcho = (e: ChatEntry): boolean => e.kind === 'system' && e.text.startsWith('complete: ')
 
-const isStripEntry = (e: ChatEntry): e is StripEntry => e.kind === 'tool' || e.kind === 'thought'
+const isStripEntry = (e: ChatEntry): e is StripEntry =>
+  (e.kind === 'tool' && e.toolKind !== 'subagent') || e.kind === 'thought'
 
 /** Fold each run of consecutive tool calls / thoughts into one strip, so the
  *  feed reads as texts with a single icon row between them. */
@@ -835,8 +837,31 @@ function Msg({
           </div>
         </div>
       )
-    case 'thought':
+    case 'subagent':
+      return (
+        <details className="msg subagent-card">
+          <summary>
+            <span>Subagent · {entry.title}</span>
+            <span className="chat-hint mono">{entry.state.replaceAll('_', ' ')}</span>
+          </summary>
+          {feedBlocks(entry.entries).map((block) => block.kind === 'strip'
+            ? <div className="msg msg-tool" key={`s${block.entries[0]!.id}`}>
+                <ToolStrip entries={block.entries} busy={entry.state === 'running'} />
+              </div>
+            : <Msg key={block.entry.id} entry={block.entry} sessionId={sessionId} readOnly />)}
+          {!entry.entries.length && <div className="msg-sys">No messages or tool calls yet</div>}
+        </details>
+      )
     case 'tool':
+      if (entry.toolKind === 'subagent') {
+        return <Msg entry={{
+          kind: 'subagent', childSessionId: entry.toolCallId, id: entry.id, entries: [],
+          title: entry.title.replace(/^Subagent: /, '').replace(/ — subagent view not implemented yet$/, ''),
+          state: entry.status === 'completed' ? 'idle' : 'unknown'
+        }} sessionId={sessionId} readOnly />
+      }
+      return null
+    case 'thought':
       // Grouped into a `ToolStrip` by the feed.
       return null
     case 'permission':

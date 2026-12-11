@@ -72,13 +72,14 @@ const tick = () => new Promise((r) => setImmediate(r))
 // top-level await after a `test()` would let the runner finish without them).
 const ws = 'w'
 const task = 't'
-const REPOS = ['r-bg', 'r-wait', 'r-stop', 'r-rw1', 'r-rw2', 'r-rw3', 'r-log', 'r-q1']
+const REPOS = ['r-bg', 'r-wait', 'r-stop', 'r-rw1', 'r-rw2', 'r-rw3', 'r-log', 'r-q1', 'r-mcp']
 fs.mkdirSync(path.join(GURT_ROOT, ws, task), { recursive: true })
 fs.writeFileSync(
   path.join(GURT_ROOT, ws, 'workspace.json'),
   JSON.stringify({
     repos: REPOS.map((name) => ({ name, url: `https://github.com/o/${name}.git` })),
-    envs: [{ name: 'dev', image: 'x', repo: 'r-bg' }]
+    envs: [{ name: 'dev', image: 'x', repo: 'r-bg' }],
+    mcpServers: [{ id: 'docs', url: 'https://docs.example/mcp' }]
   })
 )
 for (const repo of REPOS) execFileSync('git', ['init', '-q', path.join(GURT_ROOT, ws, task, repo)], { stdio: 'ignore' })
@@ -114,6 +115,7 @@ fs.writeFileSync(
     started('rw2', 'r-rw2'),
     { ...started('rw3', 'r-rw3'), acpSessionVersion: undefined },
     started('log', 'r-log'),
+    started('mcp', 'r-mcp'),
     // Queued behind `bg`'s clone, for the reaper.
     { ...started('q1', 'r-bg'), acpSessionVersion: undefined }
   ])
@@ -263,6 +265,30 @@ test('protocol: stopBackground cancels the listed items that advertise cancel â€
   assert.equal(h.sent().length, before, 'an empty list stops nothing')
 })
 
+test('protocol: targeted Stop checks the current capability and leaves the other tasks running', async () => {
+  const h = await v2()
+  const terminal = { kind: 'terminal', id: 'terminal-1' }
+  h.update('s1', { sessionUpdate: 'terminal_update', terminalId: terminal.id, capabilities: { cancel: {} } })
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'child', capabilities: { cancel: {} } })
+  h.update('s1', { sessionUpdate: 'state_update', state: 'idle', background: [
+    { type: 'terminal', terminalId: terminal.id }, { type: 'subagent', sessionId: 'child' }
+  ] })
+  await tick()
+  assert.equal(h.protocol.canStopBackground('s1', terminal), true)
+  await assert.rejects(h.protocol.stopBackgroundTask('different-session', terminal), /cannot be stopped/)
+  const stop = h.protocol.stopBackgroundTask('s1', terminal)
+  assert.deepEqual(h.req('terminal/cancel').params, { sessionId: 's1', terminalId: terminal.id })
+  assert.equal(h.reqs('session/cancel').length, 0)
+  h.answer('terminal/cancel', {})
+  await stop
+  h.update('s1', { sessionUpdate: 'terminal_update', terminalId: terminal.id, capabilities: null })
+  await tick()
+  await assert.rejects(h.protocol.stopBackgroundTask('s1', terminal), /cannot be stopped/)
+  assert.equal(h.reqs('terminal/cancel').length, 1)
+  await h.protocol.stopBackgroundTask('s1', { kind: 'subagent', id: 'child' })
+  assert.deepEqual(h.req('session/cancel').params, { sessionId: 'child' })
+})
+
 test('protocol: v1 has no background work â€” stopBackground is a no-op', async () => {
   const writes = []
   const child = Object.assign(new EventEmitter(), {
@@ -321,6 +347,8 @@ test('background work keeps a v2 session from idling; its end releases it to the
   assert.equal(sess.isSessionIdle('bg'), false, 'background work: not idle')
   assert.deepEqual(actives.filter((id) => id === 'bg'), ['bg'], 'a pending auto-stop is cancelled')
   assert.equal(sess.snapshot('bg').backgroundWork, 2, 'the snapshot shows it')
+  assert.deepEqual(sess.snapshot('bg').backgroundTasks.map(({ kind, id, cancellable }) => [kind, id, cancellable]),
+    [['terminal', 't1', false], ['tool_call', 'c1', false]])
 
   // A turn ending meanwhile must not put the container to sleep under it.
   const idleBefore = idles.length
@@ -630,4 +658,88 @@ test('logs: agent.turn carries the ACP version the run speaks', () => {
   assert.match(lines[1], /acp[=:"]+1\b/)
   assert.equal(m.acpVersionOf({}), 1, 'a v1 session, or one never attached')
   assert.equal(m.acpVersionOf({ acpSessionVersion: 2 }), 2)
+})
+
+test('live MCP commits only on resume success, serializes prompt delivery and restores on failure', async () => {
+  const s = S_('mcp')
+  s.attached = true
+  s.remoteCwd = '/same-cwd'
+  const originalScope = sess.events.pushProxyScope
+  const originalGurt = sess.events.resolveGurtServer
+  const originalRun = sess.runPrompt
+  const calls = []
+  const scopes = []
+  const gurt = { name: 'gurt', type: 'http', url: 'http://host.internal:42/private', headers: [] }
+  sess.events.resolveGurtServer = async () => gurt
+  sess.events.pushProxyScope = async (_id, config) => scopes.push(config)
+  sess.runPrompt = async (_s, text) => calls.push(['prompt', text])
+  let rejectNext = false
+  let release
+  let gate = new Promise((resolve) => { release = resolve })
+  const protocol = {
+    version: 2,
+    capabilities: {},
+    async resumeSession(sessionId, setup, live) {
+      calls.push(['resume', sessionId, setup, live])
+      await gate
+      if (rejectNext) {
+        rejectNext = false
+        throw new Error('test refusal')
+      }
+      return { commands: [] }
+    }
+  }
+  sess.connections.set('mcp', {
+    protocol, agent: 'codex', mcpContext: {
+      remoteWorkspaceFolder: '/same-cwd', proxy: { base: 'http://gurt-proxy:8100', token: 'proxy-handle' }
+    }
+  })
+  const docs = [{ id: 'docs', mode: 'full' }]
+  try {
+    agent('mcp', { type: 'message', kind: 'agent', text: 'keep me', messageId: 'history', replace: false })
+    const entries = s.entries
+    const applying = sess.setLiveMcp('mcp', docs)
+    await assert.rejects(sess.setLiveMcp('mcp', docs), /between turns/)
+    await sess.prompt('mcp', 'wait until applied')
+    assert.deepEqual(s.info.mcp, [])
+    assert.equal(sess.snapshot('mcp').liveMcp.applying, true)
+    assert.equal(sess.isSessionIdle('mcp'), false)
+    assert.equal(calls.some(([type]) => type === 'prompt'), false)
+    release()
+    await applying
+    await tick()
+    assert.deepEqual(calls.map(([type]) => type), ['resume', 'prompt'])
+    const [, id, setup, live] = calls[0]
+    assert.equal(id, 'acp-mcp')
+    assert.equal(setup.cwd, '/same-cwd')
+    assert.equal(live, true)
+    assert.deepEqual(setup.mcpServers.map((item) => item.name).sort(), ['docs', 'gurt'])
+    assert.ok(setup.mcpServers.every((item) => item.url.startsWith('http://gurt-proxy:8100/mcp/')))
+    assert.equal(s.entries, entries)
+    assert.deepEqual(s.info.mcp, docs)
+    await sess.setLiveMcp('mcp', docs)
+    assert.equal(calls.length, 2, 'identical apply sends no requests')
+    await assert.rejects(sess.setLiveMcp('mcp', [...docs, { id: 'missing', mode: 'full' }]), /Could not attach MCP servers: missing/)
+    assert.equal(calls.length, 2, 'failed preparation never reaches the adapter')
+    assert.deepEqual(s.info.mcp, docs)
+    rejectNext = true
+    gate = Promise.resolve()
+    await assert.rejects(sess.setLiveMcp('mcp', []), /test refusal/)
+    assert.deepEqual(s.info.mcp, docs)
+    assert.equal(s.entries, entries)
+    assert.ok(Object.hasOwn(scopes.at(-1).mcp, 'docs'))
+    assert.deepEqual(calls.at(-1)[2].mcpServers.map((item) => item.name).sort(), ['docs', 'gurt'])
+    await sess.setLiveMcp('mcp', [])
+    assert.deepEqual(s.info.mcp, [])
+    assert.deepEqual(calls.at(-1)[2].mcpServers.map((item) => item.name), ['gurt'])
+    assert.equal(Object.hasOwn(scopes.at(-1).mcp, 'docs'), false)
+    protocol.version = 1
+    await assert.rejects(sess.setLiveMcp('mcp', docs), /requires a connected ACP v2/)
+  } finally {
+    release()
+    sess.events.pushProxyScope = originalScope
+    sess.events.resolveGurtServer = originalGurt
+    sess.runPrompt = originalRun
+    sess.connections.delete('mcp')
+  }
 })

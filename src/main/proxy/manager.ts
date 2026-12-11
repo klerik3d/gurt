@@ -243,6 +243,7 @@ function userArgs(): string[] {
  */
 class ProxyManager {
   private live = new Map<string, ProxyRuntime>()
+  private scopeWrites = new Map<string, Promise<void>>()
 
   /**
    * The session's network and proxy, converged: the network exists with the
@@ -389,15 +390,31 @@ class ProxyManager {
    * poll interval; it is best-effort for exactly that reason.
    */
   async pushScope(session: string, config: ProxyConfig): Promise<void> {
-    await writeProxyConfig(session, config)
-    await this.reload(session)
-    log.info('proxy.scope', { s: session, mcp: Object.keys(config.mcp), internal: config.network.internal })
+    await this.writeScope(session, async () => {
+      await writeProxyConfig(session, config)
+      await this.reload(session)
+      log.info('proxy.scope', { s: session, mcp: Object.keys(config.mcp), internal: config.network.internal })
+    })
   }
 
   /** Revoke the session's scope: the proxy fails closed on its next read. */
   async revokeScope(session: string): Promise<void> {
-    await removeProxyConfig(session)
-    await this.reload(session)
+    await this.writeScope(session, async () => {
+      await removeProxyConfig(session)
+      await this.reload(session)
+    })
+  }
+
+  // A pending credential renewal or live MCP edit can be writing the file
+  // when the session stops. Revocation must land after that write.
+  private async writeScope(session: string, write: () => Promise<void>): Promise<void> {
+    const next = Promise.resolve(this.scopeWrites.get(session)).catch(() => {}).then(write)
+    this.scopeWrites.set(session, next)
+    try {
+      await next
+    } finally {
+      if (this.scopeWrites.get(session) === next) this.scopeWrites.delete(session)
+    }
   }
 
   private async reload(session: string): Promise<void> {
@@ -441,7 +458,7 @@ class ProxyManager {
     const ids = found?.get(session) ?? (found ? [] : [proxyContainerName(session)])
     for (const id of ids) await this.removeContainer(id, sink)
     await removeSessionNetworks(session, sink)
-    await removeProxyConfigDir(session)
+    await this.writeScope(session, () => removeProxyConfigDir(session))
     if (ids.length) log.info('proxy.remove', { s: session, c: ids.map((i) => i.slice(0, 12)) })
   }
 

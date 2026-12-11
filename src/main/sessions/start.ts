@@ -31,6 +31,8 @@ import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 // Starting a session: the MCP servers and skills it gets, the config the agent is
 // given once its ACP session exists, and the start sequence itself.
 
+export type McpLaunchContext = Pick<LaunchContext, 'remoteWorkspaceFolder' | 'proxy'>
+
 /** What start.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
 export interface StartCtx {
@@ -47,7 +49,7 @@ export interface StartCtx {
   emitState(s: Session, reason?: SessionStateReason, err?: unknown): void
   readonly events: SessionEvents
   gurtHooks(s: Session): GurtHooks
-  keepOAuthScopeFresh(s: Session, ctx: LaunchContext, selection: McpSelection[] | undefined, planOpts: Parameters<typeof resolveProxyPlan>[4], pushedPlan: ResolvedProxyPlan): void
+  keepOAuthScopeFresh(s: Session, ctx: McpLaunchContext, selection: McpSelection[] | undefined, planOpts: Parameters<typeof resolveProxyPlan>[4], pushedPlan: ResolvedProxyPlan): void
   readonly mask: PiiMask
   maskEnabled(): boolean
   materializeSkills(s: Session): Promise<void>
@@ -103,16 +105,23 @@ export function noteUnattachedMcp(mgr: StartCtx, s: Session, attached: AcpHttpMc
  *
  * So the session container holds a URL and an opaque token, and never an MCP
  * credential, never a host token, and never an upstream address (§2). It runs
- * before the adapter is spawned, on both the start and the resume path, which
- * is also what makes a scope edit mid-session take effect on the next attach.
+ * before the adapter opens a session. A live MCP edit also pushes the new
+ * scope here before asking the current adapter to resume with those routes.
  */
-export async function attachMcp(mgr: StartCtx, s: Session, ctx: LaunchContext): Promise<AcpHttpMcpServer[]> {
+export async function attachMcp(
+  mgr: StartCtx, s: Session, ctx: McpLaunchContext, desired?: McpSelection[]
+): Promise<AcpHttpMcpServer[]> {
   // `detach` may run while this is awaiting (a token refresh inside the plan,
   // a host listener coming up): a watch armed after it would outlive the
   // teardown it was supposed to be undone by.
   const epoch = mgr.detachEpoch.get(s.info.id) ?? 0
+  const selection = desired ?? s.info.mcp
+  // A renewal of the old selection must not enqueue a push after this edit.
+  if (s.mcpApplying) scopeKeeper.unwatch(s.info.id)
+  const isCurrent = () => (mgr.detachEpoch.get(s.info.id) ?? 0) === epoch && mgr.sessions.get(s.info.id) === s
+  if (!isCurrent()) throw new Error('The session disconnected')
   const hosted = [
-    ...(await mgr.events.resolveMcpServers(s.ref, s.info.id, anchorRepo(s.info), s.info.mcp)),
+    ...(await mgr.events.resolveMcpServers(s.ref, s.info.id, anchorRepo(s.info), selection)),
     await mgr.events.resolveGurtServer(s.ref, s.info.id, mgr.gurtHooks(s))
   ]
   // A masking session's MCP traffic is rewritten at the proxy (§9.2) through
@@ -122,7 +131,6 @@ export async function attachMcp(mgr: StartCtx, s: Session, ctx: LaunchContext): 
   else stopPiiRewrite(s.info.id)
   // Captured once: the live-scope refresh below rebuilds exactly this scope,
   // with only the tokens renewed — it is not a second way to apply an edit.
-  const selection = s.info.mcp
   const planOpts = {
     piiUrl,
     // One URL per built-in, because gurt still runs one listener per (session,
@@ -134,11 +142,19 @@ export async function attachMcp(mgr: StartCtx, s: Session, ctx: LaunchContext): 
   const plan = await resolveProxyPlan(s.ref, s.info.id, ctx.proxy.token, selection, planOpts)
   for (const line of plan.errors)
     mgr.bus.emit('provision.log', { key: s.info.id, line: `[mcp] ${line}` })
-  await mgr.events.pushProxyScope(s.info.id, plan.config)
-  if ((mgr.detachEpoch.get(s.info.id) ?? 0) === epoch && mgr.sessions.get(s.info.id) === s)
-    mgr.keepOAuthScopeFresh(s, ctx, selection, planOpts, plan)
   const attached = [...plan.mcpServers, ...plan.recoverable]
-  mgr.noteUnattachedMcp(s, attached)
+  if (!isCurrent()) throw new Error('The session disconnected')
+  if (desired) {
+    const unavailable = desired.filter(({ id }) => !plan.mcpServers.some((server) => server.name === id))
+    if (unavailable.length) throw new Error(`Could not attach MCP servers: ${unavailable.map(({ id }) => id).join(', ')}`)
+  }
+  await mgr.events.pushProxyScope(s.info.id, plan.config)
+  if (!isCurrent()) throw new Error('The session disconnected')
+  mgr.keepOAuthScopeFresh(s, ctx, selection, planOpts, plan)
+  if (!desired) {
+    s.attachedMcp = plan.mcpServers.map(({ name }) => name)
+    mgr.noteUnattachedMcp(s, attached)
+  }
   return attached
 }
 
@@ -155,7 +171,7 @@ export async function attachMcp(mgr: StartCtx, s: Session, ctx: LaunchContext): 
  * server from a running session.
  */
 export function keepOAuthScopeFresh(mgr: StartCtx, s: Session,
-  ctx: LaunchContext,
+  ctx: McpLaunchContext,
   selection: McpSelection[] | undefined,
   planOpts: Parameters<typeof resolveProxyPlan>[4],
   pushedPlan: ResolvedProxyPlan): void {

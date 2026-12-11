@@ -490,7 +490,7 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
   for (const o of mgr.sessions.values()) {
     // A queued holder is the scheduler's business, not the reaper's: it owns
     // a container it is about to start into.
-    if (o.info.state === 'queued' || o.info.state === 'starting' || o.busy || o.nudgePending) continue
+    if (o.info.state === 'queued' || o.info.state === 'starting' || o.busy || o.mcpApplying || o.nudgePending) continue
     // Its agent is at work of its own (ACP v2 background work): not idle.
     if (agentWorking(o)) continue
     // RPM holds it (a step is running or waits): a handoff would stop it.

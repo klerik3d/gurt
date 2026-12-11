@@ -232,6 +232,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     {
       resolveLaunch: (sessionId) => containers.resolveLaunch(sessionId),
       pushProxyScope: (sessionId, config) => containers.pushProxyScope(sessionId, config),
+      revokeProxyScope: (sessionId) => containers.revokeProxyScope(sessionId),
       // Never rejects: the session record is gone by the time this settles, so
       // a failure has nowhere to surface — it is logged, and the delete's own
       // follow-up (the scratch dir) still runs.
@@ -543,6 +544,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   // holder has already gone idle, so the turn-end triggers above are long past.
   bus.on('session.promptQueued', () => reapForQueue())
   bus.on('session.activity', ({ sessionId }) => containers.noteActive(sessionId))
+  bus.on('session.mcpSettled', ({ sessionId }) => idle(sessionId))
   // A container that came down released its session's clone — the next queued
   // session of that repo can start now.
   bus.on('container.status', ({ status }) => {

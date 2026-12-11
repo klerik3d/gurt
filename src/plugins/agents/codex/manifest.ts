@@ -30,6 +30,9 @@ export const manifest: AgentManifest = {
   // `session/resume` without replay is v1's resume of the same Codex thread,
   // so either version resumes the other's sessions.
   acpV2: true,
+  // This pin acknowledges resume on an open thread, but the app server
+  // keeps its previous MCP configuration, even after a completed turn.
+  acpV2LiveMcpUnavailable: 'Codex ACP 2.7.0 cannot change MCP servers on an open session.',
   secretEnv: 'OPENAI_API_KEY',
   // §5.2.1: fed through a materialized `~/.codex/auth.json`, with the env var
   // suppressed — a non-key value there wins and forces the API-key path.

@@ -100,6 +100,7 @@ export interface DomainEvents {
    *  outside gurt's turns — background work, or a foreground cycle it began
    *  itself. While it works, the session is not idle for auto-stop. */
   'session.agentWork': { sessionId: string; working: boolean }
+  'session.mcpSettled': { sessionId: string }
   /** Coarse "snapshot changed" — the UI's re-render trigger. */
   'session.changed': { sessionId: string }
   /** A prompt landed in a started session's queue instead of running — the

@@ -413,6 +413,8 @@ export interface GurtApi {
     images?: PromptImage[]
   ): Promise<void>
   sessionCancel(id: string): Promise<void>
+  sessionStopBackgroundTask(id: string, kind: string, taskId: string): Promise<void>
+  sessionSetLiveMcp(id: string, selection: McpSelection[]): Promise<void>
   /** Empty this session's prompt queue and return what was in it, so the caller
    *  can put the text back in the composer instead of losing it (see
    *  {@link PendingPromptInfo}). */
@@ -760,6 +762,8 @@ const METHODS = {
   sessionSnapshot: 'read', //   narrowed: state and diagnostics, no chat (§3.2)
   sessionTraffic: 'read', //    blocked hosts — the diagnostic the operator exists for
   sessionPrompt: 'none', //     driving another agent
+  sessionStopBackgroundTask: 'none',
+  sessionSetLiveMcp: 'none',
   sessionCancel: 'none', //     driving another agent
   sessionClearPending: 'none',
   sessionCancelPending: 'none',
