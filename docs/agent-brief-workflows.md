@@ -92,7 +92,7 @@ These are what you compose. Do not reinvent them.
    - `session.deleted`, `container.status`, `provision.log`, `mcp.fail`,
      `notification.created`, `agent.turn` (usage)
 8. **Notifications** (`src/main/notifications.ts`); external delivery
-   (`src/main/notify-external.ts`) is a **stub** — the seam for Slack/webhook.
+   (`src/main/notifyExternal.ts`) is a **stub** — the seam for Slack/webhook.
 
 ## 5. The rules (non-negotiable unless the owner says otherwise)
 

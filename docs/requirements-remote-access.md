@@ -19,7 +19,7 @@ two disagree, that document wins.
 Key code: `src/shared/api.ts` (`GurtApi` — the surface the remote API is
 *not* a mirror of), `src/main/ipc.ts` (the IPC binding and its event
 forwarding), `src/main/adminSurface.ts` (a second, filtered binding — the
-pattern for how a surface calls into main), `src/main/notify-external.ts`
+pattern for how a surface calls into main), `src/main/notifyExternal.ts`
 (the stub §8 replaces), `src/main/credentials.ts` (where host secrets are
 kept), `src/main/jsonrpc.ts` (the JSON-RPC peer §6.4 reuses).
 
@@ -444,7 +444,7 @@ payload is deferred (§13 Q9). The relay's APNs and FCM credentials belong
 to the project's app listing; a self-hosted relay needs a self-built app
 with its own credentials, which is why that is not a goal now (§1).
 
-This is the implementation behind `sendExternal` in `notify-external.ts`;
+This is the implementation behind `sendExternal` in `notifyExternal.ts`;
 the notification settings matrix gets a "phone" column.
 
 ## 9. Delivery over a connection that drops
@@ -616,7 +616,7 @@ comments on a diff (`design-mobile-app.md` §3.2).
   audit, stale and idempotency checks.
 - `src/main/remote/` (new) — relay client, Noise channel, pairing, device
   store, push registration.
-- `src/main/notify-external.ts` — the push request to the relay.
+- `src/main/notifyExternal.ts` — the push request to the relay.
 - `src/main/index.ts` — construct the above when the setting is on;
   `powerSaveBlocker`.
 - `src/renderer/src/components/SettingsPage.tsx` — the Remote access page.
