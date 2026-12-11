@@ -56,8 +56,7 @@ await bundle({
     contents:
       `export { createKernel } from ${S('src/main/kernel.ts')}\n` +
       `export { postTurnDecision } from ${S('src/main/sessions.ts')}\n` +
-      `export { addEnv, getWorkspace, setDefaultEnv } from ${S('src/main/store.ts')}\n` +
-      `export { bundledEnv } from ${S('src/main/baseEnv.ts')}\n` +
+      `export { addEnv, getBaseImage, getWorkspace, setDefaultEnv } from ${S('src/main/store.ts')}\n` +
       `export { containerLayout } from ${S('src/main/containers.ts')}\n` +
       `export { BASE_ENV_NAME, defaultEnvName, missingRepoReason, roleHasTurnContract, roleNeedsRepo, roleReadsAdmin, roleWritesAdmin, spawnableRoles } from ${S('src/shared/types.ts')}`,
     resolveDir: ROOT,
@@ -291,9 +290,7 @@ test('defaultEnv: absent → base, set → that env', async () => {
   assert.equal(m.defaultEnvName({}), m.BASE_ENV_NAME, 'absent resolves to the bundled default')
   assert.equal(m.defaultEnvName({ defaultEnv: 'dev' }), 'dev', 'set resolves to that env')
 
-  const bundled = await m.bundledEnv(m.BASE_ENV_NAME)
-  assert.equal(bundled.name, m.BASE_ENV_NAME)
-  assert.equal(bundled.image, 'node:22-test', 'reads the base image setting')
+  assert.equal(await m.getBaseImage(), 'node:22-test', 'reads the base image setting')
 
   await m.setDefaultEnv(ws, 'dev')
   assert.equal((await m.getWorkspace(ws)).defaultEnv, 'dev', 'persisted')

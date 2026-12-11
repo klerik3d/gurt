@@ -12,6 +12,7 @@ import { clientConfigFile } from '../shared/clientConfig'
 // stale-cache reuse unrepresentable rather than merely avoided.
 import {
   anchorRepo,
+  BASE_ENV_NAME,
   missingRepoReason,
   repoMode,
   repoModeIsReadOnly,
@@ -64,7 +65,6 @@ import {
   type ContainerMount,
   type ExecTarget
 } from './provision'
-import { bundledEnv } from './baseEnv'
 import { openCommandInTerminal } from './terminal'
 import type { Bus } from './bus'
 import { createLogger, errCtx } from './log'
@@ -399,7 +399,12 @@ export class ContainerManager {
     // The base env shares the env name space (its name is reserved against
     // workspace envs), so it resolves by name exactly where a workspace env
     // would — no role check: any role may run on the base image.
-    const envCfg = ws.envs.find((e) => e.name === info.env) ?? (await bundledEnv(info.env))
+    // Read the base image setting fresh so changes apply to the next session start.
+    const envCfg =
+      ws.envs.find((e) => e.name === info.env) ??
+      (info.env === BASE_ENV_NAME
+        ? { name: BASE_ENV_NAME, image: await store.getBaseImage() }
+        : undefined)
     if (!envCfg) throw new Error(`env "${info.env}" is not registered in "${info.workspace}"`)
     const invalid = validateEnvConfig(envCfg)
     if (invalid) throw new Error(`env "${envCfg.name}": ${invalid}`)

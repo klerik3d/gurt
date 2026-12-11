@@ -6,8 +6,8 @@ import { startGc } from './gc'
 import { createResourceBroker, type ResourceBroker } from './resources'
 import { ArchiveManager } from './archive'
 import {
+  BASE_ENV_NAME,
   defaultEnvName,
-  isBundledEnv,
   isRepoMode,
   isSessionRole,
   roleIsManagerOwned,
@@ -155,7 +155,7 @@ async function assertDraftTarget(
       throw new Error(`repo "${r}" is not registered in "${ws}"`)
   // The base env resolves by name wherever a workspace env would — they share
   // one name space, and the store reserves its name.
-  if (env !== undefined && !isBundledEnv(env) && !wsData.envs.some((e) => e.name === env))
+  if (env !== undefined && env !== BASE_ENV_NAME && !wsData.envs.some((e) => e.name === env))
     throw new Error(`environment "${env}" is not registered in "${ws}"`)
   if (agent && wsData.deniedAgents?.includes(agent))
     throw new Error(`agent "${agent}" is not allowed in workspace "${ws}"`)
