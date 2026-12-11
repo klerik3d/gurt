@@ -10,6 +10,7 @@ import {
   type ChangeProposal,
   type ChatEntry,
   type ChatEntryBase,
+  type ChatLogDelta,
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
@@ -54,7 +55,7 @@ export interface AgentEventsCtx {
   proactiveHooks(s: Session): ProactiveHooks
   push(s: Session, entry: ChatEntryBase): ChatEntry
   readonly sessions: Map<string, Session>
-  toolDetail(content: AcpToolContent | undefined): string | undefined
+  toolDetail(this: void, content: AcpToolContent | undefined): string | undefined
   vocabulary(s: Session): Vocabulary
 }
 
@@ -117,99 +118,35 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       }
       break
     }
-    case 'message': {
-      // v2: one message of `kind` per id; a thought and a message may share one.
-      const entry = findLast(s, (e) => e.kind === ev.kind && e.acpMessageId === ev.messageId)
-      if (entry && 'text' in entry) {
-        if (!ev.replace) {
-          if (ev.text) mgr.append(s, { type: 'append', id: entry.id, text: ev.text, at: Date.now() })
-        } else if (ev.text !== entry.text) {
-          // Re-delivering the entry replaces it in the fold (applyLog).
-          mgr.append(s, { type: 'entry', entry: { ...entry, text: ev.text, endAt: Date.now() } })
-        }
-      } else if (ev.text) {
-        mgr.push(s, { kind: ev.kind, text: ev.text, acpMessageId: ev.messageId })
-      }
+    case 'message':
+    case 'tool_upsert':
+    case 'tool_content':
+      updateV2Timeline(s.entries, ev, (record) => mgr.append(s, record),
+        (entry) => mgr.push(s, entry), mgr.toolDetail)
       break
-    }
-    case 'tool_upsert': {
-      // v2 defaults: an unset title shows as the generic one, kind `other`,
-      // status `pending` — what `null` resets a field to.
-      const u = ev
-      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
-      const detail = u.content !== undefined ? (mgr.toolDetail(u.content) ?? '') : undefined
-      const status = u.status === null ? 'pending' : u.status
-      const kind = u.kind === null ? 'other' : u.kind
-      if (entry && entry.kind === 'tool') {
-        const title = u.title === null ? (kind ?? entry.toolKind ?? 'tool call') : u.title
-        mgr.append(s, {
-          type: 'patch',
-          id: entry.id,
-          patch: {
-            ...(status ? { status } : {}),
-            ...(title ? { title } : {}),
-            ...(kind ? { toolKind: kind } : {}),
-            ...(detail !== undefined ? { detail } : {}),
-            ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
-          }
-        })
-      } else {
-        mgr.push(s, {
-          kind: 'tool',
-          toolCallId: u.toolCallId,
-          title: u.title ?? kind ?? 'tool call',
-          status: status ?? 'pending',
-          ...(kind ? { toolKind: kind } : {}),
-          ...(detail ? { detail } : {}),
-          ...(isTerminalToolStatus(status) ? { endAt: Date.now() } : {})
-        })
-      }
-      break
-    }
-    case 'tool_content': {
-      const u = ev
-      const more = mgr.toolDetail(u.content)
-      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
-      if (entry && entry.kind === 'tool') {
-        if (!more) break
-        // Text continuing text joins it; anything else starts a new line.
-        const sep = entry.detail && !u.joinsPrevious ? '\n' : ''
-        const detail = `${entry.detail ?? ''}${sep}${more}`
-        mgr.append(s, { type: 'patch', id: entry.id, patch: { detail: detail.slice(0, TOOL_DETAIL_MAX) } })
-      } else {
-        // A chunk may come before the call's first update: it creates it.
-        mgr.push(s, { kind: 'tool', toolCallId: u.toolCallId, title: 'tool call', status: 'pending', ...(more ? { detail: more } : {}) })
-      }
-      break
-    }
     case 'subagent': {
-      // No subagent view yet: one visible placeholder per child, so its work
-      // is never silently gone from the timeline.
-      const u = ev
-      const toolCallId = `subagent:${u.childSessionId}`
-      const entry = findLast(s, (e) => e.kind === 'tool' && e.toolCallId === toolCallId)
-      const status = u.state ? subagentStatus(u.state) : undefined
-      if (entry && entry.kind === 'tool') {
-        const title = u.title ? subagentTitle(u.title) : undefined
-        if ((title && title !== entry.title) || (status && status !== entry.status))
-          mgr.append(s, {
-            type: 'patch',
-            id: entry.id,
-            patch: {
-              ...(title ? { title } : {}),
-              ...(status ? { status } : {}),
-              ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
-            }
-          })
-      } else {
-        mgr.push(s, {
-          kind: 'tool',
-          toolCallId,
-          title: subagentTitle(u.title),
-          status: status ?? 'in_progress',
-          toolKind: 'subagent'
-        })
+      const current = findLast(s, (e) =>
+        (e.kind === 'subagent' && e.childSessionId === ev.childSessionId) ||
+        (e.kind === 'tool' && e.toolKind === 'subagent' && e.toolCallId === `subagent:${ev.childSessionId}`))
+      const previous = current?.kind === 'subagent' ? current : undefined
+      const title = ev.title ?? previous?.title ?? (current?.kind === 'tool' ? legacySubagentTitle(current.title) : undefined) ?? 'Untitled'
+      const state = ev.state ?? previous?.state ?? 'unknown'
+      const entries = previous?.entries ?? []
+      const card = { kind: 'subagent' as const, childSessionId: ev.childSessionId, title, state, entries }
+      const entryId = current?.id ?? mgr.push(s, card).id
+      if (current && (!previous || previous.title !== title || previous.state !== state))
+        mgr.append(s, { type: 'entry', entry: {
+          ...card, id: entryId, ...(current.at !== undefined ? { at: current.at } : {})
+        } })
+      const event = ev.event
+      if (event?.type === 'message' || event?.type === 'tool_upsert' || event?.type === 'tool_content') {
+        const append = (delta: ChatLogDelta): void => mgr.append(s, { type: 'subagent_log', id: entryId, delta })
+        updateV2Timeline(entries, event, append, (entry) => append({
+          type: 'entry', entry: { ...entry, id: (entries.at(-1)?.id ?? 0) + 1, at: Date.now() }
+        }), mgr.toolDetail)
       }
+      if (s.background?.some((item) => item.kind === 'subagent' && item.id === ev.childSessionId))
+        mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
     case 'tool_call': {
@@ -300,6 +237,9 @@ export function onAgentEvent(mgr: AgentEventsCtx, acpSessionId: string, ev: Agen
       mgr.bus.emit('session.changed', { sessionId: s.info.id })
       break
     }
+    case 'background_controls':
+      if (s.background?.length) mgr.bus.emit('session.changed', { sessionId: s.info.id })
+      break
     case 'state': {
       onAgentState(mgr, s, ev.state, ev.background)
       break
@@ -333,7 +273,7 @@ function onAgentState(mgr: AgentEventsCtx,
   state: string,
   background: BackgroundWork[] | undefined): void {
   const wasWorking = agentWorking(s)
-  const before = s.background?.length ?? 0
+  const before = s.background
   s.agentState = state
   // Not reported reads as none known: gurt cannot hold a container for work
   // it is never told the end of.
@@ -362,7 +302,9 @@ function onAgentState(mgr: AgentEventsCtx,
   }
   const working = agentWorking(s)
   if (working !== wasWorking) mgr.bus.emit('session.agentWork', { sessionId: s.info.id, working })
-  if (awaitingEnded || working !== wasWorking || (s.background?.length ?? 0) !== before)
+  const backgroundChanged = before?.length !== s.background?.length ||
+    before?.some((item, i) => item.kind !== s.background?.[i]?.kind || item.id !== s.background?.[i]?.id)
+  if (awaitingEnded || working !== wasWorking || backgroundChanged)
     mgr.bus.emit('session.changed', { sessionId: s.info.id })
 }
 
@@ -375,7 +317,7 @@ const TOOL_DETAIL_MAX = 4000
 
 /** The last timeline entry matching `pred`, searching from the end — where an
  *  entry still receiving updates almost always is. */
-function findLast(s: Session, pred: (e: ChatEntry) => boolean): ChatEntry | undefined {
+function findLast(s: Pick<Session, 'entries'>, pred: (e: ChatEntry) => boolean): ChatEntry | undefined {
   for (let i = s.entries.length - 1; i >= 0; i--) {
     const e = s.entries[i]
     if (e && pred(e)) return e
@@ -383,22 +325,84 @@ function findLast(s: Session, pred: (e: ChatEntry) => boolean): ChatEntry | unde
   return undefined
 }
 
-/** The placeholder's title for a child session (v2 subagent). */
-const subagentTitle = (title: string | undefined): string =>
-  `Subagent: ${title || 'untitled'} — subagent view not implemented yet`
+const legacySubagentTitle = (title: string): string =>
+  title.replace(/^Subagent: /, '').replace(/ — subagent view not implemented yet$/, '')
 
-/** A child's foreground state, as its placeholder's tool status: working
- *  while it runs (or waits on the user), done when idle. */
-const subagentStatus = (state: string): string =>
-  state === 'idle'
-    ? 'completed'
-    : state === 'requires_action'
-      ? 'pending'
-      : // Lost observability (v2): the last activity is no longer confirmed —
-        // neither shown as running nor as an outcome.
-        state === 'unknown'
-        ? 'unknown'
-        : 'in_progress'
+function updateV2Timeline(
+  entries: ChatEntry[],
+  ev: Extract<AgentEvent, { type: 'message' | 'tool_upsert' | 'tool_content' }>,
+  append: (record: ChatLogDelta) => void,
+  push: (entry: ChatEntryBase) => void,
+  detailOf: AgentEventsCtx['toolDetail']
+): void {
+  switch (ev.type) {
+    case 'message': {
+      // v2: one message of `kind` per id; a thought and a message may share one.
+      const entry = findLast({ entries }, (e) => e.kind === ev.kind && e.acpMessageId === ev.messageId)
+      if (entry && 'text' in entry) {
+        if (!ev.replace) {
+          if (ev.text) append({ type: 'append', id: entry.id, text: ev.text, at: Date.now() })
+        } else if (ev.text !== entry.text) {
+          // Re-delivering the entry replaces it in the fold (applyLog).
+          append({ type: 'entry', entry: { ...entry, text: ev.text, endAt: Date.now() } })
+        }
+      } else if (ev.text) {
+        push({ kind: ev.kind, text: ev.text, acpMessageId: ev.messageId })
+      }
+      break
+    }
+    case 'tool_upsert': {
+      // v2 defaults: an unset title shows as the generic one, kind `other`,
+      // status `pending` — what `null` resets a field to.
+      const u = ev
+      const entry = findLast({ entries }, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      const detail = u.content !== undefined ? (detailOf(u.content) ?? '') : undefined
+      const status = u.status === null ? 'pending' : u.status
+      const kind = u.kind === null ? 'other' : u.kind
+      if (entry && entry.kind === 'tool') {
+        const title = u.title === null ? (kind ?? entry.toolKind ?? 'tool call') : u.title
+        append({
+          type: 'patch',
+          id: entry.id,
+          patch: {
+            ...(status ? { status } : {}),
+            ...(title ? { title } : {}),
+            ...(kind ? { toolKind: kind } : {}),
+            ...(detail !== undefined ? { detail } : {}),
+            ...(isTerminalToolStatus(status) && entry.endAt == null ? { endAt: Date.now() } : {})
+          }
+        })
+      } else {
+        push({
+          kind: 'tool',
+          toolCallId: u.toolCallId,
+          title: u.title ?? kind ?? 'tool call',
+          status: status ?? 'pending',
+          ...(kind ? { toolKind: kind } : {}),
+          ...(detail ? { detail } : {}),
+          ...(isTerminalToolStatus(status) ? { endAt: Date.now() } : {})
+        })
+      }
+      break
+    }
+    case 'tool_content': {
+      const u = ev
+      const more = detailOf(u.content)
+      const entry = findLast({ entries }, (e) => e.kind === 'tool' && e.toolCallId === u.toolCallId)
+      if (entry && entry.kind === 'tool') {
+        if (!more) break
+        // Text continuing text joins it; anything else starts a new line.
+        const sep = entry.detail && !u.joinsPrevious ? '\n' : ''
+        const detail = `${entry.detail ?? ''}${sep}${more}`
+        append({ type: 'patch', id: entry.id, patch: { detail: detail.slice(0, TOOL_DETAIL_MAX) } })
+      } else {
+        // A chunk may come before the call's first update: it creates it.
+        push({ kind: 'tool', toolCallId: u.toolCallId, title: 'tool call', status: 'pending', ...(more ? { detail: more } : {}) })
+      }
+      break
+    }
+  }
+}
 
 /** What a permission prompt shows under its title: what the agent says the
  *  request is about (v2) — the command and where it would run, or the tool

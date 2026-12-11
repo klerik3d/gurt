@@ -919,6 +919,21 @@ export interface ChatText {
   checkpoint?: { repo: string; commit: string }[]
 }
 
+export interface ChatSubagent {
+  kind: 'subagent'
+  childSessionId: string
+  title: string
+  state: string
+  entries: ChatEntry[]
+}
+
+export interface BackgroundTask {
+  kind: string
+  id?: string | undefined
+  cancellable?: boolean | undefined
+  title?: string | undefined
+}
+
 export interface ChatToolCall {
   kind: 'tool'
   toolCallId: string
@@ -966,7 +981,7 @@ export interface ChatPermission {
   detail?: string
 }
 
-export type ChatEntryBase = (ChatText | ChatToolCall | ChatSystem | ChatPermission) & {
+export type ChatEntryBase = (ChatText | ChatToolCall | ChatSystem | ChatPermission | ChatSubagent) & {
   /** When the entry was created (epoch ms). Absent on logs from before it existed. */
   at?: number
   /** When it finished: the last streamed chunk of a text/thought, the terminal
@@ -978,22 +993,27 @@ export type ChatEntry = ChatEntryBase & { id: number }
 // Append-only session log. The chat timeline is a fold over these records;
 // the same fold runs in main (derive state) and in the renderer (apply deltas).
 
-export type SessionLogRecord =
+export type ChatLogDelta =
   /** New timeline entry; `entry.id` is unique and ascending per session. */
-  | { seq: number; type: 'entry'; entry: ChatEntry }
+  | { type: 'entry'; entry: ChatEntry }
   /** Streaming text delta appended to a ChatText entry. */
-  | { seq: number; type: 'append'; id: number; text: string; at?: number }
+  | { type: 'append'; id: number; text: string; at?: number }
   /** In-place update of a tool call / permission entry. */
   | {
-      seq: number
       type: 'patch'
       id: number
       patch: { status?: string; title?: string; toolKind?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string; text?: string; rpm?: RpmChatLine }
     }
+
+type SessionLogDelta =
+  | ChatLogDelta
+  | { type: 'subagent_log'; id: number; delta: ChatLogDelta }
   /** Rewind: every entry with an id above `afterId` is dropped from the fold.
    *  The file stays append-only — the rewound tail is still on disk, and later
    *  entries may reuse its ids. */
-  | { seq: number; type: 'truncate'; afterId: number }
+  | { type: 'truncate'; afterId: number }
+
+export type SessionLogRecord = SessionLogDelta & { seq: number }
 
 /**
  * Pure fold used by BOTH main (derive entries) and renderer (apply deltas).
@@ -1001,7 +1021,7 @@ export type SessionLogRecord =
  * record types are ignored (forward compatibility); a re-delivered `entry`
  * record replaces the entry with the same id instead of duplicating it.
  */
-export function applyLog(entries: ChatEntry[], records: SessionLogRecord[]): ChatEntry[] {
+export function applyLog(entries: ChatEntry[], records: readonly SessionLogDelta[]): ChatEntry[] {
   let out = entries.slice()
   const index = new Map<number, number>()
   out.forEach((e, i) => index.set(e.id, i))
@@ -1017,6 +1037,12 @@ export function applyLog(entries: ChatEntry[], records: SessionLogRecord[]): Cha
         out.push(r.entry)
       } else {
         out[i] = r.entry
+      }
+    } else if (r.type === 'subagent_log') {
+      const i = index.get(r.id)
+      const entry = i == null ? undefined : out[i]
+      if (i != null && entry?.kind === 'subagent') {
+        out[i] = { ...entry, entries: applyLog(entry.entries, [r.delta]) }
       }
     } else if (r.type === 'append') {
       const i = index.get(r.id)
@@ -1219,6 +1245,8 @@ export interface SessionSnapshot {
    *  (terminals, detached tool calls and subagents). Absent: none, or the
    *  agent reports none. While any runs the session is not idle (auto-stop). */
   backgroundWork?: number | undefined
+  backgroundTasks?: BackgroundTask[] | undefined
+  liveMcp?: { connected: string[]; applying: boolean; editable: boolean; unavailable?: string | undefined } | undefined
   /** ACP v2: the agent is doing work of its own outside gurt's turns — the
    *  background work above, or a foreground cycle it started itself
    *  (`running`, `requires_action`, `unknown`). The session is not idle, and

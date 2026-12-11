@@ -44,6 +44,8 @@ export interface ProtocolCapabilities {
    *  manager drops while it runs (`Session.replaying`). v2's resume, without
    *  replay, sends only live updates. */
   resumeReplays: boolean
+  /** Known adapter limitation on updating MCP in an already open session. */
+  liveMcpUnavailable?: string | undefined
 }
 
 /** One MCP server descriptor handed to the agent at session setup. Opaque
@@ -55,6 +57,7 @@ export type McpServerDescriptor = unknown
 export interface SessionSetup {
   cwd: string
   mcpServers: McpServerDescriptor[]
+  additionalDirectories?: readonly string[] | undefined
   meta?: Record<string, unknown> | undefined
 }
 
@@ -161,13 +164,12 @@ export type AgentEvent =
   | { type: 'tool_content'; toolCallId: string; content: AcpToolContent; joinsPrevious?: boolean | undefined }
   /**
    * v2: a child session (subagent) of this session — announced, relabelled,
-   * or reporting its state. gurt has no subagent view yet: the manager keeps
-   * one visible placeholder per child. Everything else the child says is
-   * represented by that placeholder, never shown as the parent's own.
+   * or reporting its state and timeline events on the root connection.
    */
   | {
       type: 'subagent'
       childSessionId: string
+      event?: AgentEvent | undefined
       title?: string | undefined
       state?: string | undefined
     }
@@ -205,6 +207,7 @@ export type AgentEvent =
    *  `failed`, `cancelled`, or a future one). Sent when the status changes;
    *  an update that leaves it out leaves it as it was. */
   | { type: 'compaction'; compactionId: string; status: string }
+  | { type: 'background_controls' }
   | { type: 'other' }
 
 /**
@@ -279,10 +282,10 @@ export interface AcpProtocol {
   initialize(): Promise<void>
   /** Open a new agent session. */
   newSession(setup: SessionSetup): Promise<OpenedSession>
-  /** Reopen an agent session this adapter does not know yet (after a restart
-   *  or a container wake). v1: `session/load`, whose replay the manager drops
-   *  (`Session.loading`); v2: `session/resume`. */
-  resumeSession(sessionId: string, setup: SessionSetup): Promise<ResumedSession>
+  /** Reopen an agent session after a container wake, or update an open v2
+   *  session's MCP set with `live`. V1 uses `session/load`, v2 uses
+   *  `session/resume` without replay. */
+  resumeSession(sessionId: string, setup: SessionSetup, live?: boolean): Promise<ResumedSession>
   /** Fork `sessionId` at the agent message `messageId`. Only when
    *  `capabilities.fork`. The fork point rides JetBrains' `_meta` convention
    *  (`jetbrains.air.fork`), the one the pinned adapters read on both
@@ -306,6 +309,8 @@ export interface AcpProtocol {
    *  that do not run on; each one stopped is confirmed by the agent's own
    *  updates (a final status, an exit), not here. v1 has none: a no-op. */
   stopBackground(sessionId: string): void
+  canStopBackground?(sessionId: string, item: BackgroundWork): boolean
+  stopBackgroundTask?(sessionId: string, item: BackgroundWork): Promise<void>
   /** Switch the session's mode. Only when `capabilities.modes` (v1). */
   setMode(sessionId: string, modeId: string): Promise<void>
   /** Set one config option; answers with the full option set the agent now

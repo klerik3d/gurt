@@ -4,6 +4,7 @@ import {
   repoMode,
   sessionRole,
   type AcpHttpMcpServer,
+  type BackgroundTask,
   type AgentConfig,
   type AgentInstance,
   type InterruptedSession,
@@ -95,7 +96,7 @@ import * as agentEvents from './agentEvents'
 import * as prompts from './prompts'
 import * as persistence from './persistence'
 import * as drafts from './drafts'
-import { autoAllowOfMode } from './modes'
+import { autoAllowOfMode, normalizeConfigOptions } from './modes'
 import * as lifecycle from './lifecycle'
 import * as rpm from './rpm'
 import * as dpm from './dpm'
@@ -433,6 +434,12 @@ export class SessionManager {
     // of its config options, shown with the others (`modeless`).
     const manifest = kind ? agentDef(kind) : undefined
     const modeless = !versionHasModes(connection.acpVersionToAsk(s, manifest ?? {}))
+    const conn = this.connections.get(sessionId)
+    const backgroundTasks = s.background?.map((item) => ({
+      ...item,
+      title: this.backgroundTaskTitle(s, item),
+      cancellable: !!s.acpSessionId && !!conn?.protocol.canStopBackground?.(s.acpSessionId, item)
+    }))
     return {
       info: this.infoWithRuntime(s),
       entries: s.entries,
@@ -441,7 +448,15 @@ export class SessionManager {
       resuming: s.loading || undefined,
       ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
       ...(s.acpSessionVersion === 2 && s.forkless ? { rewindUnavailable: REWIND_NEEDS_FORK } : {}),
-      ...(s.background?.length ? { backgroundWork: s.background.length } : {}),
+      ...(backgroundTasks?.length ? { backgroundWork: backgroundTasks.length, backgroundTasks } : {}),
+      ...(s.acpSessionVersion === 2 && (!conn || conn.protocol.version === 2) ? {
+        liveMcp: {
+          connected: s.attached ? s.attachedMcp ?? [] : [],
+          applying: !!s.mcpApplying,
+          editable: !conn?.protocol.capabilities.liveMcpUnavailable && this.canEditMcp(s),
+          unavailable: conn?.protocol.capabilities.liveMcpUnavailable
+        }
+      } : {}),
       ...(agentWorking(s) ? { agentWorking: true as const } : {}),
       ...(modeless ? { modeless: true as const } : { modes: s.modes ?? cached?.modes }),
       plan: s.plan,
@@ -593,7 +608,7 @@ export class SessionManager {
   private attachMcp(s: Session, ctx: LaunchContext): Promise<AcpHttpMcpServer[]> { return start.attachMcp(SessionManager.startCtx(this), s, ctx) }
 
   private keepOAuthScopeFresh(s: Session,
-    ctx: LaunchContext,
+    ctx: start.McpLaunchContext,
     selection: McpSelection[] | undefined,
     planOpts: Parameters<typeof resolveProxyPlan>[4],
     pushedPlan: ResolvedProxyPlan): void {
@@ -789,7 +804,7 @@ export class SessionManager {
     if (!s) return false
     // An agent at work of its own (ACP v2: background work, or a cycle it
     // started itself) is not idle either: its container must stay up.
-    return !s.busy && !s.nudgePending && s.info.state !== 'starting' && !agentWorking(s)
+    return !s.busy && !s.mcpApplying && !s.nudgePending && s.info.state !== 'starting' && !agentWorking(s)
   }
 
   /** Ping from the UI (e.g. typing in the composer) — postpones a pending auto-stop. */
@@ -815,6 +830,109 @@ export class SessionManager {
   private dropAuto(s: Session, which: 'all' | 'limit' | 'wake', finalWithdrawn = false): void { return prompts.dropAuto(SessionManager.promptsCtx(this), s, which, finalWithdrawn) }
   cancelWake(sessionId: string): void { return prompts.cancelWake(SessionManager.promptsCtx(this), sessionId) }
   cancel(sessionId: string, by: 'user' | 'host' = 'user'): void { return prompts.cancel(SessionManager.promptsCtx(this), sessionId, by) }
+
+  private backgroundTaskTitle(s: Session, item: BackgroundTask): string | undefined {
+    if (!item.id) return undefined
+    for (let i = s.entries.length - 1; i >= 0; i--) {
+      const entry = s.entries[i]
+      if (item.kind === 'tool_call' && entry?.kind === 'tool' && entry.toolCallId === item.id) return entry.title
+      if (item.kind === 'subagent' && entry?.kind === 'subagent' && entry.childSessionId === item.id) return entry.title
+    }
+    return undefined
+  }
+
+  async stopBackgroundTask(sessionId: string, kind: string, id: string): Promise<void> {
+    this.assertSessionWritable(sessionId)
+    const s = this.sessions.get(sessionId)
+    const protocol = this.connections.get(sessionId)?.protocol
+    if (!s?.attached || !s.acpSessionId || !protocol?.stopBackgroundTask)
+      throw new Error('Background task cannot be stopped')
+    await protocol.stopBackgroundTask(s.acpSessionId, { kind, id })
+  }
+
+  private canEditMcp(s: Session): boolean {
+    return s.info.state === 'started' && !!s.attached && !s.busy && !s.draining &&
+      !s.promptRunning && !s.nudgePending && !s.loading && !s.startInFlight &&
+      !s.recovering && !s.polling && !s.pending.length && !s.pendingPermissions.size &&
+      (!s.agentState || s.agentState === 'idle')
+  }
+
+  async setLiveMcp(sessionId: string, selection: McpSelection[]): Promise<void> {
+    this.assertSessionWritable(sessionId)
+    const s = this.sessions.get(sessionId)
+    const conn = this.connections.get(sessionId)
+    if (!s?.acpSessionId || conn?.protocol.version !== 2 || !conn.mcpContext || !s.attached)
+      throw new Error('MCP editing requires a connected ACP v2 session')
+    if (conn.protocol.capabilities.liveMcpUnavailable) throw new Error(conn.protocol.capabilities.liveMcpUnavailable)
+    if (!this.canEditMcp(s)) throw new Error('MCP servers can be changed between turns')
+    if (!Array.isArray(selection) || selection.some((item) => !item ||
+      typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(item.id) || item.id === 'gurt' ||
+      (item.mode !== 'read-only' && item.mode !== 'full')) ||
+      new Set(selection.map(({ id }) => id)).size !== selection.length)
+      throw new Error('Invalid MCP selection')
+    const old = s.info.mcp
+    if (selection.length === (old?.length ?? 0) &&
+      selection.every(({ id, mode }) => old?.some((item) => item.id === id && item.mode === mode)) &&
+      selection.every(({ id }) => s.attachedMcp?.includes(id))) return
+
+    const acpSessionId = s.acpSessionId
+    const ctx = conn.mcpContext
+    const live = () => this.sessions.get(sessionId) === s && this.connections.get(sessionId) === conn &&
+      s.attached && s.acpSessionId === acpSessionId && !conn.expectedExit
+    const startCtx = SessionManager.startCtx(this)
+    s.draining = true
+    s.mcpApplying = true
+    this.bus.emit('session.activity', { sessionId })
+    this.bus.emit('session.changed', { sessionId })
+    const setup = { cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder }
+    let resumeSent = false
+    try {
+      const mcpServers = await start.attachMcp(startCtx, s, ctx, selection)
+      if (!live()) throw new Error('The session disconnected')
+      if (s.pendingPermissions.size || (s.agentState && s.agentState !== 'idle'))
+        throw new Error('The agent started working while preparing MCP servers')
+      resumeSent = true
+      const result = await conn.protocol.resumeSession(acpSessionId, { ...setup, mcpServers }, true)
+      if (!live()) throw new Error('The session disconnected')
+      s.configOptions = normalizeConfigOptions(result.configOptions, conn.agent) ?? s.configOptions
+      s.commands = result.commands ?? s.commands
+      await this.applyStartConfig(s, conn)
+      await this.applyAutoAllow(s, conn)
+      if (!live()) throw new Error('The session disconnected')
+      s.info.mcp = selection
+      s.attachedMcp = mcpServers.map(({ name }) => name)
+      this.cacheAgentConfig(s)
+      this.schedulePersist(s.ref)
+    } catch (error) {
+      if (live()) {
+        try {
+          const mcpServers = await start.attachMcp(startCtx, s, ctx)
+          if (resumeSent && live()) {
+            const result = await conn.protocol.resumeSession(acpSessionId, { ...setup, mcpServers }, true)
+            s.configOptions = normalizeConfigOptions(result.configOptions, conn.agent) ?? s.configOptions
+            s.commands = result.commands ?? s.commands
+            await this.applyStartConfig(s, conn)
+            await this.applyAutoAllow(s, conn)
+            this.cacheAgentConfig(s)
+          }
+        } catch {
+          if (live()) {
+            this.detach(sessionId)
+            await this.events.revokeProxyScope(sessionId)
+          }
+          throw new Error('MCP changes failed and the previous setup could not be restored. Send a message to reconnect.')
+        }
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(ctx.proxy.token ? message.replaceAll(ctx.proxy.token, '[redacted]') : message, { cause: error })
+    } finally {
+      s.mcpApplying = undefined
+      s.draining = false
+      this.bus.emit('session.changed', { sessionId })
+      if (this.sessions.get(sessionId) === s) void this.drainPending(s)
+      this.bus.emit('session.mcpSettled', { sessionId })
+    }
+  }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
     this.assertSessionWritable(sessionId)
@@ -894,7 +1012,7 @@ export class SessionManager {
     this.bus.emit('session.log', { sessionId: s.info.id, records: [rec] })
     // A streaming text delta changes nothing outside the timeline, and the
     // timeline rides session.log — skip the per-chunk snapshot broadcast.
-    if (rec.type !== 'append') this.bus.emit('session.changed', { sessionId: s.info.id })
+    if (rec.type !== 'append' && rec.type !== 'subagent_log') this.bus.emit('session.changed', { sessionId: s.info.id })
     this.schedulePersist(s.ref)
   }
 

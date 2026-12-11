@@ -242,11 +242,14 @@ export class ArchiveManager {
     if (!meta.sessions.some((s) => s.id === sessionId)) throw new Error('Session is not in this archive')
     const raw = await decompress(await fs.readFile(path.join(previewDir(id), `${validId(sessionId)}.json.gz`)))
     const { entries, table } = JSON.parse(raw.toString('utf8')) as { entries: ChatEntry[]; table: PiiTable }
-    return entries.map((entry) => {
+    const reveal = (entry: ChatEntry): ChatEntry => {
+      if (entry.kind === 'subagent')
+        return { ...entry, title: revealTokens(entry.title, table), entries: entry.entries.map(reveal) }
       if ('text' in entry) return { ...entry, text: revealTokens(entry.text, table) }
       return { ...entry, title: revealTokens(entry.title, table),
         ...(entry.detail === undefined ? {} : { detail: revealTokens(entry.detail, table) }) }
-    })
+    }
+    return entries.map(reveal)
   }
 
   async archiveSession(sessionId: string): Promise<ScopeArchive> {

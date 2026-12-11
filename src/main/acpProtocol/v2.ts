@@ -10,8 +10,8 @@
 //    creates or patches, a chunk appends. One `tool_call_update` replaces v1's
 //    `tool_call` + `tool_call_update` pair.
 //  - Subagents. An agent may announce child sessions (`subagent_update`) and
-//    then talk about them under their own session ids. gurt has no subagent
-//    view: each child becomes one placeholder on its root session's timeline.
+//    then talk about them under their own session ids. Each child has its
+//    own timeline in a card on its root session.
 //  - No modes (config options only), no client `fs/*` / `terminal/*`, and no
 //    `session/load` — `session/resume`, here without replay.
 //  - Background work. A session may keep work running while it is idle
@@ -71,6 +71,7 @@ type InitializeResult = ReturnType<typeof W.INITIALIZE_RESULT.parse>
 const setupParams = (setup: SessionSetup): Record<string, unknown> => ({
   cwd: setup.cwd,
   mcpServers: mcpServers(setup.mcpServers),
+  ...(setup.additionalDirectories ? { additionalDirectories: setup.additionalDirectories } : {}),
   ...metaOf(setup)
 })
 
@@ -260,7 +261,9 @@ interface TurnWatch {
  * (`init` is its answer). Installs the `session/update` and
  * `session/request_permission` handlers, and nothing else — no client methods.
  */
-export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: InitializeResult): AcpProtocol {
+export function createV2Protocol(
+  peer: ProtocolPeer, sink: ProtocolSink, init: InitializeResult, liveMcpUnavailable?: string
+): AcpProtocol {
   const session = init.capabilities?.session
   const prompt = session?.prompt
   const capabilities: ProtocolCapabilities = {
@@ -274,7 +277,8 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     modes: false,
     clientFs: false,
     clientTerminal: false,
-    resumeReplays: false
+    resumeReplays: false,
+    ...(liveMcpUnavailable ? { liveMcpUnavailable } : {})
   }
   const turns = new TurnSignal()
   /** The last reported foreground state of each session (default `idle`). */
@@ -520,13 +524,28 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         compactions.set(key, u.status)
         return { type: 'compaction', compactionId: u.compactionId, status: u.status }
       }
-      case 'session_message':
-      case 'session_message_chunk': {
-        // A message to or from a child, in this session's transcript: the
-        // child's placeholder stands for it.
-        const u = parseOrDrop(W.SESSION_MESSAGE, raw, raw.sessionUpdate)
-        const child = [u?.recipientSessionId, u?.senderSessionId].find((id) => !!id && parents.has(id))
+      case 'session_message': {
+        const u = parseOrDrop(W.SESSION_MESSAGE, raw, 'session_message')
+        if (!u) return other
+        if (parents.has(sessionId)) {
+          return u.content === undefined ? other : {
+            type: 'message', kind: 'agent', messageId: `session:${u.messageId}`,
+            text: u.content === null ? '' : textOf(u.content), replace: true
+          }
+        }
+        // The child's transcript carries the other copy of the message.
+        const child = [u.recipientSessionId, u.senderSessionId].find((id) =>
+          !!id && parents.has(id) && rootOf(id) === sessionId)
         return child ? { type: 'subagent', childSessionId: child } : other
+      }
+      case 'session_message_chunk': {
+        if (!parents.has(sessionId)) return other
+        const u = parseOrDrop(W.CONTENT_CHUNK, raw, 'session_message_chunk')
+        if (!u) return other
+        return {
+          type: 'message', kind: 'agent', messageId: `session:${u.messageId}`,
+          text: u.content?.type === 'text' ? (u.content.text ?? '') : '', replace: false
+        }
       }
       case 'replay_complete':
         return { type: 'replay_complete' }
@@ -534,8 +553,11 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         // Agent-owned terminals are not shown (deferred); only whether one
         // can be stopped is kept, for `stopBackground`.
         const u = parseOrDrop(W.TERMINAL_UPDATE, raw, 'terminal_update')
-        if (u) noteControls(`terminal\0${sessionId}\0${u.terminalId}`, u.capabilities, !!u.exitStatus)
-        return other
+        if (!u) return other
+        const key = `terminal\0${sessionId}\0${u.terminalId}`
+        const before = cancellable.has(key)
+        noteControls(key, u.capabilities, u.exitStatus != null)
+        return cancellable.has(key) !== before ? { type: 'background_controls' } : other
       }
       default:
         // `user_message(_chunk)` — gurt adds its own copy of the prompt;
@@ -559,8 +581,7 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         return
       }
       case 'state_update': {
-        // Any session's: it is what ends a turn. A child's is also the one
-        // thing its placeholder shows.
+        // A child's state updates its own card and never ends the root's turn.
         const u = parseOrDrop(W.STATE_UPDATE, raw, 'state_update')
         if (u) onState(sessionId, u)
         if (root !== sessionId) {
@@ -581,10 +602,12 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
         return
       }
     }
-    // A child's own traffic: its placeholder on the root stands for all of it
-    // (and is made by it, if the announcement went by unseen).
-    if (root !== sessionId) sink.onEvent(root, { type: 'subagent', childSessionId: sessionId })
-    else sink.onEvent(sessionId, decodeVariant(sessionId, raw))
+    // Keep the child's timeline scoped to its own session on the root.
+    const event = decodeVariant(sessionId, raw)
+    if (root !== sessionId) sink.onEvent(root, {
+      type: 'subagent', childSessionId: sessionId, ...(event.type !== 'other' ? { event } : {})
+    })
+    else sink.onEvent(sessionId, event)
   })
 
   peer.onRequest('session/request_permission', async (params, ctx) => {
@@ -602,10 +625,11 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     const call = subject?.type === 'tool_call' ? subject.toolCall : undefined
     // A tool call subject is applied to the stored call exactly like a
     // `tool_call_update` (creating it when first seen), before the prompt.
-    // A child's calls are its placeholder's, as all its traffic is.
     const raw = (params as { subject?: { toolCall?: unknown } }).subject?.toolCall
-    if (call && root === p.sessionId && raw && typeof raw === 'object')
-      sink.onEvent(root, decodeVariant(root, { ...raw, sessionUpdate: 'tool_call_update' }))
+    if (call && raw && typeof raw === 'object') {
+      const event = decodeVariant(p.sessionId, { ...raw, sessionUpdate: 'tool_call_update' })
+      sink.onEvent(root, root === p.sessionId ? event : { type: 'subagent', childSessionId: p.sessionId, event })
+    }
     const command =
       subject?.type === 'command' && subject.command
         ? { type: 'command' as const, command: subject.command, ...(subject.cwd ? { cwd: subject.cwd } : {}) }
@@ -653,6 +677,27 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
     if (p.success) asking.get(p.data.requestId)?.abort()
   })
 
+  const additionalRoots = new Map<string, readonly string[]>()
+
+  function canStopBackground(sessionId: string, { kind, id }: BackgroundWork): boolean {
+    if (!id || !backgrounds.get(sessionId)?.some((item) => item.kind === kind && item.id === id)) return false
+    switch (kind) {
+      case 'tool_call': return cancellable.has(`tool\0${sessionId}\0${id}`)
+      case 'terminal': return cancellable.has(`terminal\0${sessionId}\0${id}`)
+      case 'subagent': return cancellable.has(`child\0${id}`)
+      default: return false
+    }
+  }
+
+  async function stopBackgroundTask(sessionId: string, item: BackgroundWork): Promise<void> {
+    if (!canStopBackground(sessionId, item)) throw new Error('Background task cannot be stopped')
+    if (item.kind === 'tool_call')
+      await peer.request('tool_call/cancel', { sessionId, toolCallId: item.id }, W.ANY_RESULT, CONTROL)
+    else if (item.kind === 'terminal')
+      await peer.request('terminal/cancel', { sessionId, terminalId: item.id }, W.ANY_RESULT, CONTROL)
+    else peer.notify('session/cancel', { sessionId: item.id })
+  }
+
   return {
     version: 2,
     capabilities,
@@ -664,6 +709,7 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
 
     async newSession(setup) {
       const r = await peer.request('session/new', setupParams(setup), W.SESSION_NEW_RESULT, CONTROL)
+      additionalRoots.set(r.sessionId, setup.additionalDirectories ?? [])
       return {
         sessionId: r.sessionId,
         configOptions: v1ConfigOptions(r.configOptions),
@@ -672,10 +718,11 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       }
     },
 
-    async resumeSession(sessionId, setup) {
+    async resumeSession(sessionId, setup, live) {
+      if (live && capabilities.liveMcpUnavailable) throw new Error(capabilities.liveMcpUnavailable)
       // A resume makes the client drop what it held about the session's
       // children; the agent announces the ones that are still live again.
-      const stale = [...parents.keys()].filter((child) => rootOf(child) === sessionId)
+      const stale = live ? [] : [...parents.keys()].filter((child) => rootOf(child) === sessionId)
       // What gurt showed of them is no longer confirmed: a child the resume
       // does not restore must not stay "in progress" (it is announced again,
       // with its state, if it is).
@@ -683,12 +730,14 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       for (const child of stale) parents.delete(child)
       // No `replayFrom`: gurt keeps its own timeline, so it asks for no
       // history. The answer comes after the current-state snapshot.
+      const additionalDirectories = setup.additionalDirectories ?? (live ? additionalRoots.get(sessionId) : undefined)
       const r = await peer.request(
         'session/resume',
-        { sessionId, ...setupParams(setup) },
+        { sessionId, ...setupParams({ ...setup, additionalDirectories }) },
         W.SESSION_RESUME_RESULT,
         CONTROL
       )
+      additionalRoots.set(sessionId, additionalDirectories ?? [])
       // Omitted means none: a command the session listed before is gone.
       return { configOptions: v1ConfigOptions(r.configOptions), commands: commandsOf(r.availableCommands) ?? [] }
     },
@@ -702,10 +751,11 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       const meta = { ...(setup.meta ?? {}), jetbrains: { air: { fork: { version: 1, messageId } } } }
       const r = await peer.request(
         'session/fork',
-        { sessionId, cwd: setup.cwd, mcpServers: mcpServers(setup.mcpServers), _meta: meta },
+        { sessionId, ...setupParams({ ...setup, meta }) },
         W.SESSION_NEW_RESULT,
         CONTROL
       )
+      additionalRoots.set(r.sessionId, setup.additionalDirectories ?? [])
       return {
         sessionId: r.sessionId,
         configOptions: v1ConfigOptions(r.configOptions),
@@ -772,21 +822,11 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       for (const w of sent) void w.turn.done.then(() => clearTimeout(timer))
     },
 
+    canStopBackground,
+    stopBackgroundTask,
     stopBackground(sessionId) {
-      // `session/cancel` leaves the latest `background` list running. Each
-      // listed item that advertises `cancel` is stopped on its own; the agent
-      // confirms with a final status or an exit (and drops it from the list).
-      // An item that is unknown or already over by now is refused (-32602):
-      // nothing to do either way.
-      const quiet = (): void => {}
       for (const item of backgrounds.get(sessionId) ?? []) {
-        if (!item.id) continue
-        if (item.kind === 'tool_call' && cancellable.has(`tool\0${sessionId}\0${item.id}`))
-          peer.request('tool_call/cancel', { sessionId, toolCallId: item.id }, W.ANY_RESULT, CONTROL).catch(quiet)
-        else if (item.kind === 'terminal' && cancellable.has(`terminal\0${sessionId}\0${item.id}`))
-          peer.request('terminal/cancel', { sessionId, terminalId: item.id }, W.ANY_RESULT, CONTROL).catch(quiet)
-        else if (item.kind === 'subagent' && cancellable.has(`child\0${item.id}`))
-          peer.notify('session/cancel', { sessionId: item.id })
+        if (canStopBackground(sessionId, item)) void stopBackgroundTask(sessionId, item).catch(() => {})
       }
     },
 
@@ -809,6 +849,7 @@ export function createV2Protocol(peer: ProtocolPeer, sink: ProtocolSink, init: I
       // The connection is gone: no child's last activity is confirmed any more.
       unconfirm([...parents.keys()])
       parents.clear()
+      additionalRoots.clear()
       // Nor is any background work: it went with the adapter.
       backgrounds.clear()
       cancellable.clear()

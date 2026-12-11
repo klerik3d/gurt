@@ -33,6 +33,7 @@ await bundle({
   stdin: {
     contents:
       `export { createProtocol, RespawnAsV1, CANCEL_GRACE_MS } from ${S('src/main/acpProtocol/index.ts')}\n` +
+      `export { manifest as codexManifest } from ${S('src/plugins/agents/codex/manifest.ts')}\n` +
       `export { JsonRpcPeer } from ${S('src/main/jsonrpc.ts')}\n` +
       `export { onAgentEvent, toolDetail } from ${S('src/main/sessions/agentEvents.ts')}\n` +
       `export { acpVersionToAsk } from ${S('src/main/sessions/connection.ts')}\n` +
@@ -80,7 +81,7 @@ function harness(opts = {}) {
     clientsBuilt++
     return { handlers: { 'fs/read_text_file': async (p) => ({ content: `read:${p.path}` }) } }
   }
-  const protocol = m.createProtocol(peer, sink, { version: opts.version ?? 2, makeClient })
+  const protocol = m.createProtocol(peer, sink, { version: opts.version ?? 2, makeClient, liveMcpUnavailable: opts.liveMcpUnavailable })
   const sent = () => writes.map((l) => JSON.parse(l))
   const feed = (...msgs) =>
     child.stdout.emit('data', Buffer.from(msgs.map((msg) => JSON.stringify(msg) + '\n').join(''), 'utf8'))
@@ -587,6 +588,40 @@ test('session/resume: no replay asked; commands and config options from the answ
   assert.deepEqual(await ended, { stopReason: 'end_turn' })
 })
 
+test('live resume keeps additional roots and child routing on the existing connection', async () => {
+  const h = await v2()
+  const opened = h.protocol.newSession({ cwd: '/w', additionalDirectories: ['/extra'], mcpServers: [] })
+  await tick()
+  h.answer('session/new', { sessionId: 's1' })
+  await opened
+  h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c1', title: 'Child' })
+  const server = { type: 'http', name: 'example', url: 'http://gurt-proxy/mcp/token/example', headers: [] }
+  const resumed = h.protocol.resumeSession('s1', { cwd: '/w', mcpServers: [server] }, true)
+  await tick()
+  assert.deepEqual(h.req('session/resume').params, {
+    sessionId: 's1', cwd: '/w', additionalDirectories: ['/extra'], mcpServers: [server]
+  })
+  h.answer('session/resume', {})
+  await resumed
+  h.update('c1', { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'still here' } })
+  await tick()
+  assert.equal(h.events.at(-1).sessionId, 's1')
+  assert.equal(h.events.at(-1).event.event.text, 'still here')
+  assert.equal(h.reqs('session/new').length, 1)
+})
+
+test('Codex ACP 2.7.0 refuses live MCP edits while cold resume remains available', async () => {
+  const h = await v2({ liveMcpUnavailable: m.codexManifest.acpV2LiveMcpUnavailable })
+  const setup = { cwd: '/w', mcpServers: [] }
+  assert.match(h.protocol.capabilities.liveMcpUnavailable, /Codex ACP 2.7.0/)
+  await assert.rejects(h.protocol.resumeSession('s1', setup, true), /cannot change MCP/)
+  assert.equal(h.reqs('session/resume').length, 0)
+  const cold = h.protocol.resumeSession('s1', setup)
+  await tick()
+  h.answer('session/resume', {})
+  await cold
+})
+
 test('resume: the version the agent session was created under is the one asked for', async () => {
   const agent = { acpV2: true }
   const draft = (acpVersion) => ({ info: { state: 'starting', ...(acpVersion ? { acpVersion } : {}) } })
@@ -731,7 +766,7 @@ test('updates: item plans, plan removal, commands, config options, usage, replay
   assert.deepEqual(ev[8], { type: 'other' })
 })
 
-test('subagents: announced on the root, their traffic folded into the placeholder, nested ones too', async () => {
+test('subagents: nested child traffic is scoped on the root', async () => {
   const h = await v2({ answer: { outcome: 'selected', optionId: 'allow' } })
   h.update('s1', { sessionUpdate: 'subagent_update', sessionId: 'c1', title: 'Explore the repo', state: { state: 'running' } })
   h.update('c1', { sessionUpdate: 'session_message', messageId: 'x', senderSessionId: 's1' })
@@ -747,11 +782,12 @@ test('subagents: announced on the root, their traffic folded into the placeholde
   assert.deepEqual(h.events.map((e) => e.event), [
     { type: 'subagent', childSessionId: 'c1', title: 'Explore the repo', state: 'running' },
     { type: 'subagent', childSessionId: 'c1' },
-    { type: 'subagent', childSessionId: 'c1' },
+    { type: 'subagent', childSessionId: 'c1', event: { type: 'tool_upsert', toolCallId: 't1', title: 'Read' } },
     { type: 'subagent', childSessionId: 'c2', title: 'Nested' },
     { type: 'subagent', childSessionId: 'c2', state: 'running' },
     { type: 'subagent', childSessionId: 'c1' },
-    { type: 'subagent', childSessionId: 'c1', state: 'idle' }
+    { type: 'subagent', childSessionId: 'c1', state: 'idle' },
+    { type: 'subagent', childSessionId: 'c2', event: { type: 'tool_upsert', toolCallId: 't9', title: 'Bash' } }
   ])
   // A child's permission request is answered on its root's timeline, with
   // its own title and the tool call it names, and the answer goes back on
@@ -898,24 +934,29 @@ test('manager: a later upsert sets the kind of a call a chunk created; null rese
   assert.notEqual(t1.title, 'make', 'a null title is unset, not kept')
 })
 
-test('manager: a subagent gets one visible placeholder, patched by its title and state', () => {
+test('manager: child cards fold message deltas and tool updates with child-scoped ids', () => {
   const { s, on } = fakeManager()
+  const message = (text) => ({ type: 'message', kind: 'agent', messageId: 'm1', text, replace: false })
+  const tool = (title, status) => ({ type: 'tool_upsert', toolCallId: 't1', title, status })
+  on(message('root'))
+  on(tool('root tool', 'pending'))
   on({ type: 'subagent', childSessionId: 'c1', title: 'Explore', state: 'running' })
-  on({ type: 'subagent', childSessionId: 'c1' })
-  on({ type: 'subagent', childSessionId: 'c2' })
+  on({ type: 'subagent', childSessionId: 'c1', event: message('child') })
+  on({ type: 'subagent', childSessionId: 'c1', event: message(' message') })
+  on({ type: 'subagent', childSessionId: 'c1', event: tool('Read', 'in_progress') })
+  on({ type: 'subagent', childSessionId: 'c2', event: message('another child') })
+  on({ type: 'subagent', childSessionId: 'c1', event: tool('Read', 'completed') })
   on({ type: 'subagent', childSessionId: 'c1', state: 'idle' })
-  assert.equal(s.entries.length, 2)
-  const [c1, c2] = s.entries
-  assert.equal(c1.kind, 'tool')
-  assert.match(c1.title, /^Subagent: Explore — subagent view not implemented yet$/)
-  assert.equal(c1.status, 'completed')
-  assert.ok(c1.endAt)
-  assert.match(c2.title, /^Subagent: untitled — subagent view not implemented yet$/)
-  assert.equal(c2.status, 'in_progress')
-  // Lost observability: neither running nor an outcome any more.
-  on({ type: 'subagent', childSessionId: 'c2', state: 'unknown' })
-  assert.equal(s.entries[1].status, 'unknown')
-  assert.equal(s.entries[1].endAt, undefined)
+  assert.equal(s.entries.length, 4)
+  const [root, rootTool, c1, c2] = s.entries
+  assert.equal(root.text, 'root')
+  assert.equal(rootTool.status, 'pending')
+  assert.equal(c1.kind, 'subagent')
+  assert.equal(c1.title, 'Explore')
+  assert.equal(c1.state, 'idle')
+  assert.equal(c1.entries[0].text, 'child message')
+  assert.equal(c1.entries[1].status, 'completed')
+  assert.equal(c2.entries[0].text, 'another child')
 })
 
 test('manager: a replay is dropped until replay_complete; a resume without one drops nothing', () => {
@@ -932,6 +973,6 @@ test('manager: a replay is dropped until replay_complete; a resume without one d
   s.loading = true
   on({ type: 'subagent', childSessionId: 'c1', title: 'Restored', state: 'running' })
   assert.equal(s.entries.length, 2)
-  assert.match(s.entries[1].title, /^Subagent: Restored/)
+  assert.equal(s.entries[1].title, 'Restored')
 })
 

@@ -42,6 +42,7 @@ const ROUTED = new Set(['session/update', 'session/request_permission'])
 type Handler = (params: unknown, ctx: RequestContext) => unknown
 
 export interface NegotiateOptions {
+  liveMcpUnavailable?: string | undefined
   /** The v1 client methods (`fs/*`, `terminal/*`), built only if the
    *  connection ends up speaking v1 — v2 has none. */
   makeClient?: (() => Pick<AcpClient, 'handlers'> | undefined) | undefined
@@ -143,7 +144,7 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
         if (version === 2) {
           const init = W.INITIALIZE_RESULT.safeParse(answer)
           if (!init.success) throw new Error('initialize: malformed ACP v2 answer')
-          active = createV2Protocol(routed, sink, init.data)
+          active = createV2Protocol(routed, sink, init.data, opts.liveMcpUnavailable)
           return
         }
         // The agent selected an older version (or none it could name).
@@ -159,11 +160,17 @@ export function createNegotiatingProtocol(peer: ProtocolPeer, sink: ProtocolSink
     },
 
     newSession: (setup) => need().newSession(setup),
-    resumeSession: (sessionId, setup) => need().resumeSession(sessionId, setup),
+    resumeSession: (sessionId, setup, live) => need().resumeSession(sessionId, setup, live),
     forkSession: (sessionId, messageId, setup) => need().forkSession(sessionId, messageId, setup),
     prompt: (sessionId, blocks, submission) => need().prompt(sessionId, blocks, submission),
     cancel: (sessionId) => need().cancel(sessionId),
     stopBackground: (sessionId) => need().stopBackground(sessionId),
+    canStopBackground: (sessionId, item) => need().canStopBackground?.(sessionId, item) ?? false,
+    stopBackgroundTask: async (sessionId, item) => {
+      const protocol = need()
+      if (!protocol.stopBackgroundTask) throw new Error('Background task cannot be stopped')
+      await protocol.stopBackgroundTask(sessionId, item)
+    },
     setMode: (sessionId, modeId) => need().setMode(sessionId, modeId),
     setConfigOption: (sessionId, configId, value) => need().setConfigOption(sessionId, configId, value),
     close(err) {

@@ -193,11 +193,12 @@ async function openConnection(mgr: ConnectionCtx,
         onEvent: (acpSessionId, event) => mgr.onAgentEvent(acpSessionId, event),
         onPermission: (req) => mgr.onPermission(req)
       },
-      { version: asked, makeClient }
+      { version: asked, makeClient, liveMcpUnavailable: ctx.agent.acpV2LiveMcpUnavailable }
     ),
     asked,
     sessionId: key,
     containerId: ctx.containerId,
+    mcpContext: { remoteWorkspaceFolder: ctx.remoteWorkspaceFolder, proxy: ctx.proxy },
     agent: ctx.agent.id,
     kill: () => child.kill()
   }
@@ -423,7 +424,10 @@ export function detach(mgr: ConnectionCtx, sessionId: string): void {
   // still in flight and would arm a watch after this.
   mgr.detachEpoch.set(sessionId, (mgr.detachEpoch.get(sessionId) ?? 0) + 1)
   scopeKeeper.unwatch(sessionId)
-  if (s) s.attached = false
+  if (s) {
+    s.attached = false
+    s.attachedMcp = undefined
+  }
 }
 
 /**

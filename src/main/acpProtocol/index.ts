@@ -18,6 +18,7 @@ export const versionHasModes = (version: 1 | 2): boolean => version === 1
 export interface CreateProtocolOptions extends ProtocolOptions {
   /** The ACP version to ask the adapter for. Absent = 1. */
   version?: 1 | 2 | undefined
+  liveMcpUnavailable?: string | undefined
   /** The v1 client methods, built on demand: right away for a v1 connection,
    *  and for a v2 one only if it falls back to v1. `client` wins if both. */
   makeClient?: (() => Pick<AcpClient, 'handlers'> | undefined) | undefined
@@ -36,7 +37,8 @@ export function createProtocol(peer: ProtocolPeer, sink: ProtocolSink, opts: Cre
   if (opts.version === 2) {
     const client = opts.client
     return createNegotiatingProtocol(peer, sink, {
-      makeClient: client ? () => client : opts.makeClient
+      makeClient: client ? () => client : opts.makeClient,
+      liveMcpUnavailable: opts.liveMcpUnavailable
     })
   }
   return createV1Protocol(peer, sink, { client: opts.client ?? opts.makeClient?.() })

@@ -54,6 +54,7 @@ export interface Connection {
   asked: 1 | 2
   sessionId: string
   containerId: string
+  mcpContext?: Pick<LaunchContext, 'remoteWorkspaceFolder' | 'proxy'>
   agent: string
   kill: () => void
   /** The `fs/*` + `terminal/*` handlers, for a session that masks. Their
@@ -183,6 +184,8 @@ export interface Session {
    *  Used to turn repo-relative context paths into absolute `file://` resource links. */
   remoteCwd?: string | undefined
   busy: boolean
+  mcpApplying?: boolean | undefined
+  attachedMcp?: string[] | undefined
   interrupted?: boolean | undefined
   recovering?: boolean | undefined
   recoveryStarting?: boolean | undefined
@@ -347,6 +350,7 @@ export interface SessionEvents {
    *  credentials, egress policy). Called before the agent spawns, and again on
    *  every later change — the token never changes with it. */
   pushProxyScope: (sessionId: string, config: ProxyConfig) => Promise<void>
+  revokeProxyScope: (sessionId: string) => Promise<void>
   /** Ensure the per-session `gurt` server is up; return its ACP descriptor.
    *  Attached to every session unconditionally — its tool set follows the
    *  session's role (`complete` for an executor, `create_session` for the

@@ -96,6 +96,8 @@ function revealEntry(e: ChatEntry, table: PiiTable): ChatEntry {
       const text = revealTokens(e.text, table)
       return text === e.text ? e : { ...e, text }
     }
+    case 'subagent':
+      return { ...e, title: revealTokens(e.title, table), entries: e.entries.map((entry) => revealEntry(entry, table)) }
     case 'tool': {
       const title = revealTokens(e.title, table)
       const detail = e.detail === undefined ? undefined : revealTokens(e.detail, table)

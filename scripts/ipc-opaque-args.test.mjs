@@ -226,6 +226,7 @@ const SAFE_ARGS = new Set([
   'sessionBranch',
   'sessionDelete',
   'sessionCancel',
+  'sessionStopBackgroundTask',
   // Session id and a queued-prompt id. The prompt text these *return* is
   // another matter, and the trace never logs return values.
   'sessionClearPending',
