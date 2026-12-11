@@ -1,7 +1,7 @@
 import { taskKey } from '../../shared/keys'
 import { formatResetAt } from '../../shared/planUsage'
 import { usePreference, readPreference, selectionSchema, diffFileSchema, z } from './persisted'
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import type { BootProgress } from '../../shared/api'
 import {
   applyLog,
@@ -246,7 +246,8 @@ export default function App() {
    *  now, visible from every view (see the sidebar's now-static readout). */
   const [wsMenuOpen, setWsMenuOpen] = useState(false)
   const wsMenuRef = useRef<HTMLDivElement>(null)
-  useOutsideClose(wsMenuOpen, wsMenuRef, () => setWsMenuOpen(false))
+  const wsMenuButtonRef = useRef<HTMLButtonElement>(null)
+  const wsMenuButtonId = useId()
   /** Version of a downloaded-and-ready app update — shows the titlebar's
    *  "update" button (see main/update.ts). Null in dev and while up to date. */
   const [updateVersion, setUpdateVersion] = useState<string | null>(null)
@@ -283,6 +284,16 @@ export default function App() {
   const [wsSwitcher, setWsSwitcher] = useState<{ order: string[]; index: number } | null>(null)
   const wsSwitcherRef = useRef(wsSwitcher)
   wsSwitcherRef.current = wsSwitcher
+  useOutsideClose(wsMenuOpen, wsMenuRef, (event) => {
+    if (event.type === 'keydown' && !wsSwitcherRef.current) wsMenuButtonRef.current?.focus()
+    setWsMenuOpen(false)
+  })
+
+  useEffect(() => {
+    if (!wsMenuOpen || wsSwitcherRef.current) return
+    const items = wsMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    if (items) ([...items].find((item) => item.classList.contains('active')) ?? items[0])?.focus()
+  }, [wsMenuOpen])
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
     return saved ? clampSidebar(saved) : SIDEBAR_DEFAULT
@@ -878,6 +889,31 @@ export default function App() {
         .filter((w): w is NonNullable<typeof w> => !!w)
     : (tree?.workspaces ?? [])
   const wsMenuActiveName = wsSwitcher ? wsSwitcher.order[wsSwitcher.index] : ws?.name
+  const onWsMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (wsSwitcher) {
+      if (e.key === 'Enter' || e.key === ' ') e.preventDefault()
+      return
+    }
+    const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.menu-item')]
+    const target = e.target as HTMLElement
+    const name = target.matches('.sb-act') ? target.previousElementSibling : target
+    const at = items.findIndex((item) => item === name)
+    const move = (index: number) => items[(index + items.length) % items.length]?.focus()
+    if (e.key === 'ArrowDown') move(at + 1)
+    else if (e.key === 'ArrowUp') move(at < 0 ? -1 : at - 1)
+    else if (e.key === 'Home') move(0)
+    else if (e.key === 'End') move(-1)
+    else {
+      // The forward tab from a workspace name reaches its delete action.
+      if (e.key === 'Tab' && (e.shiftKey || !target.matches('.tb-ws-name'))) {
+        wsMenuButtonRef.current?.focus()
+        setWsMenuOpen(false)
+      }
+      return
+    }
+    e.preventDefault()
+  }
+  const keepWsMenuFocus = (e: ReactMouseEvent) => e.preventDefault()
   const unreadCount = notifications.reduce((n, r) => n + (r.read ? 0 : 1), 0)
   const unreadBadge = unreadCount > 9 ? '9+' : String(unreadCount)
 
@@ -1134,35 +1170,58 @@ export default function App() {
         <div className="tb-center">
           <div className="tb-crumb">
             <div className="tb-ws" ref={wsMenuRef}>
-              <button className="tb-ws-btn" onClick={() => setWsMenuOpen((o) => !o)}>
+              <button
+                type="button"
+                id={wsMenuButtonId}
+                ref={wsMenuButtonRef}
+                className="tb-ws-btn"
+                aria-haspopup="menu"
+                aria-expanded={wsMenuOpen || !!wsSwitcher}
+                onClick={() => {
+                  if (!wsSwitcher) setWsMenuOpen((o) => !o)
+                }}
+              >
                 {ws?.name ?? 'gurt'}
                 <Icon name="chevron" size={12} className="faint" />
               </button>
               {(wsMenuOpen || wsSwitcher) && (
-                <div className="menu tb-ws-menu">
+                <div
+                  className="menu tb-ws-menu"
+                  role="menu"
+                  aria-labelledby={wsMenuButtonId}
+                  onKeyDown={onWsMenuKey}
+                  onClickCapture={(e) => {
+                    if (wsSwitcher && e.detail === 0) e.stopPropagation()
+                  }}
+                >
                   {wsMenuList.map((w) => (
-                    <div
-                      key={w.name}
-                      className={`menu-item ${w.name === wsMenuActiveName ? 'active' : ''}`}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        setWsMenuOpen(false)
-                        setWsSwitcher(null)
-                        // An explicit workspace switch closes whatever session/task is
-                        // open — it belongs to the workspace being left, and leaving it
-                        // selected would show stale content the sidebar no longer scopes
-                        // to, and a breadcrumb that no longer matches the sidebar tree.
-                        if (w.name !== ws?.name) setSelection(null)
-                        setCurWs(w.name)
-                      }}
-                    >
-                      <span className="grow">{w.name}</span>
+                    <div className="tb-ws-row" role="presentation" key={w.name}>
                       <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={-1}
+                        className={`menu-item tb-ws-name ${w.name === wsMenuActiveName ? 'active' : ''}`}
+                        onMouseDown={keepWsMenuFocus}
+                        onClick={() => {
+                          if (!wsSwitcher) wsMenuButtonRef.current?.focus()
+                          setWsMenuOpen(false)
+                          setWsSwitcher(null)
+                          // A selected session/task belongs to the workspace being left.
+                          if (w.name !== ws?.name) setSelection(null)
+                          setCurWs(w.name)
+                        }}
+                      >
+                        {w.name}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        tabIndex={wsSwitcher ? -1 : 0}
                         className="icon-sq sb-act"
                         title="Delete workspace"
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          e.stopPropagation()
+                        onMouseDown={keepWsMenuFocus}
+                        onClick={() => {
+                          if (!wsSwitcher) wsMenuButtonRef.current?.focus()
                           setWsMenuOpen(false)
                           setWsSwitcher(null)
                           setDeletingWorkspace(w.name)
@@ -1172,18 +1231,22 @@ export default function App() {
                       </button>
                     </div>
                   ))}
-                  <div className="menu-sep" />
-                  <div
+                  <div className="menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
                     className="menu-item"
-                    onMouseDown={(e) => {
-                      e.preventDefault()
+                    onMouseDown={keepWsMenuFocus}
+                    onClick={() => {
+                      if (!wsSwitcher) wsMenuButtonRef.current?.focus()
                       setWsMenuOpen(false)
                       setWsSwitcher(null)
                       setNewWorkspace(true)
                     }}
                   >
                     + new workspace
-                  </div>
+                  </button>
                 </div>
               )}
             </div>
