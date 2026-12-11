@@ -250,8 +250,8 @@ const str = (v: unknown): v is string => typeof v === 'string'
 
 /** A source as read from disk: every field still unknown. */
 type RawSource = { [K in keyof Source]?: unknown }
-type RawText = { subject?: unknown; title?: unknown; body?: unknown }
-type RawReview = { reviews?: unknown; closed?: unknown; rejected?: unknown; deferred?: unknown }
+interface RawText { subject?: unknown; title?: unknown; body?: unknown }
+interface RawReview { reviews?: unknown; closed?: unknown; rejected?: unknown; deferred?: unknown }
 
 /** One source from disk, or undefined when it is not a whole one (each field checked, like a config). */
 function sanitizeSource(v: unknown): Source | undefined {

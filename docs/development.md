@@ -128,6 +128,10 @@ would shadow it. The process managers use `e` for the step entry in these method
 
 - File names: source files in `src/` and `packages/*/src` are camelCase (generated `*.d.ts` excepted). Decision, do not flip back.
 - Components are declared as `function Name() {}`, not as an arrow const (`memo`/`forwardRef` wrappers excepted). Decision, do not flip back.
+- Object shapes are declared with `interface`; `type` is kept only where an interface cannot express it: unions, intersections, mapped types, index signatures, tuples, array aliases, conditional types. Decision, do not flip back.
+  Check: `git grep -nE "^(export )?type [A-Z][A-Za-z]* = \{" -- 'src/*.ts' 'src/*.tsx' 'packages/*/src/*.ts'` lists only the kept cases:
+  `RemoteChatEntry` (intersection), `RemoteEventMessage`, `ReadMethod`, `WriteMethod`, `RawSource` (mapped/indexed), `NewEntry` in dpm and rpm (intersection), `JsonObject` (index signature).
+  Exception kept as `type` for semantics: `ToolResult` in `src/main/mcp/githubServer.ts`. It is returned from MCP SDK tool callbacks, which require an index-signature-compatible type; an interface fails typecheck.
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 
 ## Inline styles
