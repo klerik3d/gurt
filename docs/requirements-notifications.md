@@ -143,7 +143,7 @@ next to the section title — `stub — not sent anywhere yet` — the same way
     `notification.created: NotificationRecord` (add to `DomainEvents` in
     `src/shared/events.ts`);
   - if `prefs[type].external` → call `sendExternal(type, record)` from
-    `src/main/notify-external.ts` — the stub: log via the existing logger
+    `src/main/notifyExternal.ts` — the stub: log via the existing logger
     (`src/main/log.ts`) and resolve, no network call. This is the seam a
     later Slack/webhook/email/OS-push implementation replaces; nothing
     else in this spec changes when it does.

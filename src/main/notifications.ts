@@ -13,7 +13,7 @@ import {
   type NotificationType
 } from '../shared/notifications'
 import type { DpmNotifyKind } from '../dpm/core'
-import { sendExternal } from './notify-external'
+import { sendExternal } from './notifyExternal'
 import { createLogger } from './log'
 
 const log = createLogger('notifications')

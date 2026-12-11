@@ -34,7 +34,7 @@ await bundle({
       export { loadOrCreateIdentity, RELAY_IDENTITY_ID } from ${S('src/main/remote/identity.ts')}
       export { listCredentials, getCredentials } from ${S('src/main/credentials.ts')}
       export { isGitKind } from ${S('src/shared/credentials.ts')}
-      export { sendExternal } from ${S('src/main/notify-external.ts')}
+      export { sendExternal } from ${S('src/main/notifyExternal.ts')}
       export { getRemoteSettings, setRemoteSettings } from ${S('src/main/store.ts')}
       export { normalizeRemoteSettings, REMOTE_DEFAULTS } from ${S('src/shared/remote.ts')}
     `,

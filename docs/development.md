@@ -126,6 +126,7 @@ would shadow it. The process managers use `e` for the step entry in these method
 `git grep -nE "catch \((err|error)\)" -- src packages scripts` reports only the shadowing exceptions above
 (plus the dpm ones).
 
+- File names: source files in `src/` and `packages/*/src` are camelCase (generated `*.d.ts` excepted). Decision, do not flip back.
 - Components are declared as `function Name() {}`, not as an arrow const (`memo`/`forwardRef` wrappers excepted). Decision, do not flip back.
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 

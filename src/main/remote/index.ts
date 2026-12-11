@@ -3,7 +3,7 @@
 // push path; the channel, pairing and the remote surface sit on top of it.
 import type { RemoteSettings } from '../../shared/remote'
 import { createLogger } from '../log'
-import { setExternalSink } from '../notify-external'
+import { setExternalSink } from '../notifyExternal'
 import { getRemoteSettings } from '../store'
 import { loadOrCreateIdentity, type HostIdentity } from './identity'
 import { RelayClient, type RelayClientOptions, type RelayState, type SocketFactory } from './relayClient'
