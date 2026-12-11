@@ -12,7 +12,8 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { spacyModel, type PiiAnalyzerState, type PresidioModelSize } from '../shared/pii'
-import { dockerImageExists, run } from './provision'
+import { run } from './proc'
+import { dockerImageExists } from './provision'
 import { createLogger } from './log'
 
 const log = createLogger('pii')
@@ -80,7 +81,7 @@ const dockerfile = (plan: AnalyzerPlan): string =>
     ''
   ].join('\n')
 
-type Phase = { state: PiiAnalyzerState; detail?: string | undefined }
+interface Phase { state: PiiAnalyzerState; detail?: string | undefined }
 
 /**
  * One sidecar, brought in line with the latest plan. Calls are serialized; a

@@ -8,7 +8,7 @@
 import { existsSync, promises as fs } from 'node:fs'
 import type { PublishResult, PublishSpec, RepoConfig } from '../shared/types'
 import * as store from './store'
-import { run } from './provision'
+import { run } from './proc'
 import { listCredentials } from './credentials'
 import { hostGitAccess } from './git/env'
 import { providerForHost } from './git/providers'

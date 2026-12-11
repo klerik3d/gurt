@@ -37,7 +37,9 @@ const {
   codeLabel,
   bindingMatchesEvent,
   bindingFromEvent,
-  isRecordable
+  isRecordable,
+  reservedFor,
+  RESERVED_COMBOS
 } = await import(pathToFileURL(outfile).href)
 
 const evt = (over) => ({ code: 'KeyK', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...over })
@@ -135,6 +137,46 @@ test('sanitizeHotkeys: untrusted input never crashes/corrupts', () => {
   const recovered = sanitizeHotkeys({ palette: 'not a binding' }, persisted)
   assert.deepEqual(recovered.palette, persisted.palette, 'the bad field recovers to the persisted value, not the hardcoded default')
   assert.deepEqual(recovered.newTask, persisted.newTask, 'an untouched action is carried through unchanged')
+})
+
+// --- reservedFor: system and fixed in-app combinations -------------------
+const mod = (code, shift = false) => ({ code, mod: true, shift, alt: false })
+test('reservedFor matches system and app combinations, not free ones', () => {
+  assert.equal(reservedFor(mod('KeyC'))?.kind, 'system')
+  assert.equal(reservedFor(mod('KeyC'))?.label, 'Copy')
+  assert.equal(reservedFor(mod('KeyZ', true))?.label, 'Redo')
+  const save = reservedFor(mod('KeyS'))
+  assert.equal(save?.kind, 'app')
+  assert.equal(save?.label, 'Save file (Files)')
+  assert.equal(reservedFor(mod('KeyK')), undefined)
+  assert.equal(reservedFor({ code: 'KeyC', mod: false, shift: false, alt: false }), undefined, 'no mod, no match')
+  assert.equal(reservedFor({ ...mod('KeyC'), alt: true }), undefined, 'alt makes it a different combination')
+})
+
+test('no default binding is reserved, and no two reserved entries share a combination', () => {
+  for (const def of HOTKEY_DEFS) assert.equal(reservedFor(HOTKEY_DEFAULTS[def.id]), undefined, `${def.id} default is free`)
+  for (const r of RESERVED_COMBOS) assert.equal(reservedFor(r.binding), r, `${r.label} is matched by its own binding, not shadowed`)
+})
+
+test('reservedFor covers the modifiers the fixed handlers ignore', () => {
+  const alt = (b) => ({ ...b, alt: true })
+  assert.equal(reservedFor(mod('KeyS', true))?.label, 'Save file (Files)', 'Ctrl+Shift+S still saves')
+  assert.equal(reservedFor(alt(mod('KeyS')))?.label, 'Save file (Files)')
+  assert.equal(reservedFor(alt(mod('KeyW', true)))?.label, 'Close file (Files)')
+  assert.equal(reservedFor(alt(mod('KeyR', true)))?.label, 'Reload file (Files)')
+  assert.equal(reservedFor(mod('KeyR')), undefined, 'reload needs Shift')
+  assert.equal(reservedFor(alt(mod('Enter')))?.label, 'Commit (Git)')
+  assert.equal(reservedFor(alt(mod('Enter', true)))?.label, 'Commit and push (Git)')
+  assert.equal(reservedFor(mod('NumpadEnter'))?.label, 'Commit (Git)', 'keypad Enter shares event.key')
+  assert.equal(reservedFor(mod('NumpadEnter', true))?.label, 'Commit and push (Git)')
+  assert.equal(reservedFor(alt(mod('KeyC'))), undefined, 'system entries stay exact')
+})
+
+test('sanitizeHotkeys drops a system combo to the default, keeps an app one', () => {
+  const persisted = { ...HOTKEY_DEFAULTS, palette: mod('KeyJ') }
+  const out = sanitizeHotkeys({ palette: mod('KeyC'), newSession: mod('KeyS') }, persisted)
+  assert.deepEqual(out.palette, HOTKEY_DEFAULTS.palette, 'default, not the persisted fallback')
+  assert.deepEqual(out.newSession, mod('KeyS'), 'an accepted app-level collision survives')
 })
 
 // --- bindingEquals ---------------------------------------------------------

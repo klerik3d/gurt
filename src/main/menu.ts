@@ -6,7 +6,7 @@
 // shape as VS Code's About dialog.
 import { app, clipboard, dialog, Menu, type MenuItemConstructorOptions } from 'electron'
 import os from 'node:os'
-import { bindingToAccelerator, type HotkeyMap } from '../shared/hotkeys'
+import { bindingToAccelerator, reservedFor, type HotkeyMap } from '../shared/hotkeys'
 import { relativeTime } from '../shared/time'
 import { broadcast } from './broadcast'
 
@@ -69,8 +69,18 @@ function workspaceCycleItems(hotkeys: HotkeyMap): MenuItemConstructorOptions[] {
   ] as const) {
     // The capture UI in Settings never saves a binding without `mod` — this
     // guards a hand-edited hotkeys.json from registering a bare-letter
-    // accelerator that would swallow ordinary typing app-wide.
+    // accelerator that would swallow ordinary typing app-wide. Likewise it
+    // refuses the system combinations (`reservedFor` in shared/hotkeys.ts:
+    // ⌘C/V/X/Z/A/Q…), and `sanitizeHotkeys` puts a hand-edited one back to the
+    // action's default, so an accelerator here never shadows Edit-menu roles.
     if (!binding.mod) continue
+    // A native accelerator is consumed before the renderer sees a keydown, so
+    // it would beat the pane-local handler on a fixed in-app combination
+    // (Cmd+S cycling workspaces instead of saving). Only the combinations
+    // macOS itself reserves (Cmd+`, Cmd+Shift+`) need one; anything on the
+    // reserved list is handled by App's own keydown listener, which defers to
+    // an already-handled event.
+    if (reservedFor(binding)) continue
     items.push({
       label,
       accelerator: bindingToAccelerator(binding),

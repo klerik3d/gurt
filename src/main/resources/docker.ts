@@ -1,6 +1,6 @@
 // The resource broker's Docker and disk adapters (`DockerPort`, `BrokerStore`):
 // the docker CLI, bounded by timeouts, and the two state files under the gurt root.
-import { run } from '../provision'
+import { run } from '../proc'
 import * as store from '../store'
 import type { BrokerStore, DockerPort } from './broker'
 import { parseStats, type ContainerSample, type PeakHistory, type Throttled } from './policy'

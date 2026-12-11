@@ -339,7 +339,7 @@ messages — which is why it is tested against two fake streams rather
 than a spawned server (§9). Three things it has to get right: a chunk
 boundary landing mid-line (carried in `rest`), a chunk boundary landing
 mid multi-byte character (carried by a `StringDecoder`, the same way
-`lineBuffer` in `provision.ts` does it), and a line that is not a
+`lineBuffer` in `proc.ts` does it), and a line that is not a
 message at all. That last one is not an edge case: servers that log to
 stdout are common, and dropping those lines silently makes a working
 server look like a broken one, so they are surfaced as noise at DBG.

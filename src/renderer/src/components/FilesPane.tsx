@@ -85,6 +85,7 @@ export function FilesPane({ controller, scope, visible }: {
     })
   }, [tab, tabs, activeKey, openLocation])
 
+  // Fixed shortcut — listed in RESERVED_COMBOS (shared/hotkeys.ts) so Settings → Hotkeys warns before a remap lands on it.
   return <div className="files-pane" onContextMenu={(event) => { if (tab) { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY }) } }} hidden={!visible} onKeyDown={(event) => {
     if (!(event.metaKey || event.ctrlKey) || !tab) return
     if (event.code === 'KeyS') { event.preventDefault(); void save(activeKey) }

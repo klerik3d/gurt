@@ -29,6 +29,7 @@ export function FileEditor({ tab, controller, onView, onNavigate }: {
     const { tab: current, controller: files } = latest.current
     const memory = files.editors.current.get(key)
     const callbacks = [
+      // // Fixed shortcut — listed in RESERVED_COMBOS (shared/hotkeys.ts) so Settings → Hotkeys warns before a remap lands on it.
       keymap.of([
         { key: 'Mod-s', run: () => { void latest.current.controller.save(key); return true } },
         { key: 'Mod-w', run: () => { void latest.current.controller.close(key); return true } },

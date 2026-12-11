@@ -14,7 +14,8 @@
 // touched. Images in use are never removed: `docker rmi` without -f refuses.
 import { statfs } from 'node:fs/promises'
 import type { ContainerManager } from './containers'
-import { envBuildInFlight, removeStaleAdapterVolumes, run } from './provision'
+import { run } from './proc'
+import { envBuildInFlight, removeStaleAdapterVolumes } from './provision'
 import { createLogger } from './log'
 import * as store from './store'
 import { gurtRoot } from './paths'

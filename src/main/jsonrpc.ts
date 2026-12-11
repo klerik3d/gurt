@@ -98,7 +98,7 @@ export function issuePaths(err: z.ZodError): string {
  * that never writes a '\n' must not grow `buffer` until the app runs out of
  * memory.
  *
- * Deliberately far above `provision.ts`'s 32 KiB `MAX_LINE_BUFFER`: that one
+ * Deliberately far above `proc.ts`'s 32 KiB `MAX_LINE_BUFFER`: that one
  * bounds a line of a log, this one bounds an ACP message. The large ones are
  * `session/update` tool calls, whose content carries whole file bodies and
  * diffs (`TOOL_CONTENT` in acp.ts) — a multi-megabyte generated or lock file
@@ -305,7 +305,7 @@ export class JsonRpcPeer extends JsonRpcEndpoint {
    *  frame still parses as JSON and the corruption only shows up in the payload
    *  the app then acts on. The decoder carries the partial sequence into the
    *  next chunk, the same way `buffer` carries the partial line, and for the
-   *  same reason `lineBuffer()` in provision.ts uses one. */
+   *  same reason `lineBuffer()` in proc.ts uses one. */
   private utf8 = new StringDecoder('utf8')
   private buffer = ''
   /** Set while the tail of an over-cap frame is being discarded: everything up

@@ -1,6 +1,6 @@
 // Regression test for docs/logging.md's "Streams … are line-buffered before
 // redaction — a secret split across two chunks is never forwarded in halves."
-// `lineBuffer()` (src/main/provision.ts) must join a secret split across two
+// `lineBuffer()` (src/main/proc.ts) must join a secret split across two
 // `data` chunks into one line before it ever reaches sanitize()/redact().
 //
 //   node scripts/line-buffer.test.mjs
@@ -19,7 +19,7 @@ const S = (rel) => JSON.stringify(path.join(ROOT, rel))
 await bundle({
   stdin: {
     contents:
-      `export { lineBuffer } from ${S('src/main/provision.ts')}\n` +
+      `export { lineBuffer } from ${S('src/main/proc.ts')}\n` +
       `export { addSecrets, sanitize } from ${S('src/main/log.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',

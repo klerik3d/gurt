@@ -8,6 +8,8 @@ import {
   conflictsFor,
   isRecordable,
   modKeyLabel,
+  reservedFor,
+  type ReservedCombo,
   type HotkeyActionId,
   type HotkeyBinding,
   type HotkeyMap
@@ -24,14 +26,17 @@ interface Recording {
   id: HotkeyActionId
 }
 
-/** A captured binding that already belongs to another action — surfaced
- *  instead of silently overwriting it, since two actions on the same
- *  combination would both fire and there would be no way to tell which one
- *  the keypress meant. */
+/** A captured binding that already belongs to another action, or to a fixed
+ *  in-app shortcut (`reserved`, kind `app`) — surfaced instead of silently
+ *  accepted, since both would fire and there would be no way to tell which
+ *  one the keypress meant. Swap only makes sense against another action: a
+ *  fixed shortcut has nothing to give back. A `system` combination never gets
+ *  this far, it is refused while recording. */
 interface PendingConflict {
   id: HotkeyActionId
   binding: HotkeyBinding
   withIds: HotkeyActionId[]
+  reserved?: ReservedCombo | undefined
 }
 
 export function HotkeysSection() {
@@ -71,14 +76,20 @@ export function HotkeysSection() {
         setHint(`hold ${modKeyLabel()} while pressing a key`)
         return
       }
+      const reserved = reservedFor(binding)
+      if (reserved?.kind === 'system') {
+        // Copy, paste, undo… in every text field: refuse and keep recording.
+        setHint(`${bindingLabel(binding)} is the system ${reserved.label} shortcut`)
+        return
+      }
       const id = recording.id
       const withIds = conflictsFor(id, binding, map)
       setRecording(null)
       setHint('')
-      if (withIds.length === 0) {
+      if (withIds.length === 0 && !reserved) {
         void save({ ...map, [id]: binding })
       } else {
-        setPending({ id, binding, withIds })
+        setPending({ id, binding, withIds, reserved })
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -103,6 +114,15 @@ export function HotkeysSection() {
     if (!other) return
     const displaced = map[pending.id]
     await save({ ...map, [pending.id]: pending.binding, [other]: displaced })
+    setPending(null)
+  }
+
+  // Accepting a fixed in-app shortcut knowingly: the pane-local handler runs
+  // first (App's listener skips an already-handled keydown), so the action
+  // only fires where that pane isn't listening.
+  const useAnyway = async () => {
+    if (!pending) return
+    await save({ ...map, [pending.id]: pending.binding })
     setPending(null)
   }
 
@@ -149,12 +169,20 @@ export function HotkeysSection() {
               {conflict && (
                 <div className="hc-note hc-warn hotkey-conflict">
                   {bindingLabel(conflict.binding)} is already{' '}
-                  {conflict.withIds.length === 1 ? 'used by' : 'used by multiple actions:'}{' '}
-                  {conflict.withIds
-                    .map((id) => HOTKEY_DEFS.find((d) => d.id === id)?.label ?? id)
-                    .join(', ')}
+                  {conflict.withIds.length + (conflict.reserved ? 1 : 0) === 1 ? 'used by' : 'used by multiple actions:'}{' '}
+                  {[
+                    ...(conflict.reserved ? [conflict.reserved.label] : []),
+                    ...conflict.withIds.map((id) => HOTKEY_DEFS.find((d) => d.id === id)?.label ?? id)
+                  ].join(', ')}
                   .
-                  {conflict.withIds.length === 1 ? (
+                  {conflict.reserved && conflict.withIds.length === 0 ? (
+                    <>
+                      {' '}
+                      <button className="btn-link" onClick={run(useAnyway)}>
+                        use anyway
+                      </button>
+                    </>
+                  ) : !conflict.reserved && conflict.withIds.length === 1 ? (
                     <>
                       {' '}
                       <button className="btn-link" onClick={run(swap)}>

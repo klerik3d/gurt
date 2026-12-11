@@ -350,7 +350,7 @@ export function wakeRefusal(
   return undefined
 }
 
-export type WatcherPhrase = {
+export interface WatcherPhrase {
   status:
     | 'failed'
     | 'attention'
