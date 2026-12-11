@@ -24,7 +24,7 @@ const log = createLogger('pii')
  */
 export const PRESIDIO_IMAGE = 'mcr.microsoft.com/presidio-analyzer:2.2.362'
 /** Docker is the registry here too — the name *is* the lookup (see containers.ts). */
-export const PRESIDIO_CONTAINER = 'gurt-presidio-analyzer'
+const PRESIDIO_CONTAINER = 'gurt-presidio-analyzer'
 const LABEL = 'gurt.pii=analyzer'
 /** What the running sidecar was created from — `<image>@<port>`; a mismatch means recreate. */
 const KEY_LABEL = 'gurt.pii.key'

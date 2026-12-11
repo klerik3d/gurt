@@ -36,23 +36,23 @@ export interface CheckResult {
 }
 
 /** A check that runs longer than this is stopped. */
-export const CHECK_TIMEOUT_MS = 20 * 60_000
+const CHECK_TIMEOUT_MS = 20 * 60_000
 
 // --- bounded capture (§5.3) -------------------------------------------------
 
-export const CHECK_TAIL = { lines: 60, lineChars: 500, bytes: 8 * 1024 } as const
+const CHECK_TAIL = { lines: 60, lineChars: 500, bytes: 8 * 1024 } as const
 
 /** The live view of a running check (what {@link CheckRequest.onProgress}
  *  gets): its last `lines`, at most once per {@link progressDelay}. Every
  *  update is a patch in the session's append-only log, so both are bounded:
  *  the interval stretches from `minMs` to `maxMs` as the check goes on —
  *  a 20-minute flood costs a couple of hundred short patches, not thousands. */
-export const CHECK_PROGRESS = { lines: 20, minMs: 1_000, maxMs: 10_000 } as const
+const CHECK_PROGRESS = { lines: 20, minMs: 1_000, maxMs: 10_000 } as const
 
 /** How long a progress update waits after the previous one, `elapsedMs` into
  *  the check: a second for the first half minute, then stretching to ten
  *  seconds at five minutes. */
-export const progressDelay = (elapsedMs: number): number =>
+const progressDelay = (elapsedMs: number): number =>
   Math.min(CHECK_PROGRESS.maxMs, Math.max(CHECK_PROGRESS.minMs, elapsedMs / 30))
 
 // CSI sequences and the C0 controls a test runner's colours and spinners leave.
@@ -65,7 +65,7 @@ const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
  *  partial line is capped as it grows (a megabyte line without a newline costs
  *  500 chars), the ring drops its oldest line past 60 lines or 8 KB. A lone
  *  `\r` (a progress bar redrawing itself) keeps the last redraw. */
-export class LineRing {
+class LineRing {
   private ring: string[] = []
   private size = 0
   private partial = ''

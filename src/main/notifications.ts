@@ -45,7 +45,7 @@ export interface Notifications {
 
 /** DPM's notification kinds onto the app's types (§12): the push relay and the
  *  settings know only these, so a kind is a type's, not a type of its own. */
-export const DPM_NOTIFICATION_TYPE: Record<DpmNotifyKind, 'awaiting' | 'proposal'> = {
+const DPM_NOTIFICATION_TYPE: Record<DpmNotifyKind, 'awaiting' | 'proposal'> = {
   'needs-approval': 'awaiting',
   called: 'awaiting',
   ready: 'awaiting',

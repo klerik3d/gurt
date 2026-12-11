@@ -15,8 +15,8 @@ export interface Appearance {
   textSize: TextSize
 }
 
-export const THEME_MODES: readonly ThemeMode[] = ['system', 'light', 'dark']
-export const TEXT_SIZES: readonly TextSize[] = ['small', 'medium', 'large']
+const THEME_MODES: readonly ThemeMode[] = ['system', 'light', 'dark']
+const TEXT_SIZES: readonly TextSize[] = ['small', 'medium', 'large']
 
 /** Dark stays the default — it is what the app looked like before the setting
  *  existed; medium is today's size. */

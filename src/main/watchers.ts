@@ -34,7 +34,7 @@ import type { ExecChild } from './reviewCheck'
 const log = createLogger('watchers')
 
 /** A new watcher's instructions — a starting point the user rewrites. */
-export const DEFAULT_WATCHER_INSTRUCTIONS =
+const DEFAULT_WATCHER_INSTRUCTIONS =
   'Describe what this watcher monitors and when to call you. For example:\n\n' +
   'Watch the Jenkins job "storefront-release" (build #412): first the CI environment is ' +
   'built (about 5 minutes), then the tests run (about 20 minutes). Look every few minutes. ' +

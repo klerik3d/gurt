@@ -571,7 +571,7 @@ function rpmHooks(mgr: AgentEventsCtx, s: Session, role: SessionRole): { rpm?: R
  * `SettledTurn` carries. The role's contract tool (`submit_review` for a
  * reviewer) completes the turn, as `complete` does an executor's.
  */
-export function onRpmTool(mgr: AgentEventsCtx, sessionId: string, name: string, input: unknown): string {
+function onRpmTool(mgr: AgentEventsCtx, sessionId: string, name: string, input: unknown): string {
   const s = mgr.sessions.get(sessionId)
   const t = mgr.rpmTools
   if (!s || !t) throw new Error(`${name}: gurt's review is not available right now`)

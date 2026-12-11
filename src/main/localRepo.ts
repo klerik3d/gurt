@@ -17,7 +17,7 @@ import { providerForHost } from './git/providers'
 const PUSH_TIMEOUT_MS = 300_000
 
 /** The default branch a new local repo starts on. */
-export const LOCAL_DEFAULT_BRANCH = 'main'
+const LOCAL_DEFAULT_BRANCH = 'main'
 
 /** Fixed identity of the one commit gurt itself makes: the empty root every
  *  later commit sits on. Nobody's credential is involved — there is none yet. */

@@ -491,7 +491,7 @@ const CHECKSUMS: Record<string, (v: string) => boolean> = {
   IBAN: ibanValid
 }
 
-export const checksumOk = (type: string, value: string): boolean =>
+const checksumOk = (type: string, value: string): boolean =>
   CHECKSUMS[type]?.(value) ?? true
 
 // --- the built-in detector (§4) ---------------------------------------------

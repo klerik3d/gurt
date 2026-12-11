@@ -220,7 +220,7 @@ const MODE_TEXT: Record<RepoMode, string> = {
 /** The session's mount table, as the instructions state it
  *  (docs/requirements-repo-mounts.md §4): every repo with its mode, plus the
  *  per-repo `complete` rule when there is more than one writable repo. */
-export function mountsText(role: SessionRole, mounts: readonly { repo: string; mode: RepoMode }[]): string {
+function mountsText(role: SessionRole, mounts: readonly { repo: string; mode: RepoMode }[]): string {
   if (!mounts.length) return 'No repository is mounted in this session.'
   const lines = mounts.map(({ repo, mode }) => `- ${CONTAINER_ROOT}/${repo} — ${MODE_TEXT[mode]}`)
   const writes = mounts.filter((m) => m.mode === 'write')
@@ -234,7 +234,7 @@ export function mountsText(role: SessionRole, mounts: readonly { repo: string; m
 }
 
 /** The scope's shared scratch dir, as every session's instructions state it. */
-export const ARTIFACTS_TEXT =
+const ARTIFACTS_TEXT =
   `Artifacts: ${CONTAINER_ROOT}/${ARTIFACTS} is this scope's shared scratch directory —\n` +
   'not part of any repository, so nothing in it is committed or reviewed. Every\n' +
   'session of the scope sees the same files, and the user can open them in\n' +
@@ -338,7 +338,7 @@ const DRAFT_REPO_SCHEMA = z.strictObject({
 
 /** Repos as an agent drafts them (`[{ name, mode }]`), split into the
  *  request's ordered names and their modes. */
-export function draftRepos(repos: readonly { name: string; mode: RepoMode }[]): {
+function draftRepos(repos: readonly { name: string; mode: RepoMode }[]): {
   repos: string[]
   repoModes: Record<string, RepoMode>
 } {

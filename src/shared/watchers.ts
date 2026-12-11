@@ -473,7 +473,7 @@ export interface PollResult {
 
 /** A failed poll (§6.2): for `exit0` only one that never gave an exit code
  *  (non-zero is its "not yet"), for the others any non-zero exit as well. */
-export const pollFailed = (cond: WakeWhen, poll: PollResult): boolean =>
+const pollFailed = (cond: WakeWhen, poll: PollResult): boolean =>
   cond.kind === 'exit0' ? poll.exit === null : poll.exit !== 0
 
 export interface WatchVerdict {

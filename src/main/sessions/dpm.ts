@@ -30,7 +30,7 @@ export interface DpmCtx {
 }
 
 /** The clone's key, as its claims carry it (`Claim.key`). */
-export const cloneKey = (ws: string, task: string, repo: string): string => `${taskKey(ws, task)}/${repo}`
+const cloneKey = (ws: string, task: string, repo: string): string => `${taskKey(ws, task)}/${repo}`
 
 /** Where DPM's message with this key is (§11 `sent`). */
 export function sent(mgr: Pick<DpmCtx, 'sessions'>, sessionId: string, key: string): 'queued' | 'taken' | 'unknown' {
@@ -109,7 +109,7 @@ export function quiet(mgr: Pick<DpmCtx, 'claims' | 'quietWaiting' | 'sessions'>,
 
 /** After a session's change: note its clones that are not quiet, and fire
  *  `onQuiet` for every remembered clone that is quiet now. */
-export function noteQuiet(mgr: DpmCtx, sessionId?: string): void {
+function noteQuiet(mgr: DpmCtx, sessionId?: string): void {
   const s = sessionId === undefined ? undefined : mgr.sessions.get(sessionId)
   if (s) for (const c of mgr.claims(s)) if (c.exclusive) quiet(mgr, s.ref.workspace, s.ref.task, c.repo)
   for (const [key, c] of [...mgr.quietWaiting]) {

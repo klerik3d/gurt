@@ -34,7 +34,7 @@ const log = createLogger('proactive')
 const TICK_MS = 30_000
 
 /** A new agent's instructions — a starting point the user rewrites. */
-export const DEFAULT_PROACTIVE_INSTRUCTIONS =
+const DEFAULT_PROACTIVE_INSTRUCTIONS =
   'Describe what this agent watches and what it should raise. For example:\n\n' +
   'Look at the unresolved Sentry issues of project "storefront" seen since the cursor ' +
   '(start with the last 24 hours if there is none). Raise a scope for each issue that ' +

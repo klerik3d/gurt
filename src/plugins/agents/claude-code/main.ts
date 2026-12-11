@@ -73,7 +73,7 @@ const REFRESH_KEPT_IF_HELD = ['user:projects:read', 'user:projects:write', 'user
 /** The refresh grant's `scope`: the base set plus whichever kept scopes the
  *  stored grant (`extra.scopes`) holds — what the CLI sends for the same
  *  stored login. */
-export const anthropicRefreshScopes = (current: { extra?: Record<string, string> }): string[] => {
+const anthropicRefreshScopes = (current: { extra?: Record<string, string> }): string[] => {
   const held = (current.extra?.['scopes'] ?? '').split(/\s+/)
   return [...ANTHROPIC_REFRESH_SCOPES, ...REFRESH_KEPT_IF_HELD.filter((s) => held.includes(s))]
 }
@@ -83,7 +83,7 @@ export const anthropicRefreshScopes = (current: { extra?: Record<string, string>
  *  is known — the requested set on sign-in, the stored set on a refresh. A
  *  refresh never invents a grant: an entry signed in before scopes were
  *  stored stays without, and so inference-only, until it is signed in again. */
-export const anthropicExtraData = (
+const anthropicExtraData = (
   tokens: Record<string, unknown>,
   current?: { extra?: Record<string, string> }
 ): Record<string, string> => {

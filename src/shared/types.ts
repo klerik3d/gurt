@@ -463,7 +463,7 @@ export const isRepoMode = (v: unknown): v is RepoMode =>
 
 /** The mode of a newly picked repo, for every role: reading is the usual case
  *  and usually wants a stable tree; writing is always an explicit pick. */
-export const DEFAULT_REPO_MODE: RepoMode = 'read-locked'
+const DEFAULT_REPO_MODE: RepoMode = 'read-locked'
 
 /** The mode a record older than per-repo modes had through its role — the
  *  fold `readSessions` writes back to disk once (docs/requirements-repo-mounts.md

@@ -120,7 +120,7 @@ const proxyScriptDir = (): string => path.join(gurtRoot, 'proxy-script')
  * `GURT_PROXY_SCRIPT` overrides it, which is how the docker smoke test points
  * the container at a script it can assert against.
  */
-export function proxyScriptPath(): Promise<string> {
+function proxyScriptPath(): Promise<string> {
   const override = process.env['GURT_PROXY_SCRIPT']
   if (override) return Promise.resolve(override)
   return stageProxyScript()
@@ -241,7 +241,7 @@ function userArgs(): string[] {
  * `ensure` found, and everything it answers can be (and, after an app restart,
  * is) rebuilt from the daemon and from the scope file on disk.
  */
-export class ProxyManager {
+class ProxyManager {
   private live = new Map<string, ProxyRuntime>()
 
   /**

@@ -14,7 +14,7 @@ export interface RemoteSettings {
 
 /** The project's relay. Empty until one is announced: with no URL, turning
  *  remote access on connects to nothing. */
-export const DEFAULT_RELAY_URL = ''
+const DEFAULT_RELAY_URL = ''
 
 export const REMOTE_DEFAULTS: RemoteSettings = {
   enabled: false,

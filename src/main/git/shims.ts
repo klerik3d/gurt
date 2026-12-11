@@ -52,7 +52,7 @@ process.stdin.on('end', () => {
 })
 `
 
-export const hostBinDir = (): string => path.join(gurtRoot, 'bin')
+const hostBinDir = (): string => path.join(gurtRoot, 'bin')
 export const hostCredHelperPath = (): string => path.join(hostBinDir(), 'gurt-credential-host.cjs')
 
 /** The in-flight (or completed) materialization, not a done-flag: concurrent

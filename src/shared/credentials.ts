@@ -50,8 +50,8 @@ export const DEFAULT_TOKEN_USER = 'x-access-token'
 
 /** The header a legacy http link (`McpHttpEntry.credentialId`) is sent in, and
  *  the scheme prefixing it, unless the `mcp-token` overrode them (§3.2). */
-export const DEFAULT_MCP_HEADER = 'Authorization'
-export const DEFAULT_MCP_SCHEME = 'Bearer'
+const DEFAULT_MCP_HEADER = 'Authorization'
+const DEFAULT_MCP_SCHEME = 'Bearer'
 
 /** A header with its credential resolved, ready to send upstream. */
 export interface McpResolvedHeader {
@@ -84,7 +84,7 @@ export const credentialIdentity = (entry: CredentialEntry): GitIdentity | null =
  * credential policy an unresolvable credential *blocks*, it never falls back to
  * ambient auth.
  */
-export const RETIRED_KINDS: readonly string[] = ['git-ssh-key']
+const RETIRED_KINDS: readonly string[] = ['git-ssh-key']
 
 /** Whether this build still implements `kind` at all. */
 export const isRetiredKind = (kind: string): boolean => RETIRED_KINDS.includes(kind)
@@ -334,7 +334,7 @@ export function resolveMcpSecret(
  * A link that no longer resolves still lifts — to the default header — so the
  * error it produces is the resolver's "no longer exists", not a lost link.
  */
-export function legacyMcpHeader(
+function legacyMcpHeader(
   credentials: readonly CredentialEntry[],
   credentialId: string
 ): McpHeader {

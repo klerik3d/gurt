@@ -196,7 +196,7 @@ export const MAX_POLICY_DOMAINS = 200
  * `[::1]:8443` keeps its brackets, because that is the only spelling in which a
  * v6 literal and a port can both be read.
  */
-export function normalizePolicyEntry(raw: string): string {
+function normalizePolicyEntry(raw: string): string {
   const text = raw.trim().toLowerCase()
   if (!text) return ''
   const bracket = text.startsWith('[') ? text.indexOf(']') + 1 : 0

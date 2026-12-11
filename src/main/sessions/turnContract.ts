@@ -21,7 +21,7 @@ export const PROACTIVE_NUDGE_PROMPT =
 
 /** The same for an RPM reviewer, whose terminal tool is `submit_review`
  *  (t3v2 §5.2). */
-export const REVIEWER_NUDGE_PROMPT =
+const REVIEWER_NUDGE_PROMPT =
   'You ended your turn without calling the `submit_review` tool. Call ' +
   '`submit_review` now with your findings and the verification of the items ' +
   'you were given, and do nothing else.'
