@@ -2,10 +2,11 @@
 // Each takes the fold the line describes and the journal entry it comes from;
 // `text` is the full text the agent received, when there is one.
 import { ownerOf, tracked } from './machine'
-import type { CallReason, CheckRun, EntryOf, Finding, ReplyAct, RpmChatLine, RunBase, RunState } from './model'
+import { checkSummary } from './checkProgress'
+import type { CallReason, CheckProgress, CheckRun, EntryOf, Finding, ReplyAct, RpmChatLine, RunBase, RunState } from './model'
 
 type Line = RpmChatLine
-const head = (run: RunState, seq: number): Pick<Line, 'executor' | 'run' | 'seq'> => ({ executor: run.executor, run: run.run, seq })
+const head = (run: Pick<RunState, 'executor' | 'run'>, seq: number): Pick<Line, 'executor' | 'run' | 'seq'> => ({ executor: run.executor, run: run.run, seq })
 
 const ACT_LABEL: Record<ReplyAct, string> = { fixed: 'fixed', contested: 'contested', cant: "can't", documented: 'documented' }
 
@@ -209,13 +210,21 @@ function noRun(executor: string, why: string, goal: string): Line {
   return { executor, run: 0, seq: 0, from: 'rpm', to: 'you', items: [], more: why, ...(goal.trim() && { text: goal.trim() }), kind: 'start' }
 }
 
-export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, rebased, imported, noRun }
+/** `step check` — the check line in the executor's chat (docs/requirements-docker-resources.md): one line
+ *  per check step, patched as it goes — waiting for resources, running with the output so far, then the
+ *  result. `run` = the fold with the step entry. */
+function check(run: Pick<RunState, 'executor' | 'run'>, e: Pick<EntryOf<'step'>, 'seq'>, progress: CheckProgress): Line {
+  return { ...head(run, e.seq), from: 'check', to: 'gurt', items: [], more: checkSummary(progress), check: progress, kind: 'check' }
+}
+
+export const chatLines = { executorStep, checkRed, turn, reviewStep, review, call, note, mark, start, rebased, imported, noRun, check }
 
 /** One plain line for the chat log (`ChatSystem.text` when `line.text` is absent). */
 export function chatLineSummary(l: RpmChatLine): string {
   if (l.kind === 'note-queued') return `${l.text ?? ''} queued`.trim()
   if (l.kind === 'passed') return `review passed${l.more ? ` ${l.more}` : ''}`
   if (l.kind === 'start') return l.more ?? 'review started'
+  if (l.kind === 'check') return l.check ? checkSummary(l.check) : (l.more ?? 'check')
   const from = l.from === 'reviewer' && l.review !== undefined ? `reviewer R${l.review}` : l.from
   const to = l.to === 'reviewer' && l.review !== undefined && l.from !== 'reviewer' ? `reviewer R${l.review}` : l.to
   const parts = [`${from} → ${to}`, ...l.items.map((i) => i.label)]

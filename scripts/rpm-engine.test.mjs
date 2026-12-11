@@ -33,6 +33,16 @@ const m = await import(pathToFileURL(outfile).href)
 
 const CFG = { enabled: true, reviewer: { agent: 'codex', options: {} } }
 const later = () => new Promise((r) => setImmediate(r))
+/** What the broker says to a check that waits (docs/requirements-docker-resources.md). */
+const WAIT = {
+  position: 1,
+  queued: 1,
+  short: 'cpu',
+  holders: [{ label: 'Other feature', kind: 'check', cpu: 2, mem: 0 }],
+  used: { cpu: 2, mem: 0 },
+  budget: { cpu: 3, mem: 8e9 },
+  need: { cpu: 2, mem: 0 }
+}
 
 /**
  * A fake app around RPM. `executor` and `reviewer` are scripts: one answer per
@@ -54,6 +64,7 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     errors: [],
     notes: [],
     lines: [],
+    patches: [],
     sentKeys: new Map(),
     last: {},
     listeners: { settled: new Set(), deleted: new Set(), copied: new Set(), entry: new Set() },
@@ -147,6 +158,11 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
         w.lines.push({ id, line })
         return w.lines.length
       },
+      patchChatLine(id, entryId, line) {
+        const l = w.lines[entryId - 1]
+        if (l && l.id === id) l.line = line
+        w.patches.push({ id, entryId, state: line.check?.state })
+      },
       // Entry id = position in w.lines + 1, as chatLine returns it.
       chatRefs: (id) => w.lines.flatMap((l, i) => (l.id === id ? [{ executor: l.line.executor, run: l.line.run, seq: l.line.seq, items: l.line.items.map((x) => x.id), entryId: i + 1 }] : []))
     },
@@ -173,11 +189,35 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       }
     },
     check: {
-      run(executor, repo, command) {
+      run(executor, repo, command, watch) {
         log('check', { repo, command })
         const code = w.check.shift() ?? 0
         let stop
         const done = new Promise((resolve, reject) => {
+          if (code === 'wait') {
+            // Behind the resource broker: the lease is not granted yet (docs/requirements-docker-resources.md).
+            let waiting = true
+            setImmediate(() => watch?.waiting?.({ ...WAIT, since: new Date().toISOString() }))
+            w.waitAgain = (patch) => watch?.waiting?.({ ...WAIT, since: new Date().toISOString(), ...patch })
+            stop = async () => {
+              if (!waiting) {
+                log('check.stop', {})
+                resolve({ repo, command, code: -1, ms: 1, tail: [] })
+                return { ok: true }
+              }
+              waiting = false
+              log('check.cancel', {})
+              resolve({ repo, command, code: -1, ms: 0, tail: [] })
+              return { ok: true }
+            }
+            w.grantCheck = (finish = true) => {
+              waiting = false
+              watch?.started?.(Date.now())
+              watch?.progress?.(['ok 1 - suite'])
+              if (finish) setImmediate(() => resolve({ repo, command, code: 0, ms: 1, tail: ['ok 1 - suite'], waitedMs: 5000 }))
+            }
+            return
+          }
           stop = async () => {
             log('check.stop', {})
             if (w.stopFails) {
@@ -231,7 +271,7 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
     store: { dir: (ws, task) => path.join(w.root, ws, task, 'rpm') }
   }
   w.clock = {
-    now: () => Date.now(),
+    now: () => Date.now() + (w.offset ?? 0),
     every(_ms, fn) {
       w.ticks.add(fn)
       return () => w.ticks.delete(fn)
@@ -290,8 +330,9 @@ test('run а · clean: check ✓ → R1: 2 nits below threshold → the executor
   assert.equal(w.ops('createReviewer')[0].title, 'review R1 — Feature')
   assert.ok(w.ops('stopContainer').some((c) => c.id === 'r1'), 'the reviewer container stops after its turn')
   // Chat lines: the reviewer's start line, its result, the nits handed to the executor, the mark in the executor's chat.
-  assert.deepEqual(w.lines.map((l) => `${l.id}:${l.line.from}>${l.line.to}:${l.line.kind}`), ['r1:executor>reviewer:handoff', 'r1:reviewer>gurt:handoff', 'e1:reviewer>executor:handoff', 'e1:rpm>you:passed'])
-  assert.equal(w.lines[2].line.more, '+2 below threshold')
+  // The check is a line of its own in the executor's chat, patched until it ends (docs/requirements-docker-resources.md).
+  assert.deepEqual(w.lines.map((l) => `${l.id}:${l.line.from}>${l.line.to}:${l.line.kind}`), ['e1:check>gurt:check', 'r1:executor>reviewer:handoff', 'r1:reviewer>gurt:handoff', 'e1:reviewer>executor:handoff', 'e1:rpm>you:passed'])
+  assert.equal(w.lines[3].line.more, '+2 below threshold')
   assert.deepEqual(w.errors, [])
   assert.equal(w.rpm.owns('e1'), false)
 })
@@ -532,6 +573,136 @@ test('skip check while it runs: the check is stopped, recorded skipped, the revi
   assert.equal(w.ops('check').length, 2)
   // Not a check any more: nothing to skip.
   await assert.rejects(w.rpm.command('e1', 'skip-check'), /The run is over/)
+})
+
+// --- the check behind the resource broker (docs/requirements-docker-resources.md) -------------------------
+
+const checkLine = (w) => w.lines.find((l) => l.line.kind === 'check')?.line
+
+test('a waiting check: the status and its chat line say so; it runs when granted, the line ends passed; waiting is no run', async () => {
+  const w = world('wait', { check: ['wait'], reviewer: [{}] })
+  await started(w)
+  let s = await w.until((x) => x.status.phase === 'check' && x.status.check?.state === 'waiting' && x.status.check.wait, 'waiting')
+  assert.equal(s.status.check.wait.holders[0].label, 'Other feature')
+  assert.deepEqual(s.status.check.commands, [{ repo: 'app', command: 'npm test' }])
+  assert.equal(checkLine(w).check.state, 'waiting')
+  assert.ok(checkLine(w).check.wait, 'the line was patched with the wait')
+  assert.equal(s.journal.filter((e) => e.kind === 'check' || e.kind === 'fail').length, 0, 'waiting writes nothing')
+  w.grantCheck(false)
+  s = await w.until((x) => x.status.check?.state === 'running', 'running')
+  assert.equal(s.status.check.current.command, 'npm test')
+  assert.deepEqual(s.status.check.tail, ['ok 1 - suite'])
+  assert.equal(checkLine(w).check.state, 'running')
+  assert.deepEqual(checkLine(w).check.tail, ['ok 1 - suite'])
+})
+
+test('F4 · a wait whose numbers change refreshes its chat line too, at most every 15 s; the Review status at once', async () => {
+  const w = world('wait-figures', { check: ['wait'] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting' && x.status.check.wait, 'waiting')
+  const patches = () => w.patches.filter((p) => p.state === 'waiting').length
+  const before = patches()
+  // The same place and holders, other numbers (an agent throttled from 3 cores to 1): the status shows them…
+  w.waitAgain({ used: { cpu: 1, mem: 0 }, holders: [{ label: 'Other feature', kind: 'check', cpu: 1, mem: 0 }] })
+  assert.equal(w.state().status.check.wait.used.cpu, 1)
+  // …the chat line not yet (it was patched a moment ago)…
+  assert.equal(patches(), before)
+  assert.equal(checkLine(w).check.wait.used.cpu, 2)
+  // …but once 15 s have passed it is.
+  w.offset = 20_000
+  w.waitAgain({ used: { cpu: 1, mem: 0 }, holders: [{ label: 'Other feature', kind: 'check', cpu: 1, mem: 0 }] })
+  assert.equal(patches(), before + 1)
+  assert.equal(checkLine(w).check.wait.used.cpu, 1)
+  // Unchanged numbers patch nothing, however long it waits.
+  w.offset = 60_000
+  w.waitAgain({ used: { cpu: 1, mem: 0 }, holders: [{ label: 'Other feature', kind: 'check', cpu: 1, mem: 0 }] })
+  assert.equal(patches(), before + 1)
+  await w.rpm.command('e1', 'stop')
+})
+
+test('a waiting check that is granted ends passed: the run records how long it waited; the line shows the result', async () => {
+  const w = world('wait-pass', { check: ['wait'], reviewer: [{}] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting' && x.status.check.wait, 'waiting')
+  w.grantCheck()
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  const check = s.journal.find((e) => e.kind === 'check')
+  assert.equal(check.ok, true)
+  assert.equal(check.runs[0].waitedMs, 5000)
+  assert.equal(checkLine(w).check.state, 'passed')
+  assert.equal(checkLine(w).check.runs[0].code, 0)
+  assert.equal(checkLine(w).check.wait, undefined)
+})
+
+test('skip while a check waits: the wait is cancelled, no container is stopped, the check is recorded skipped', async () => {
+  const w = world('wait-skip', { check: ['wait'], reviewer: [{}] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting', 'waiting')
+  await w.rpm.command('e1', 'skip-check')
+  const s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(w.ops('check.cancel').length, 1)
+  assert.equal(w.ops('check.stop').length, 0)
+  assert.equal(w.ops('check.stopContainer').length, 0)
+  assert.equal(s.journal.find((e) => e.kind === 'check').skipped, true)
+  assert.equal(checkLine(w).check.state, 'skipped')
+})
+
+test('stop while a check waits: the wait is cancelled, the run ends stopped, the line says so', async () => {
+  const w = world('wait-stop', { check: ['wait'] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting', 'waiting')
+  await w.rpm.command('e1', 'stop')
+  const s = await w.rest()
+  assert.equal(s.status.phase === 'ended' && s.status.why, 'stopped')
+  assert.equal(w.ops('check.cancel').length, 1)
+  assert.equal(w.ops('check.stop').length, 0)
+  assert.equal(checkLine(w).check.state, 'stopped')
+  assert.equal(checkLine(w).check.detail, 'you stopped the review')
+})
+
+test('pause while a check waits: it leaves the queue, the step is interrupted (no red, no attempt); resume checks again', async () => {
+  const w = world('wait-pause', { check: ['wait', 0], reviewer: [{}] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting', 'waiting')
+  await w.rpm.command('e1', 'pause')
+  let s = await w.rest()
+  assert.equal(s.status.phase, 'paused')
+  assert.equal(w.ops('check.cancel').length, 1)
+  const fail = s.journal.find((e) => e.kind === 'fail')
+  assert.equal(fail.reason, 'interrupted')
+  assert.equal(s.journal.filter((e) => e.kind === 'check').length, 0)
+  assert.equal(s.status.lastCheck, undefined, 'nothing counts as a red check')
+  assert.equal(checkLine(w).check.state, 'stopped')
+  await w.rpm.command('e1', 'resume')
+  s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(w.ops('check').length, 2, 'checked again after resume')
+})
+
+test('pause while a check runs: the check goes on (only a waiting one leaves the queue)', async () => {
+  const w = world('run-pause', { check: ['wait'], reviewer: [{}] })
+  await started(w)
+  await w.until((x) => x.status.check?.state === 'waiting', 'waiting')
+  w.grantCheck(false)
+  await w.until((x) => x.status.check?.state === 'running', 'running')
+  await w.rpm.command('e1', 'pause')
+  await later()
+  assert.equal(w.ops('check.cancel').length + w.ops('check.stop').length, 0)
+  assert.equal(w.state().status.phase, 'check')
+})
+
+test('a restart during a check: its chat line (written by the previous app) ends with the restart', async () => {
+  const w = world('wait-restart', { check: ['hang'] })
+  await started(w)
+  await w.until((x) => x.status.phase === 'check' && w.ops('check').length === 1, 'check running')
+  const line = checkLine(w)
+  assert.equal(line.check.state, 'waiting')
+  w.rpm.stop()
+  await w.boot()
+  await w.until(() => checkLine(w).check.state === 'stopped', 'line ended')
+  assert.equal(checkLine(w).check.detail, 'gurt restarted during the check')
 })
 
 test('skip check on a red check that called you: no more checks on this tree, the review starts', async () => {

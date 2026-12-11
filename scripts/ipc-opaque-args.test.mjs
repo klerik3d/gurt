@@ -93,6 +93,10 @@ const SAFE_ARGS = new Set([
   'runArchivePolicy',
   'syncArchiveRead',
   'gcRunNow',
+  // Machine resources (docs/requirements-docker-resources.md): no arguments, or flags and numbers.
+  'getResourceSettings',
+  'setResourceSettings',
+  'resourceSnapshot',
   'getWelcomeMode',
   'setWelcomeMode',
   // Two enum values (theme, text size) — nothing user-authored.

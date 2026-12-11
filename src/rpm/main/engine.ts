@@ -19,6 +19,8 @@
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import {
+  checkEnded,
+  checkFinished,
   checkMessage,
   chatLines,
   executorMessage,
@@ -35,7 +37,9 @@ import {
   tracked,
   type Brief,
   type CallReason,
+  type CheckProgress,
   type CheckRun,
+  type CheckWait,
   type Entry,
   type EntryOf,
   type ImportedFinding,
@@ -55,7 +59,7 @@ import {
 } from '../core'
 import type { Clock } from './api'
 import type { Journals, RunRec, StartFields } from './journals'
-import type { RpmPorts, SessionFacts } from './ports'
+import type { CheckWatch, RpmPorts, SessionFacts } from './ports'
 import { treeId } from './trees'
 
 /** Per repo, how much of the diff the reviewer gets in its prompt. */
@@ -67,6 +71,8 @@ type Live = { rec: RunRec; state: RunState }
 
 /** The detail of a `fail check-error` whose container was not confirmed stopped: until it is, no step starts and the clones stay held. */
 const UNCONFIRMED = 'the check was not confirmed stopped'
+/** The detail of the `fail interrupted` your `skip-check` writes for a running (or waiting) check. */
+const SKIPPED = 'you skipped the check'
 
 /** seq of a `fail check-error` for an unconfirmed stop that no later check result superseded. */
 function unconfirmedStop(entries: readonly Entry[]): number | undefined {
@@ -78,9 +84,46 @@ function unconfirmedStop(entries: readonly Entry[]): number | undefined {
   return seq
 }
 
+/** A check step as you follow it (docs/requirements-docker-resources.md): the Review tab's status and the
+ *  check line in the executor's chat. Memory only — the journal has the result; after a restart the step is
+ *  interrupted and its line says so. */
+interface CheckLive {
+  key: string
+  run: number
+  step: number
+  /** The check line's entry in the executor's chat. */
+  entryId?: number | undefined
+  p: CheckProgress
+  /** What the line last showed of a wait: patched again when it changes, not on every sample. */
+  waitKey?: string | undefined
+  /** The wait's figures (load, budget, need, holders' amounts) the line last showed, and when it was patched. */
+  figures?: string | undefined
+  patched: number
+  /** When the state readers were last told (a wait's numbers change on every sample). */
+  emitted: number
+}
+
+/** Lines of the live output the line and the status carry. */
+const TAIL_SHOWN = 20
+/** A waiting check tells the state readers at most this often when only its numbers change. */
+const WAIT_EMIT_MS = 5_000
+/** …and patches its chat line with new numbers at most this often: every patch is a record in the session log. */
+const WAIT_PATCH_MS = 15_000
+
+/** The figures of a wait, as shown: tenths of a core, tenths of a GiB. */
+const r1 = (n: number): number => Math.round(n * 10) / 10
+const figuresOf = (w: CheckWait): string =>
+  JSON.stringify([w.used, w.budget ?? null, w.need, w.holders.map((h) => [h.cpu, h.mem])], (_k, v: unknown) =>
+    typeof v === 'number' ? (v > 1e6 ? r1(v / 1024 ** 3) : r1(v)) : v
+  )
+
+const waitKey = (w: CheckWait): string => `${w.position}/${w.queued}/${w.short}/${w.holders.map((h) => h.label).join('|')}`
+
 export class Engine {
   /** The running check per executor: its step key and how to stop it. */
   private checks = new Map<string, { key: string; stop(): Promise<{ ok: boolean; detail?: string }> }>()
+  /** The check step in progress per executor, as you follow it. */
+  private progress = new Map<string, CheckLive>()
   /** Step keys that stop (or delete) cut: their effects start nothing more. */
   private cancelled = new Set<string>()
   /** `<executor>:<run>:<seq>` of unconfirmed stops confirmed since (memory only: after a restart they are confirmed once more). */
@@ -192,13 +235,15 @@ export class Engine {
           if (step.what === 'check') {
             // §8.2 / §12: without a confirmed stop the old check may still run — call you instead of checking again.
             const r = await this.confirmStop(executor)
-            await this.append(
+            const e = await this.append(
               executor,
               live,
               r.ok
                 ? { by: 'rpm', kind: 'fail', step: step.step, reason: 'interrupted', detail: 'gurt restarted during the check' }
                 : { by: 'rpm', kind: 'fail', step: step.step, reason: 'check-error', detail: `${UNCONFIRMED} after a restart: ${r.detail ?? 'unknown'}` }
             )
+            // Its chat line still says waiting or running: the last word is the restart's.
+            this.restartedCheckLine(executor, live, step.key, e)
           } else if (step.what === 'review') {
             const rid = this.reviewerFor(step.key)
             if (rid) void this.ports.sessions.stopContainer(rid).catch((err: unknown) => this.warn(`rpm: recover: stop ${rid}: ${String(err)}`))
@@ -274,9 +319,16 @@ export class Engine {
     return this.boundary(executor)
   }
 
-  /** What only the engine knows about a running review: the reviewer's id and its plan hold. */
+  /** What only the engine knows about a running step: a check's progress (waiting for the machine, the
+   *  command and its output so far); a review's reviewer and its plan hold. */
   decorate(state: RpmState): RpmState {
     const st = state.status
+    if (state.live && st.phase === 'check') {
+      const lc = this.progress.get(state.executor)
+      const last = [...state.journal].reverse().find((e): e is EntryOf<'step'> => e.kind === 'step')
+      if (!lc || lc.run !== state.run || last?.key !== lc.key) return state
+      return { ...state, status: { ...st, repos: [...new Set(lc.p.commands.map((c) => c.repo))], check: lc.p } }
+    }
     if (!state.live || st.phase !== 'review') return state
     const step = fold(state.journal).step
     const rid = step ? this.reviewerFor(step.key) : undefined
@@ -399,6 +451,7 @@ export class Engine {
     }
     if (!this.journals.loaded().some((e) => e.id === id)) return
     // The executor is gone (§12): stop what runs for it, let its clones go, drop its directory.
+    this.progress.delete(id)
     await this.journals.serial(id, async () => {
       const step = this.journals.live(id)?.state.step
       if (step) this.cancelled.add(step.key)
@@ -667,6 +720,33 @@ export class Engine {
   }
 
   /**
+   * `pause` while the check waits for the machine (docs/requirements-docker-resources.md): it leaves the
+   * queue, and the step ends `interrupted` — nothing ran, nothing counts. Resume checks again. A check
+   * that already runs goes on, as any step does on a pause. Call it inside `serial`, in the same write as
+   * the `command pause` entry.
+   */
+  async pauseLocked(executor: string): Promise<void> {
+    try {
+      const live = this.journals.live(executor)
+      const step = live?.state.step
+      const lc = this.progress.get(executor)
+      if (!live || step?.what !== 'check' || lc?.key !== step.key || lc.p.state !== 'waiting' || !lc.p.wait) return
+      this.cancelled.add(step.key)
+      const h = this.checks.get(executor)
+      const r = h?.key === step.key ? await h.stop().catch((err: unknown) => ({ ok: false, detail: errText(err) })) : { ok: true }
+      await this.append(
+        executor,
+        live,
+        r.ok
+          ? { by: 'rpm', kind: 'fail', step: step.step, reason: 'interrupted', detail: 'paused while the check waited for resources' }
+          : { by: 'rpm', kind: 'fail', step: step.step, reason: 'check-error', detail: `${UNCONFIRMED}: ${r.detail ?? 'unknown'}` }
+      )
+    } catch (e) {
+      this.warn(`rpm: pause ${executor}: ${errText(e)}`)
+    }
+  }
+
+  /**
    * `skip-check`: you do not want to wait for the check. Call it inside
    * `serial`, in the same write as the `command skip-check` entry (like stop),
    * so a check result queued behind it cannot be recorded first. A running
@@ -695,7 +775,7 @@ export class Engine {
       executor,
       live,
       r.ok
-        ? { by: 'rpm', kind: 'fail', step: step.step, reason: 'interrupted', detail: 'you skipped the check' }
+        ? { by: 'rpm', kind: 'fail', step: step.step, reason: 'interrupted', detail: SKIPPED }
         : // Not confirmed stopped: the gate of an unconfirmed Stop — the boundary confirms it again, then writes the skip.
           { by: 'rpm', kind: 'fail', step: step.step, reason: 'check-error', detail: `${UNCONFIRMED}: ${r.detail ?? 'unknown'}` }
     )
@@ -705,13 +785,19 @@ export class Engine {
 
   private async runCheck(executor: string, n: number, e: EntryOf<'step'>, checks: { repo: string; command: string }[], repos: string[]): Promise<void> {
     this.ports.sessions.keepAlive(executor, true)
+    const lc = this.openCheck(executor, n, e, checks)
     const runs: CheckRun[] = []
     try {
       for (const c of checks) {
         if (this.cancelled.has(e.key) || !this.isStep(executor, n, e.key)) return
-        const h = this.ports.check.run(executor, c.repo, c.command)
+        const h = this.ports.check.run(executor, c.repo, c.command, this.watch(executor, lc, c))
         this.checks.set(executor, { key: e.key, stop: () => h.stop() })
-        runs.push(await h.done)
+        const r = await h.done
+        // Stopped, skipped or paused: what ended it writes the step's end (and the line's last word).
+        if (this.cancelled.has(e.key)) return
+        runs.push(r)
+        const { current: _c, wait: _w, ...rest } = lc.p
+        lc.p = { ...rest, runs: [...lc.p.runs, briefRun(r)], tail: r.tail.slice(-TAIL_SHOWN) }
       }
     } catch (err) {
       // A container not confirmed stopped (a timeout) is the same gate as an unconfirmed Stop: `ensureStopped`.
@@ -731,6 +817,97 @@ export class Engine {
       const ok = runs.every((r) => r.code === 0 && !r.timedOut)
       return { by: 'check', kind: 'check', step: e.step, tree, ok, runs }
     })
+  }
+
+  /** A check step begins: its progress, and its line in the executor's chat (waiting until it starts). */
+  private openCheck(executor: string, n: number, e: EntryOf<'step'>, checks: { repo: string; command: string }[]): CheckLive {
+    const lc: CheckLive = { key: e.key, run: n, step: e.step, p: { state: 'waiting', since: e.at, commands: checks, runs: [] }, emitted: 0, patched: 0 }
+    this.progress.set(executor, lc)
+    lc.entryId = this.ports.sessions.chatLine(executor, chatLines.check({ executor, run: n }, e, lc.p))
+    this.journals.emit(executor, n)
+    return lc
+  }
+
+  /** What one command of the step reports: its wait, its start, its output. */
+  private watch(executor: string, lc: CheckLive, c: { repo: string; command: string }): CheckWatch {
+    return {
+      waiting: (w) => {
+        const { current: _c, ...rest } = lc.p
+        lc.p = { ...rest, state: 'waiting', wait: w }
+        const k = waitKey(w)
+        const f = figuresOf(w)
+        // The place or who holds the machine: at once. Only the numbers: at most every WAIT_PATCH_MS.
+        const changed = k !== lc.waitKey || (f !== lc.figures && this.clock.now() - lc.patched >= WAIT_PATCH_MS)
+        lc.waitKey = k
+        if (changed) lc.figures = f
+        this.touch(executor, lc, changed)
+      },
+      started: (at) => {
+        const { wait: _w, ...rest } = lc.p
+        lc.p = { ...rest, state: 'running', current: { ...c, since: new Date(at).toISOString() }, tail: [] }
+        lc.waitKey = undefined
+        lc.figures = undefined
+        this.touch(executor, lc, true)
+      },
+      progress: (lines) => {
+        lc.p = { ...lc.p, tail: lines.slice(-TAIL_SHOWN) }
+        this.touch(executor, lc, true)
+      }
+    }
+  }
+
+  /** The progress changed: patch the chat line (`line`), tell the state readers. A wait whose only change
+   *  is its numbers tells them at most every {@link WAIT_EMIT_MS}. */
+  private touch(executor: string, lc: CheckLive, line: boolean): void {
+    if (this.progress.get(executor) !== lc) return
+    const now = this.clock.now()
+    if (line && lc.entryId !== undefined) {
+      lc.patched = now
+      this.ports.sessions.patchChatLine?.(executor, lc.entryId, chatLines.check({ executor, run: lc.run }, { seq: this.stepSeq(executor, lc) }, lc.p))
+    }
+    if (line || now - lc.emitted >= WAIT_EMIT_MS) {
+      lc.emitted = now
+      this.journals.emit(executor, lc.run)
+    }
+  }
+
+  private stepSeq(executor: string, lc: Pick<CheckLive, 'key' | 'run'>): number {
+    const rec = this.journals.runs(executor).find((r) => r.n === lc.run)
+    return rec?.entries.find((x) => x.kind === 'step' && x.key === lc.key)?.seq ?? 0
+  }
+
+  /** After every journal write: an entry that ends the check step in progress gives its line the last word. */
+  private checkSettled(executor: string, n: number, e: Entry): void {
+    const lc = this.progress.get(executor)
+    if (!lc || lc.run !== n) return
+    let p: CheckProgress
+    if (e.kind === 'check' && e.step === lc.step) p = checkFinished(lc.p, e)
+    else if (e.kind === 'fail' && e.step === lc.step) {
+      p = e.reason === 'check-error'
+        ? checkEnded(lc.p, 'error', e.detail.startsWith(UNCONFIRMED) ? 'the container could not be confirmed stopped' : e.detail, e.at)
+        : checkEnded(lc.p, e.detail === SKIPPED ? 'skipped' : 'stopped', e.detail, e.at)
+    } else if (e.kind === 'end' || e.kind === 'mark') p = checkEnded(lc.p, 'stopped', e.kind === 'end' && e.why === 'stopped' ? 'you stopped the review' : 'the run ended', e.at)
+    else return
+    this.progress.delete(executor)
+    lc.p = p
+    if (lc.entryId !== undefined) this.ports.sessions.patchChatLine?.(executor, lc.entryId, chatLines.check({ executor, run: n }, { seq: this.stepSeq(executor, lc) }, p))
+  }
+
+  /** Recovery interrupted a check step a restart cut: its line (written by the previous app) says so. */
+  private restartedCheckLine(executor: string, live: Live, key: string, end: Entry): void {
+    const step = live.rec.entries.find((x): x is EntryOf<'step'> => x.kind === 'step' && x.key === key)
+    if (!step || end.kind !== 'fail') return
+    const ref = this.ports.sessions.chatRefs(executor).find((r) => r.executor === executor && r.run === live.rec.n && r.seq === step.seq)
+    if (!ref) return
+    const f = this.ports.sessions.info(executor)
+    const commands = f ? this.ports.check.commands(f.ws, live.state.base.map((b) => b.repo)) : []
+    const p = checkEnded(
+      { state: 'waiting', since: step.at, commands, runs: [] },
+      end.reason === 'check-error' ? 'error' : 'stopped',
+      end.reason === 'check-error' ? 'gurt restarted during the check, and its container could not be confirmed stopped' : end.detail,
+      end.at
+    )
+    this.ports.sessions.patchChatLine?.(executor, ref.entryId, chatLines.check({ executor, run: live.rec.n }, step, p))
   }
 
   private async runReview(executor: string, rec: RunRec, e: EntryOf<'step'>, f: SessionFacts, hasChecks: boolean): Promise<void> {
@@ -1140,8 +1317,10 @@ export class Engine {
     })
   }
 
-  private append(executor: string, live: Live, e: NewEntry): Promise<Entry> {
-    return this.journals.append(executor, live.rec, e)
+  private async append(executor: string, live: Live, e: NewEntry): Promise<Entry> {
+    const entry = await this.journals.append(executor, live.rec, e)
+    this.checkSettled(executor, live.rec.n, entry)
+    return entry
   }
 
   /** `serial` that logs instead of throwing: an engine failure must not break the caller (an event, your entry). */
@@ -1225,4 +1404,10 @@ function againstOf(run: RunState, head: string): NonNullable<ReviewerInput['agai
     : (b.from === 'default-branch' || b.from === 'pr-base') && b.ref ? [{ repo: b.repo, head, ref: b.ref, commit: b.commit }]
     : []
   )
+}
+
+/** A run without its tail: what the check's progress lists. */
+function briefRun(r: CheckRun): Omit<CheckRun, 'tail'> {
+  const { tail: _t, ...rest } = r
+  return rest
 }

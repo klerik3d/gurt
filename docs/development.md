@@ -196,6 +196,7 @@ node scripts/smoke-diff-mode.mjs                  # Diff mode: switching modes +
 node scripts/smoke-terminal.mjs                   # terminal panel: real PTY, toggles, per-scope lifetime, cleanup on delete, no docker
 node scripts/smoke-operator.mjs                   # operator role: picker, repo picker disabled, operator env default, persistence, no docker
 node scripts/smoke-proactive.mjs                  # Proactive mode: runs nested under their agent and opened inside the mode, phrase settings, on-off/instructions persist, raised scopes, new agent, no docker
+node scripts/smoke-rpm-check.mjs                  # RPM checks under the resource broker over a fake docker host: one check waits, a hot agent is throttled and given back, a crash's leftover limit goes at the next start, no docker
 node scripts/smoke-proxy-net.mjs                  # per-session network + proxy container (docker; pulls node:22-alpine and alpine)
 node scripts/smoke.linux.mjs                      # linux variant of smoke.mjs: client registry + agent-token credential linkage over a plaintext store, no docker
 ```
@@ -227,6 +228,7 @@ node scripts/proxy-traffic.test.mjs    # observed traffic: the proxy's JSON line
 node scripts/session-network.test.mjs  # per-session network mode: persistence, restore, sanitization, what a copy or a drafted session inherits
 node scripts/session-delete-container.test.mjs  # deleting a session takes its container down with it
 node scripts/session-duplicate.test.mjs # duplicating a session: what a copy carries, and what it never does
+node scripts/resources.test.mjs        # resource broker: admission, throttling and its way back, check weights, docker stats parsing
 node scripts/log.test.mjs              # app log: writer, rotation, sanitization, redaction, drop accounting
 ```
 

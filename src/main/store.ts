@@ -38,6 +38,7 @@ import {
   type SkillEntry
 } from '../shared/skills'
 import { normalizeGcSettings, type GcSettings } from '../shared/gc'
+import { normalizeResourceSettings, type ResourceSettings } from '../shared/resources'
 import { cleanHoldPercent, cleanSessionCap } from '../shared/planUsage'
 import type { PiiPatternCache, PiiSettings } from '../shared/pii'
 import { normalizeRemoteSettings, type RemoteSettings } from '../shared/remote'
@@ -647,6 +648,28 @@ export async function getGcSettings(): Promise<GcSettings> {
 
 export async function setGcSettings(settings: GcSettings): Promise<void> {
   await writeJson(gcFile(), settings)
+}
+
+const resourcesFile = () => path.join(gurtRoot, 'resources.json')
+
+/** The resource broker's settings (docs/requirements-docker-resources.md). */
+export async function getResourceSettings(): Promise<ResourceSettings> {
+  return normalizeResourceSettings(await readJson<unknown>(resourcesFile(), {}))
+}
+
+export async function setResourceSettings(settings: ResourceSettings): Promise<void> {
+  await writeJson(resourcesFile(), settings)
+}
+
+/** The broker's own state files beside its settings: `resource-throttle.json`
+ *  (limits gurt set, with the ones they replaced) and `resource-history.json`
+ *  (peaks of past checks per repo). Read untrusted; the caller validates. */
+export function readResourceState<T>(name: 'throttle' | 'history', fallback: T): Promise<T> {
+  return readJson<T>(path.join(gurtRoot, `resource-${name}.json`), fallback)
+}
+
+export function writeResourceState(name: 'throttle' | 'history', data: unknown): Promise<void> {
+  return writeJson(path.join(gurtRoot, `resource-${name}.json`), data)
 }
 
 const imagesFile = () => path.join(gurtRoot, 'images.json')

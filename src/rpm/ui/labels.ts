@@ -2,6 +2,8 @@
 // labels, the history lines. Pure functions over the view types.
 import {
   CHECK_RED_LIMIT,
+  elapsed,
+  queueText,
   type Entry,
   type FindingState,
   type RanOn,
@@ -73,8 +75,16 @@ export function statusLine(s: Pick<RpmState, 'status' | 'live'>): StatusLine {
   const st = s.status
   const running: StatusButton[] = s.live ? ['pause', 'stop'] : []
   switch (st.phase) {
-    case 'check':
-      return { text: `Running check${st.repos.length ? ` · ${st.repos.join(', ')}` : ''}`, buttons: s.live ? ['skip-check', 'pause', 'stop'] : [] }
+    case 'check': {
+      const buttons: StatusButton[] = s.live ? ['skip-check', 'pause', 'stop'] : []
+      const c = st.check
+      // Waiting for the machine (docs/requirements-docker-resources.md): Pause leaves the queue too.
+      if (c?.state === 'waiting' && c.wait) return { text: `Check waits for resources · ${queueText(c.wait)}`, buttons }
+      if (c?.state === 'waiting') return { text: 'Check starting', buttons }
+      // The command itself is in the block under the line: it is often long.
+      if (c?.current) return { text: `Running check · ${c.current.repo}`, buttons }
+      return { text: `Running check${st.repos.length ? ` · ${st.repos.join(', ')}` : ''}`, buttons }
+    }
     case 'review': {
       const who = `Reviewer R${st.review}`
       if (st.waitingPlan) return { text: `${who} waits for its plan limit · ${clock(st.waitingPlan)}`, buttons: running }
@@ -183,7 +193,10 @@ export function entryLine(e: Entry, review?: number, agentName: (id: string) => 
     case 'check': {
       const red = e.runs.filter((r) => r.code !== 0).map((r) => `${r.command} (${r.repo})`)
       if (e.skipped) return 'check skipped by you'
-      return e.ok ? 'check passed' : `check failed · ${red.join(', ')}`
+      const took = e.runs.reduce((n, r) => n + r.ms, 0)
+      const waited = e.runs.reduce((n, r) => n + (r.waitedMs ?? 0), 0)
+      const times = ` · took ${elapsed(took)}${waited >= 1000 ? ` · waited ${elapsed(waited)} for resources` : ''}`
+      return (e.ok ? 'check passed' : `check failed · ${red.join(', ')}`) + times
     }
     case 'review': {
       const verify = e.verify.map((v) => `${v.id} ${v.accept ? 'yes' : 'no'}`).join(' ')

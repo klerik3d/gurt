@@ -1,5 +1,5 @@
 // Docker garbage-collection settings + result shape — shared between main (the
-// collector, persistence) and renderer (Settings → Docker cleanup).
+// collector, persistence) and renderer (Settings → Docker).
 
 export interface GcSettings {
   /** Run automatically at startup and every few hours. "Clean now" always works. */
