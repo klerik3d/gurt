@@ -234,9 +234,6 @@ export const DEFAULT_BASE_IMAGE =
 export const defaultEnvName = (ws: Pick<WorkspaceFile, 'defaultEnv'>): string =>
   ws.defaultEnv ?? BASE_ENV_NAME
 
-/** Env names that resolve to something other than a workspace entry. */
-export const isBundledEnv = (name: string): boolean => name === BASE_ENV_NAME
-
 /** <workspace>/workspace.json */
 export interface WorkspaceFile {
   repos: RepoConfig[]

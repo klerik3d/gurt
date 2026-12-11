@@ -13,7 +13,7 @@ Key code: `src/main/localRepo.ts` (`createLocalRepo`, `publishLocalRepo`),
 `src/main/changes.ts` (`mergeToMain`, `RepoChanges.local`),
 `src/main/mcp/githubServer.ts` (`create_pull_request` refusal),
 `src/main/git/providers.ts` (`ForgeProvider.createRepo`),
-`src/main/operatorEnv.ts` (`bundledStarterEnv`, `bundledEnv`),
+`src/main/operatorEnv.ts` (`bundledStarterEnv`),
 `resources/env/starter.json`, `src/shared/types.ts`
 (`RepoConfig.local`, `STARTER_ENV_NAME`, `PublishSpec`),
 `src/renderer/src/components/ConfigTab.tsx` (the repo and env pickers),
@@ -74,7 +74,7 @@ repository at `~/.gurt/<ws>/repos/<name>.git`, which `url` points at.
 `starter` (`STARTER_ENV_NAME`) is a bundled, image-only env. It is code, not
 user data, just like the operator default: it lives in
 `resources/env/starter.json`, resolves by name wherever a
-workspace env would (`bundledEnv`, `isBundledEnv`), and its name is reserved
+workspace env would, and its name is reserved
 against workspace envs.
 
 The image is `node:22-trixie` (Debian 13, the floor — not bookworm), not the
