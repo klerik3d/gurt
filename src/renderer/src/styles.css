@@ -6137,7 +6137,7 @@ button.chip-x {
 
 .subagent-card {
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-md);
   background: var(--panel);
   padding: 8px 12px;
 }
