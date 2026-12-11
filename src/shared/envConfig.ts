@@ -148,7 +148,7 @@ const rotr = (x: number, n: number): number => (x >>> n) | (x << (32 - n))
  */
 const at = (a: ArrayLike<number>, i: number): number => a[i] ?? 0
 
-export function sha256Hex(text: string): string {
+function sha256Hex(text: string): string {
   const bytes = new TextEncoder().encode(text)
   const H: [number, number, number, number, number, number, number, number] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19

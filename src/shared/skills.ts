@@ -66,7 +66,7 @@ export function skillNameProblem(
  *  (`allowed-tools`, `license`, `metadata`, …) and they are carried through
  *  untouched — the schema is loose on purpose, it checks the two fields the
  *  registry itself depends on and refuses to have an opinion about the rest. */
-export const SKILL_FRONTMATTER = z.looseObject({
+const SKILL_FRONTMATTER = z.looseObject({
   name: z.string().min(1, 'frontmatter `name` is empty'),
   description: z.string().min(1, 'frontmatter `description` is empty')
 })
@@ -86,7 +86,7 @@ const FENCE_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
  * the top level is ignored, which is how the extra keys above survive a
  * round-trip — nothing here rewrites the file.
  */
-export function parseSkillFrontmatter(source: string): Record<string, string> | null {
+function parseSkillFrontmatter(source: string): Record<string, string> | null {
   const block = FENCE_RE.exec(source.replace(/^\uFEFF/, ''))
   if (!block?.[1]) return null
   const out: Record<string, string> = {}

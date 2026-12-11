@@ -8,7 +8,7 @@
 
 /** Longest scope name accepted. Generous for a branch, short enough to stay
  *  readable as one directory name. */
-export const SCOPE_NAME_MAX = 100
+const SCOPE_NAME_MAX = 100
 
 /** Taken by the default branch of nearly every repo: a scope of that name would
  *  check out the default branch itself and work on it directly. Provisioning

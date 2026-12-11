@@ -9,7 +9,7 @@
 import type { SessionUsage } from './types'
 import { NO_LIMITS, type LimitPatterns } from './agentVocabulary'
 
-export const MINUTE = 60_000
+const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
 

@@ -49,13 +49,13 @@ export const ARTIFACTS = 'artifacts'
 export const CONTAINER_ROOT = '/workspaces'
 
 /** The extensions the file view shows as an image instead of text. */
-export const IMAGE_TYPES: Record<string, string> = {
+const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', svg: 'image/svg+xml'
 }
 export const imageType = (path: string): string | undefined => IMAGE_TYPES[path.split('.').at(-1)?.toLowerCase() ?? '']
-export const isMarkdown = (path: string): boolean => /\.(?:md|markdown|mdx)$/i.test(path)
-export const isHtml = (path: string): boolean => /\.html?$/i.test(path)
+const isMarkdown = (path: string): boolean => /\.(?:md|markdown|mdx)$/i.test(path)
+const isHtml = (path: string): boolean => /\.html?$/i.test(path)
 /** How the file view can show a text file besides the editor, if at all. */
 export const previewKind = (path: string): 'markdown' | 'html' | null => isMarkdown(path) ? 'markdown' : isHtml(path) ? 'html' : null
 
