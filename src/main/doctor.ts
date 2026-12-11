@@ -33,10 +33,9 @@ import {
   adaptersVolumeKey,
   adaptersVolumeName,
   ensureAdaptersVolume,
-  ensureNodeRuntimeVolume,
-  run,
-  type LogSink
+  ensureNodeRuntimeVolume
 } from './provision'
+import { run, type LogSink } from './proc'
 
 const log = createLogger('doctor')
 

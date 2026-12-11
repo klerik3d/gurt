@@ -1,6 +1,6 @@
 // Regression test: `changes.commit()` must never let the commit message reach
 // gurt.log. `changes.commit()` shells out to `git commit -m <message>`, and
-// `provision.ts`'s `run()` traces every spawn's argv at DBG — without the
+// `proc.ts`'s `run()` traces every spawn's argv at DBG — without the
 // `opaqueArgv` opt-out, the full message rode along in that trace, bypassing
 // the opacity `ipc.ts`'s OPAQUE_ARGS gives `changesCommit` at the IPC boundary.
 // See docs/logging.md's "Never written, anywhere: chat and prompt content".

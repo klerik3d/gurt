@@ -19,7 +19,8 @@ import { JsonRpcPeer } from '../jsonrpc'
 import { createLogger } from '../log'
 import { scopeKeeper } from '../oauth/keeper'
 import type { PiiMask } from '../pii'
-import { lineBuffer, spawnAcpAdapter, spawnInContainer } from '../provision'
+import { lineBuffer } from '../proc'
+import { spawnAcpAdapter, spawnInContainer } from '../provision'
 import { normalizeConfigOptions, normalizeModes } from './modes'
 import { adapterExitCode, agentWorking, dropAgentState, noteConnection, syncAwaiting } from './pure'
 import type { Connection, Session, SessionEvents } from './types'
@@ -146,7 +147,7 @@ async function openConnection(mgr: ConnectionCtx,
   // The adapter's own diagnostics: the reason a start fails is almost always
   // here, so it goes to the session's provisioning log — which the bus tap
   // routes to `logs/session-<id>.log`, line-buffered and redacted per line.
-  // Same `lineBuffer` provision.ts's own child processes use, so a secret
+  // Use the shared `lineBuffer` from proc.ts, so a secret
   // split across two `data` chunks is never forwarded in halves here either.
   const stderrBuf = lineBuffer((line) =>
     mgr.bus.emit('provision.log', { key, line: `[agent] ${line}` })
