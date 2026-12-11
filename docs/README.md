@@ -23,6 +23,9 @@ The current documentation:
   token (`--op-disabled`); no raw opacity on `:disabled` rules.
 - [design-shadows.md](design-shadows.md) — the elevation scale (`--shadow-*`)
   and the modal scrim (`--scrim`); no raw shadows or scrims outside `:root`.
+- [design-contrast.md](design-contrast.md) — text contrast: WCAG AA (4.5:1)
+  for text tokens on every surface, no opacity on text rows. Option A
+  (lifted `--faint`) applied; checked by `scripts/design-contrast.test.mjs`.
 
 Everything else here is the historical specs and design notes (work orders)
 Gurt was built from. When one of them says "read `README.md` first", it means

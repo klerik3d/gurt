@@ -22,17 +22,17 @@
   --border2: #3f3c35;
   --text: #eae8e4;
   --dim: #a3a099;
-  --faint: #726e66;
+  --faint: #918d86;
   --accent: #4da3ff;
   --on-accent: #0c0b0a;
   --code: #4ec9b0;
   --green: #6cc47f;
   --yellow: #e0a020;
-  --red: #e5544b;
+  --red: #e8655d;
   /* Hover fills of the solid accent / danger buttons. */
   --accent-hover: #66b1ff;
-  --red-hover: #ec6a62;
-  --on-red: #fff;
+  --red-hover: #ef7a72;
+  --on-red: #0c0b0a;
   /* Text of added / removed lines in the chat's inline diffs. */
   --diff-add-text: #a9d9b3;
   --diff-del-text: #d99a94;
@@ -104,15 +104,16 @@
   --border2: #cfcac1;
   --text: #1d1c1a;
   --dim: #57534c;
-  --faint: #858076;
-  --accent: #1a6ccc;
+  --faint: #6b665e;
+  --accent: #1866c0;
   --on-accent: #fff;
-  --code: #0e7568;
-  --green: #2b7f41;
-  --yellow: #946000;
-  --red: #c4362c;
+  --code: #0e7467;
+  --green: #28753c;
+  --yellow: #8e5c00;
+  --red: #bc342a;
   --accent-hover: #155cb0;
   --red-hover: #a82e25;
+  --on-red: #fff;
   --diff-add-text: #1f5f30;
   --diff-del-text: #8f2a22;
   --selection: #b6d2f2;
@@ -3782,8 +3783,12 @@ button.set-card-head {
 .notif-row .dot {
   margin-top: 5px;
 }
-.notif-row.read {
-  opacity: 0.55;
+.notif-row.read .dot {
+  background: transparent;
+  border: 1.5px solid var(--dot);
+}
+.notif-row.read .notif-detail {
+  color: var(--dim);
 }
 .notif-body {
   flex: 1;
@@ -4337,15 +4342,15 @@ button.set-card-head {
      is what keeps a row from snapping between states, not what paces them. */
   transition:
     border-color var(--dur-fast) ease,
-    background var(--dur-fast) ease,
-    opacity var(--dur-fast) ease;
+    background var(--dur-fast) ease;
 }
-/* Not yet reached: present, legible, plainly not answered. */
-.wc-row.wc-pending {
-  opacity: 0.45;
-}
+/* Not yet reached: present, legible, plainly not answered — the hollow dot,
+   the --dim label and the --faint detail, no opacity (docs/design-contrast.md). */
 .wc-row.wc-pending .wc-row-label {
   color: var(--dim);
+}
+.wc-row.wc-pending .wc-row-detail {
+  color: var(--faint);
 }
 /* Being checked — the amber of a queued session's row, with the pulsing dot
    doing the "right now" half. */
@@ -5553,8 +5558,11 @@ button.chip-x {
 .rpm-n {
   font-family: var(--mono);
   font-size: var(--fs-11);
-  opacity: 0.75;
+  color: var(--faint);
   margin-left: 5px;
+}
+.chip-btn.on .rpm-n {
+  color: inherit;
 }
 .rpm-table {
   width: 100%;
@@ -5946,8 +5954,13 @@ button.chip-x {
 .dpm-tab-preview {
   margin-top: 14px;
 }
-.dpm-tab-preview .dpm-card-next {
-  opacity: 0.75;
+.dpm-tab-preview .dpm-card.dpm-card-next {
+  padding: 8px 10px;
+  border: 1px dashed var(--border2);
+  border-radius: var(--r-md);
+}
+.dpm-tab-preview .dpm-card.dpm-card-next + .dpm-card-next {
+  margin-top: 8px;
 }
 .tab-badge.dpm-tab-badge.tone-yellow {
   background: var(--yellow);
