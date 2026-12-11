@@ -988,7 +988,7 @@ export type SessionLogRecord =
       seq: number
       type: 'patch'
       id: number
-      patch: { status?: string; title?: string; toolKind?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string }
+      patch: { status?: string; title?: string; toolKind?: string; detail?: string; chosen?: string; endAt?: number; checkpoint?: { repo: string; commit: string }[]; turn?: string; text?: string; rpm?: RpmChatLine }
     }
   /** Rewind: every entry with an id above `afterId` is dropped from the fold.
    *  The file stays append-only — the rewound tail is still on disk, and later

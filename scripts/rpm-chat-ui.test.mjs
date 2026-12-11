@@ -28,7 +28,8 @@ await bundle({
       export * from ${src('src/rpm/ui/index.ts')}
       export { ReviewTabView, History, resolveFocus } from ${src('src/rpm/ui/ReviewTab.tsx')}
       export { actorTarget } from ${src('src/rpm/ui/ChatLine.tsx')}
-      export { fold, view, chatLines, DEFAULT_CONFIG } from ${src('src/rpm/core/index.ts')}
+      export { fold, view, chatLines, chatLineSummary, checkFinished, DEFAULT_CONFIG } from ${src('src/rpm/core/index.ts')}
+      export { entryLine } from ${src('src/rpm/ui/labels.ts')}
       export { createElement } from 'react'
       export { renderToStaticMarkup } from 'react-dom/server'
     `,
@@ -118,6 +119,70 @@ test('a red check is red; a note is queued; passed links the marked files', () =
     more: 'marked 4 files', kind: 'passed' } }))
   assert.equal(text(html), "review passed marked 4 files")
   assert.match(html, /<button type="button" class="btn-link rpm-link">marked 4 files<\/button>/)
+})
+
+// --- the check line (docs/requirements-docker-resources.md) ---------------------------------------
+
+const GiB = 1024 ** 3
+const CHECKS = [{ repo: 'app', command: 'npm test' }]
+const now = new Date().toISOString()
+const progress = (p) => ({ since: now, commands: CHECKS, runs: [], ...p })
+const checkLine = (p) => m.chatLines.check({ executor: 'e1', run: 1 }, { seq: 3 }, progress(p))
+
+test('the check line, waiting: its place, what holds the machine and the short resource; Skip check and Stop', () => {
+  const wait = { position: 2, queued: 2, since: now, short: 'cpu', holders: [{ label: 'Fix the login form', kind: 'check', cpu: 2, mem: GiB }, { label: 'Port the build', kind: 'agent', cpu: 1.5, mem: GiB }], used: { cpu: 3.5, mem: 2 * GiB }, budget: { cpu: 3, mem: 6 * GiB }, need: { cpu: 2, mem: GiB } }
+  const line = checkLine({ state: 'waiting', wait })
+  assert.equal(m.chatLineSummary(line), 'check waits for resources · 2nd of 2 in queue · app · npm test')
+  const html = render(h(m.RpmChatLine, { line }))
+  const t = text(html)
+  assert.match(t, /^check waiting for resources app · npm test 2nd of 2 in queue waiting 0:0\d/)
+  assert.match(t, /CPU: 3\.5 cores in use, the budget is 3 and this check needs 2/)
+  assert.match(t, /held by the check of “Fix the login form” \(2 cores\), the agent of “Port the build” \(1\.5 cores\)/)
+  assert.match(html, /class="rpm-check-wait">waiting for resources/)
+  assert.match(html, />Skip check<\/button>/)
+  assert.match(html, />Stop<\/button>/)
+  // Before the broker has answered: "starting".
+  assert.match(text(render(h(m.RpmChatLine, { line: checkLine({ state: 'waiting' }) }))), /^check starting/)
+})
+
+test('the check line, running: the command, its clock and the output so far; done: code, time, output behind ▾', () => {
+  const running = checkLine({ state: 'running', current: { repo: 'app', command: 'npm test', since: now }, tail: ['ok 1 - parses', 'ok 2 - saves'] })
+  let html = render(h(m.RpmChatLine, { line: running }))
+  assert.match(text(html), /^check running app · npm test 0:0\d Skip check Stop ok 1 - parses ok 2 - saves$/)
+  assert.match(html, /class="rpm-line-text rpm-check-tail"/)
+
+  const e = { seq: 4, at: now, by: 'check', kind: 'check', step: 1, tree: 'T1', ok: false, runs: [{ repo: 'app', command: 'npm test', code: 1, ms: 72_000, tail: ['not ok 3 - races'], waitedMs: 40_000 }] }
+  const failed = { ...running, check: m.checkFinished(running.check, e) }
+  assert.equal(m.chatLineSummary(failed), 'check failed · app · npm test · exit 1')
+  html = render(h(m.RpmChatLine, { line: failed }))
+  assert.match(html, /class="rpm-line rpm-line-red"/)
+  assert.match(text(html), /^check failed app · npm test exit 1 took 1:12 waited 0:40 for resources output ▾$/)
+  assert.doesNotMatch(html, /Skip check/, 'nothing to skip once done')
+  // Without a host (an archived chat): the same words, no buttons.
+  assert.doesNotMatch(bare(h(m.RpmChatLine, { line: running })), /Skip check/)
+})
+
+test('F3 · a multi-repo step waiting for its second command names that command, not the one already run', () => {
+  const two = [{ repo: 'api', command: 'npm test' }, { repo: 'web', command: 'npm run build' }]
+  const wait = { position: 1, queued: 1, since: now, short: 'cpu', holders: [], used: { cpu: 3, mem: 0 }, budget: { cpu: 3, mem: GiB }, need: { cpu: 2, mem: 0 } }
+  const line = m.chatLines.check({ executor: 'e1', run: 1 }, { seq: 3 }, { since: now, commands: two, runs: [{ repo: 'api', command: 'npm test', code: 0, ms: 4000 }], state: 'waiting', wait })
+  assert.equal(m.chatLineSummary(line), 'check waits for resources · next in queue · web · npm run build')
+  assert.match(text(render(h(m.RpmChatLine, { line }))), /^check waiting for resources web · npm run build next in queue/)
+  // Stopped while that one waited: still about it. Done: about the last one run.
+  assert.equal(m.chatLineSummary({ ...line, check: { ...line.check, state: 'stopped', wait: undefined, detail: 'you stopped the review' } }), 'check stopped · you stopped the review')
+  const passed = { ...line.check, state: 'passed', wait: undefined, runs: [...line.check.runs, { repo: 'web', command: 'npm run build', code: 0, ms: 9000 }] }
+  assert.equal(m.chatLineSummary({ ...line, check: passed }), 'check passed · web · npm run build')
+})
+
+test('the status line and History speak of the wait and of the times', () => {
+  const base = { live: true }
+  const st = (check) => m.statusLine({ ...base, status: { reviewsSinceYou: 0, phase: 'check', repos: ['app'], check } })
+  const wait = { position: 1, queued: 1, since: now, short: 'memory', holders: [], used: { cpu: 0, mem: 0 }, need: { cpu: 0, mem: 0 } }
+  assert.deepEqual(st(progress({ state: 'waiting', wait })), { text: 'Check waits for resources · next in queue', buttons: ['skip-check', 'pause', 'stop'] })
+  assert.equal(st(progress({ state: 'running', current: { repo: 'app', command: 'npm test', since: now } })).text, 'Running check · app')
+  assert.equal(st(undefined).text, 'Running check · app')
+  const e = { seq: 4, at: now, by: 'check', kind: 'check', step: 1, tree: 'T', ok: true, runs: [{ repo: 'app', command: 'npm test', code: 0, ms: 65_000, tail: [], waitedMs: 3_000 }] }
+  assert.equal(m.entryLine(e), 'check passed · took 1:05 · waited 0:03 for resources')
 })
 
 test('without a host (an archived chat) the line is plain text', () => {

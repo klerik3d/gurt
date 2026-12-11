@@ -9,6 +9,11 @@ import {
   type GcResult,
   type GcSettings
 } from '../../../../shared/gc'
+import {
+  RESOURCE_BOUNDS,
+  type ResourceSettings,
+  type ResourceSnapshot
+} from '../../../../shared/resources'
 import { MachineChecklist } from '../Welcome'
 import { run } from '../../async'
 
@@ -232,6 +237,127 @@ export function DockerCleanupSection(): JSX.Element {
             </span>
           )}
         </div>
+      </div>
+      {error && <div className="error">{error}</div>}
+    </>
+  )
+}
+
+const cores = (n: number): string => `${Math.round(n * 10) / 10}`
+const gib = (n: number): string => `${Math.round((n / 1024 ** 3) * 10) / 10}`
+
+/** The resource broker (docs/requirements-docker-resources.md): what the machine
+ *  keeps for itself, whether hot agents are throttled, and — read every few
+ *  seconds — the load now, the checks holding or waiting for a lease, the agents
+ *  throttled. */
+export function MachineResourcesSection(): JSX.Element {
+  const [settings, setSettings] = useState<ResourceSettings | null>(null)
+  const [snap, setSnap] = useState<ResourceSnapshot | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    window.gurt.getResourceSettings().then(setSettings).catch((e: unknown) => setError(String(e)))
+    let live = true
+    const load = (): void => {
+      window.gurt.resourceSnapshot().then((s) => live && setSnap(s)).catch(logErr('resourceSnapshot'))
+    }
+    load()
+    const t = setInterval(load, 3000)
+    return () => {
+      live = false
+      clearInterval(t)
+    }
+  }, [])
+  const save = async (patch: Partial<ResourceSettings>) => {
+    if (!settings) return
+    const prior = settings
+    const next = { ...settings, ...patch }
+    setSettings(next)
+    setError('')
+    try {
+      await window.gurt.setResourceSettings(next)
+    } catch (e) {
+      setSettings(prior)
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const numField = (
+    label: string,
+    hint: string,
+    key: 'reserveCpus' | 'reserveMemoryPercent' | 'throttleCpus' | 'hotCpus',
+    unit: string,
+    step: number
+  ) => (
+    <div className="set-row">
+      <span className="set-row-label">
+        {label}
+        <div className="fld-hint">{hint}</div>
+      </span>
+      <span className="spacer" />
+      <input
+        className="input input-num"
+        type="number"
+        step={step}
+        min={RESOURCE_BOUNDS[key].min}
+        max={RESOURCE_BOUNDS[key].max}
+        disabled={!settings}
+        value={settings?.[key] ?? ''}
+        onChange={(e) => {
+          const n = Number(e.target.value)
+          if (Number.isFinite(n) && n >= RESOURCE_BOUNDS[key].min && n <= RESOURCE_BOUNDS[key].max) void save({ [key]: n })
+        }}
+      />
+      <span className="faint">{unit}</span>
+    </div>
+  )
+  const toggle = (label: string, hint: string, key: 'enabled' | 'throttle') => (
+    <div className="set-row">
+      <span className="set-row-label">
+        {label}
+        <div className="fld-hint">{hint}</div>
+      </span>
+      <span className="spacer" />
+      <button className={`chip-btn ${settings?.[key] ? 'on' : ''}`} disabled={!settings} onClick={run(() => save({ [key]: !settings?.[key] }))}>
+        {settings?.[key] ? 'on' : 'off'}
+      </button>
+    </div>
+  )
+  const waiting = snap?.leases.filter((l) => l.state === 'waiting') ?? []
+  const granted = snap?.leases.filter((l) => l.state === 'granted') ?? []
+  return (
+    <>
+      <div className="set-head">
+        <div className="set-title-wrap">
+          <span className="set-title">Machine resources</span>
+          <span className="set-count mono">review checks wait for room on the machine; hot agents are slowed down</span>
+        </div>
+      </div>
+      <div className="set-list">
+        <div className="set-row">
+          <span className="set-row-label">
+            Now
+            <div className="fld-hint">
+              {!snap?.budget
+                ? snap?.error
+                  ? `Docker cannot be asked: ${snap.error}`
+                  : 'not measured yet'
+                : `${snap.used ? `CPU ${cores(snap.used.cpu)} of ${cores(snap.budget.cpu)} cores · memory ${gib(snap.used.mem)} of ${gib(snap.budget.mem)} GiB` : 'no sample yet'}` +
+                  ` (machine ${cores(snap.total?.cpu ?? 0)} cores, ${gib(snap.total?.mem ?? 0)} GiB)`}
+            </div>
+            <div className="fld-hint">
+              {granted.length ? `running: ${granted.map((l) => l.label).join(', ')}` : 'no check running'}
+              {waiting.length ? ` · waiting: ${waiting.map((l) => l.label).join(', ')}` : ''}
+              {snap?.throttled.length
+                ? ` · throttled: ${snap.throttled.map((t) => `${t.label} (${cores(t.cpus)} cores)`).join(', ')}`
+                : ''}
+            </div>
+          </span>
+        </div>
+        {toggle('Manage resources', 'off: every check starts at once and no agent is throttled', 'enabled')}
+        {numField('Keep for the host', 'CPU cores of the Docker machine left to the host and the UI', 'reserveCpus', 'cores', 0.5)}
+        {numField('Keep memory for the host', 'share of the Docker machine’s memory left to the host and the UI', 'reserveMemoryPercent', '%', 5)}
+        {toggle('Throttle hot agents', 'while the machine is over its budget or a check waits, a busy agent container gets a CPU limit (docker update --cpus); its own limit comes back when the load falls', 'throttle')}
+        {settings?.throttle && numField('Throttled agent limit', 'the CPU limit a throttled agent container gets', 'throttleCpus', 'cores', 0.25)}
+        {settings?.throttle && numField('Hot above', 'an agent container counts as hot above this load on three samples in a row', 'hotCpus', 'cores', 0.25)}
       </div>
       {error && <div className="error">{error}</div>}
     </>

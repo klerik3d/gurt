@@ -338,6 +338,64 @@ test('CheckPort: a stop docker cannot confirm rejects `done` with unconfirmed: t
   assert.deepEqual(await check.stopContainer('ex'), { ok: true })
 })
 
+test('CheckPort behind the broker: waits for its lease, a stop while waiting stops no container, the lease always goes back', async () => {
+  fs.writeFileSync(path.join(GURT_ROOT, ws, 'workspace.json'), JSON.stringify({ repos: [{ name: 'alpha', url: 'x', check: 'npm test' }], envs: [] }))
+  let spawned = 0
+  let stopped = 0
+  const containers = {
+    status: () => 'running',
+    spawnExec: () => {
+      spawned++
+      return child('ok 1\n', 0)
+    },
+    stop: async () => void stopped++,
+    isRunning: async () => false
+  }
+  const leases = []
+  const resources = {
+    acquire(req) {
+      const l = { req, released: 0, cancelled: 0 }
+      l.granted = new Promise((r) => (l.grant = r))
+      leases.push(l)
+      return { id: `l${leases.length}`, granted: l.granted, cancel: () => (l.cancelled++, l.grant(false)), release: () => void l.released++, wait: () => undefined }
+    },
+    facts: () => ({ ws: 'w', title: 'Feature' })
+  }
+  const check = m.createCheckPort(containers, { ensureContainerUp: async () => {} }, undefined, resources)
+  const seen = []
+  const h = check.run('ex', 'alpha', 'npm test', {
+    waiting: (w) => seen.push(['waiting', w.position, w.holders[0].label]),
+    started: () => seen.push(['started']),
+    progress: () => {}
+  })
+  assert.equal(leases[0].req.key, 'w/alpha', 'the weight history is per workspace and repo')
+  assert.equal(leases[0].req.session, 'ex')
+  leases[0].req.onWait({ position: 1, queued: 1, since: 'x', short: 'cpu', holders: [{ label: 'Other', kind: 'check', cpu: 2, mem: 0 }], used: { cpu: 2, mem: 0 }, budget: { cpu: 3, mem: 1 }, need: { cpu: 2, mem: 0 } })
+  await new Promise((r) => setImmediate(r))
+  assert.equal(spawned, 0, 'nothing runs while it waits')
+  leases[0].grant(true)
+  const ok = await h.done
+  assert.equal(ok.code, 0)
+  assert.deepEqual(seen, [['waiting', 1, 'Other'], ['started']])
+  assert.equal(leases[0].released, 1)
+
+  // A stop while waiting leaves the queue: no exec, no docker stop, done resolves code -1, the lease is given back.
+  const w2 = check.run('ex', 'alpha', 'npm test')
+  assert.deepEqual(await w2.stop(), { ok: true })
+  const r2 = await w2.done
+  assert.equal(r2.code, -1)
+  assert.deepEqual(r2.tail, [])
+  assert.equal(leases[1].cancelled, 1)
+  assert.equal(spawned, 1)
+  assert.equal(stopped, 0)
+  // A check that cannot run gives its lease back too.
+  const down = m.createCheckPort({ ...containers, status: () => 'stopped' }, { ensureContainerUp: async () => { throw new Error('no docker') } }, undefined, resources)
+  const h3 = down.run('ex', 'alpha', 'npm test')
+  leases[2].grant(true)
+  await assert.rejects(h3.done, /no docker/)
+  assert.equal(leases[2].released, 1)
+})
+
 // --- the review entry (requirements-rpm-review-entry §6.3, §8; phase 1) ----------------------------
 
 /** git in `dir` with an identity, no global config needed. */

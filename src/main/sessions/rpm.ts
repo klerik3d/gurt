@@ -93,6 +93,21 @@ export function chatLine(mgr: RpmCtx, sessionId: string, line: RpmChatLine): num
   return mgr.push(s, { kind: 'system', text: chatLineSummary(line), rpm: line }).id
 }
 
+/** Replace an RPM line in place (`SessionsPort.patchChatLine`): the check line as its step goes on.
+ *  Only a line of the same journal entry is replaced; anything else is left alone. */
+export function patchChatLine(
+  mgr: Pick<RpmCtx, 'sessions'>,
+  sessionId: string,
+  entryId: number,
+  line: RpmChatLine,
+  write: (s: Session, id: number, patch: { text: string; rpm: RpmChatLine }) => void
+): void {
+  const s = mgr.sessions.get(sessionId)
+  const e = s?.entries.find((x) => x.id === entryId)
+  if (!s || e?.kind !== 'system' || !e.rpm || e.rpm.executor !== line.executor || e.rpm.run !== line.run || e.rpm.seq !== line.seq) return
+  write(s, entryId, { text: chatLineSummary(line), rpm: line })
+}
+
 /**
  * Create a reviewer and start it at once (t3v2 §6.4): in the executor's scope
  * with its env and inheritance (auto-allow, skills, network, MCP with the

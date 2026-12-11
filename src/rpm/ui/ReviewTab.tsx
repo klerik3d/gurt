@@ -4,8 +4,9 @@
 // folded Settings. Standard components and metrics only — no dots, no header
 // badges, no coloured rails.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { findingsMarkdown, type Entry, type RpmCommand, type RpmConfig, type RpmFinding, type RpmState, type RunSummary, type Severity, type VerdictTo } from '../core'
+import { elapsed, findingsMarkdown, type Entry, type RpmCommand, type RpmConfig, type RpmFinding, type RpmState, type RunSummary, type Severity, type VerdictTo } from '../core'
 import { FindingText } from './FindingPopup'
+import { CheckBlock } from './CheckView'
 import { useRpmHost, useRpmHostOptional, type ReviewFocus } from './host'
 import {
   FILTERS,
@@ -431,10 +432,17 @@ function StatusBar({
             </span>
           </>
         )}
-        {st.lastCheck && (
+        {st.lastCheck && st.phase !== 'check' && (
           <>
             <span className="faint">·</span>
-            <span className="dim">check {st.lastCheck.skipped ? 'skipped' : st.lastCheck.ok ? 'passed' : 'failed'}</span>
+            {line.output || st.lastCheck.skipped ? (
+              <span className="dim">check {st.lastCheck.skipped ? 'skipped' : st.lastCheck.ok ? 'passed' : 'failed'}</span>
+            ) : (
+              // The last check's commands, codes, times and output, on the spot.
+              <button type="button" className="btn-link rpm-link dim" onClick={() => setOutput(!output)}>
+                check {st.lastCheck.ok ? 'passed' : 'failed'} {output ? '▾' : '▸'}
+              </button>
+            )}
           </>
         )}
         <span className="spacer" />
@@ -485,6 +493,8 @@ function StatusBar({
           )}
         </div>
       )}
+      {/* The check in progress: its wait (place, what holds the machine) or its command and output. */}
+      {st.phase === 'check' && st.check && state.live && <CheckBlock progress={st.check} />}
       {(line.held || state.publish) && <HeldBar executor={executor} state={state} held={!!line.held} act={act} />}
       {output && <CheckOutput journal={state.journal} />}
       {note !== null && (
@@ -565,7 +575,8 @@ function HeldBar({
   )
 }
 
-/** The last check's failing commands with their output tail, on the spot (t2v3 D). */
+/** The last check on the spot (t2v3 D): every command with its code and time, the failing ones' output
+ *  (a green check's output too: what it ran is worth seeing). */
 function CheckOutput({ journal }: { journal: Entry[] }) {
   const check = [...journal].reverse().find((e) => e.kind === 'check')
   const fail = [...journal].reverse().find((e) => e.kind === 'fail')
@@ -573,14 +584,16 @@ function CheckOutput({ journal }: { journal: Entry[] }) {
   return <pre className="env-log rpm-output">{[detail, checkText(check)].filter(Boolean).join('\n\n') || 'no check output'}</pre>
 }
 
-/** A check entry's failing commands with their output tail. */
-function checkText(check: Entry | undefined): string {
-  return check?.kind === 'check'
-    ? check.runs
-        .filter((r) => r.code !== 0 || !check.ok)
-        .map((r) => `${r.repo} $ ${r.command} → ${r.timedOut ? 'timed out' : `exit ${r.code}`}\n${r.tail.join('\n')}`)
-        .join('\n\n')
-    : ''
+/** A check entry's commands with their code, time and output tail: the failing ones' when it is red. */
+export function checkText(check: Entry | undefined): string {
+  if (check?.kind !== 'check' || check.skipped) return ''
+  return check.runs
+    .filter((r) => check.ok || r.code !== 0 || r.timedOut)
+    .map((r) => {
+      const waited = r.waitedMs && r.waitedMs >= 1000 ? `, waited ${elapsed(r.waitedMs)} for resources` : ''
+      return `${r.repo} $ ${r.command} → ${r.timedOut ? 'timed out' : `exit ${r.code}`} (${elapsed(r.ms)}${waited})\n${r.tail.join('\n')}`
+    })
+    .join('\n\n')
 }
 
 // --- the findings table --------------------------------------------------------------------

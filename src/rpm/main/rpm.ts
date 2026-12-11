@@ -56,6 +56,8 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
       // Stop acts in this same write: nothing queued behind it may start a step first.
       if (e.kind === 'command' && e.cmd === 'stop') await engine.stopLocked(executor)
       if (e.kind === 'command' && e.cmd === 'skip-check') await engine.skipCheckLocked(executor)
+      // Pause while a check waits for the machine: it leaves the queue (docs/requirements-docker-resources.md).
+      if (e.kind === 'command' && e.cmd === 'pause') await engine.pauseLocked(executor)
       return e
     })
     await engine.afterYou(executor, entry)

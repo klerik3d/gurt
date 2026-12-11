@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CheckRun, CheckWait, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -96,6 +96,10 @@ export interface SessionsPort {
   keepAlive(executor: string, on: boolean): void
   /** RPM's service line in the session's chat; written to its log. Returns the entry id. */
   chatLine(id: string, line: RpmChatLine): number | undefined
+  /** Replace the RPM line `entryId` (one `chatLine` gave) with `line` of the same journal entry: the check
+   *  line as its step goes on (waiting → running → done). Written to the log as a patch. Optional: without
+   *  it the line keeps what it said first. */
+  patchChatLine?(id: string, entryId: number, line: RpmChatLine): void
   /** Task 11: RPM's lines in the session's chat log (`ChatSystem.rpm`, from `send`, `createReviewer`,
    *  `chatLine`) with their entry ids — what `HistoryItem.chat` points at (t3v2 §3.2). `items` = the
    *  finding ids the line names: one journal entry can give several lines (a turn: to the reviewer, to you). */
@@ -129,10 +133,24 @@ export interface GitPort {
   ): Promise<{ text: string; truncated: boolean; files: FileChange[] }>
 }
 
+/** What a check reports while it goes (docs/requirements-docker-resources.md). Every callback is best-effort:
+ *  a throw is swallowed. */
+export interface CheckWatch {
+  /** Waiting for the machine's resources (the resource broker's queue); called again as the place or the
+   *  reason changes. Never called once `started` was. */
+  waiting?(w: CheckWait): void
+  /** The command started (its lease granted): its timeout counts from here. ms since epoch. */
+  started?(at: number): void
+  /** The output so far, throttled (CheckRunner's `onProgress`). */
+  progress?(lines: string[]): void
+}
+
 export interface CheckPort {
-  /** Login shell in the executor's container, cwd /workspaces/<repo>, tail ring 60 lines / 8 KB, timeout 20 min.
-   *  This is the existing CheckRunner. */
-  run(executor: string, repo: string, command: string): { done: Promise<CheckRun>; stop(): Promise<{ ok: boolean; detail?: string }> }
+  /** Login shell in the executor's container, cwd /workspaces/<repo>, tail ring 60 lines / 8 KB, timeout 20 min
+   *  from the command's start. This is the existing CheckRunner, behind a lease of the resource broker: the
+   *  command may wait for the machine first, and `stop()` while it waits only leaves the queue (`done` then
+   *  resolves with code -1, no tail, nothing ran). Waiting is neither a run nor a failure. */
+  run(executor: string, repo: string, command: string, watch?: CheckWatch): { done: Promise<CheckRun>; stop(): Promise<{ ok: boolean; detail?: string }> }
   // `done` rejects when the check could not run, or when its container (after a timeout or a stop) could not
   // be confirmed stopped; the latter rejects with an Error carrying `unconfirmed: true` (task 9: the clones stay held).
   /** The repos' check commands now (RepoConfig.check). */

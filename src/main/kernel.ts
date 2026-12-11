@@ -3,6 +3,7 @@
 // both. Importable without an Electron app (headless runs, orchestrator,
 // tests).
 import { startGc } from './gc'
+import { createResourceBroker, type ResourceBroker } from './resources'
 import { ArchiveManager } from './archive'
 import {
   defaultEnvName,
@@ -99,6 +100,9 @@ export interface Kernel {
   /** RPM — the review process manager (t3v2 §3): loaded with the sessions,
    *  before the scheduler's first pass. */
   rpm: Rpm
+  /** The resource broker (docs/requirements-docker-resources.md): leases for the checks the host starts,
+   *  throttling of hot agent containers. Started after the boot restore. */
+  resources: ResourceBroker
   /** DPM — the delivery process manager (docs/requirements-delivery.md §12):
    *  loaded, recovered and started after RPM. */
   dpm: Dpm
@@ -408,10 +412,25 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   // RPM over its ports (t3v2 §4). Built now, so its tools and its quiet rule
   // are in place before the first session attaches or the first event fires;
   // its journals are read in the boot restore below.
+  // The resource broker: a check waits for room on the machine, a hot agent is
+  // slowed down while one waits. Built now for the check port; started (and the
+  // limits a crash left behind given back) after the boot restore.
+  const resources = createResourceBroker({ labelOf: (id) => sessions.sessionInfo(id)?.title ?? id })
+  bus.on('container.status', ({ sessionId, status }) => {
+    if (status !== 'running') void resources.restoreSession(sessionId)
+  })
+  bus.on('session.deleted', ({ sessionId }) => void resources.restoreSession(sessionId))
+
   const rpm = createRpm({
     sessions: createSessionsPort(sessions, { bus, stopContainer: (id) => containers.stop(id, 'idle') }),
     git: createGitPort(),
-    check: createCheckPort(containers, sessions),
+    check: createCheckPort(containers, sessions, undefined, {
+      acquire: (req) => resources.acquire(req),
+      facts: (id) => {
+        const info = sessions.sessionInfo(id)
+        return info && { ws: info.workspace, title: info.title }
+      }
+    }),
     notify: createNotifyPort(notifications),
     store: createStorePort(),
     forge: createForgePort()
@@ -427,7 +446,9 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     const p = st?.live ? st.status.phase : undefined
     sessions.setFlow(
       executor,
-      p === 'check' || p === 'fix-check' ? 'check'
+      // A check waiting for the machine is queued, not running.
+      p === 'check' && st?.status.phase === 'check' && st.status.check?.state === 'waiting' ? 'queued'
+      : p === 'check' || p === 'fix-check' ? 'check'
       : p === 'review' ? (st?.status.phase === 'review' && st.status.waitingPlan ? 'queued' : 'review')
       : undefined
     )
@@ -626,6 +647,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     .finally(() => progress(100, 'ready', true))
   // Reclaim Docker disk on a schedule (the first pass a minute after boot).
   startGc(containers)
+  // After the restore (Docker reconciled): what a crash left throttled goes back first.
+  void ready.then(() => resources.start()).catch((e: unknown) => log.error('internal.fail', { site: 'resources-start', err: e }))
 
   const kernel: Kernel = {
     get archive() { return archive },
@@ -642,6 +665,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     proactive,
     watchers,
     rpm,
+    resources,
     dpm,
     catchUpState: (sessionId) => catchUpState(catchUpDeps, sessionId),
     catchUpRun: (sessionId) => catchUpRun(catchUpDeps, sessionId),

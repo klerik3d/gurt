@@ -111,9 +111,59 @@ export interface CheckRun {
   repo: string
   command: string
   code: number
+  /** From the command's start (its 20-minute timeout counts from there), not from the step's. */
   ms: number
   tail: string[]
   timedOut?: boolean
+  /** How long the command waited for the machine's resources before it started (the resource broker). */
+  waitedMs?: number
+}
+
+/** A check waiting for the machine (docs/requirements-docker-resources.md): its place in the
+ *  broker's queue and what holds the resources. CPU in cores, memory in bytes. */
+export interface CheckWait {
+  /** 1 = next. */
+  position: number
+  /** Checks waiting in all. */
+  queued: number
+  /** ISO: when it began to wait. */
+  since: string
+  /** The resource that is short. */
+  short: 'cpu' | 'memory'
+  /** What holds the resources, the largest first: a session's title, and whether its load is a check
+   *  (a granted lease) or its agent's own work. */
+  holders: { label: string; kind: 'check' | 'agent'; cpu: number; mem: number }[]
+  /** In use now (with what granted checks still add), the budget, and what this check needs. */
+  used: { cpu: number; mem: number }
+  /** Undefined while the machine is not measured yet: then one check runs at a time. */
+  budget?: { cpu: number; mem: number }
+  need: { cpu: number; mem: number }
+}
+
+/**
+ * A check step as you follow it — the Review tab's status and the check line in the executor's
+ * chat: waiting for the machine, running (with the output so far), or done. Built by the engine
+ * from what the check port reports and, once done, from the journal; never journaled itself.
+ */
+export interface CheckProgress {
+  state: 'waiting' | 'running' | 'passed' | 'failed' | 'skipped' | 'stopped' | 'error'
+  /** ISO: the step began. */
+  since: string
+  /** ISO: the step ended (done states). */
+  ended?: string
+  /** The commands of the step, in order. */
+  commands: { repo: string; command: string }[]
+  /** Waiting: the place in the queue. */
+  wait?: CheckWait
+  /** Running: the command now and when it started. */
+  current?: { repo: string; command: string; since: string }
+  /** Running: the last lines so far (an unfinished line included). Done: the failing run's tail,
+   *  else the last run's. */
+  tail?: string[]
+  /** The commands that finished, in order. */
+  runs: Omit<CheckRun, 'tail'>[]
+  /** stopped / error: why. */
+  detail?: string
 }
 
 // --- the journal -------------------------------------------------------------------
@@ -510,7 +560,7 @@ export interface HistoryItem {
 export type RpmFinding = Finding & { tracked: boolean; owner: Owner; history: HistoryItem[] }
 
 export type RunStatus = (
-  | { phase: 'check'; repos: string[] }
+  | { phase: 'check'; repos: string[]; check?: CheckProgress }
   | { phase: 'fix-check'; try: number; of: typeof CHECK_RED_LIMIT }
   | { phase: 'review'; review: number; full: boolean; items: number; session: string; waitingPlan?: string }
   | { phase: 'executor'; items: number }
@@ -600,7 +650,9 @@ export interface RpmChatLine {
   more?: string
   /** The full text the agent received (▾). */
   text?: string
-  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued' | 'start'
+  kind: 'handoff' | 'check-red' | 'passed' | 'note-queued' | 'start' | 'check'
+  /** `check`: the step's progress, patched into the line as it goes (waiting → running → done). */
+  check?: CheckProgress
 }
 
 // --- the review entry (requirements-rpm-review-entry §6.4) ---------------------------------

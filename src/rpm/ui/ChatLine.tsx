@@ -1,11 +1,13 @@
 // A handoff line in chat (t3v2 §10.2, t2v3 C): who → whom → which findings
 // with what; ▾ opens the full text the agent received. A red check is a
-// handoff of its output to the executor; a green one is never a line.
+// handoff of its output to the executor. Every check step also has a check
+// line of its own (`kind: 'check'`), patched as it waits, runs and ends.
 import { useState } from 'react'
 import type { ChatRef, RpmChatLine as Line, RpmState } from '../core'
 import { FindingRef, FindingText } from './FindingPopup'
 import { useRpmHostOptional, type RpmHost } from './host'
-import { markFiles } from './labels'
+import { markFiles, STATUS_BUTTON } from './labels'
+import { CheckBlock } from './CheckView'
 
 const fromLabel = (l: Line): string => (l.from === 'reviewer' && l.review !== undefined ? `reviewer R${l.review}` : l.from)
 const toLabel = (l: Line): string =>
@@ -119,6 +121,9 @@ export function RpmChatLine({ line }: { line: Line }) {
     )
   }
 
+  // A check step (docs/requirements-docker-resources.md): patched in place as it waits, runs and ends.
+  if (line.kind === 'check' && line.check) return <CheckLine line={line} check={line.check} host={host} />
+
   const full = line.text && line.text.trim() ? line.text : undefined
   // A review entry's start (or why none opened): the line, and the goal behind ▾.
   if (line.kind === 'start')
@@ -163,6 +168,45 @@ export function RpmChatLine({ line }: { line: Line }) {
         )}
       </div>
       {open && full && <pre className="rpm-line-text">{full}</pre>}
+    </div>
+  )
+}
+
+/** The check line: the step's progress, and Skip check / Stop while it waits or runs. */
+function CheckLine({ line, check, host }: { line: Line; check: NonNullable<Line['check']>; host: RpmHost | null }) {
+  const [error, setError] = useState('')
+  const going = check.state === 'waiting' || check.state === 'running'
+  const command = async (cmd: 'skip-check' | 'stop'): Promise<void> => {
+    if (!host) return
+    if (
+      cmd === 'stop' &&
+      !(await host.confirm('Stop this review run? The executor keeps its changes; the next turn with changes starts a new run.', {
+        title: 'Stop review',
+        confirmText: 'Stop',
+        danger: true
+      }))
+    )
+      return
+    host.api.rpmCommand(line.executor, cmd).then(
+      () => setError(''),
+      (e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
+    )
+  }
+  const actions =
+    host && going ? (
+      <span className="rpm-check-acts">
+        <button type="button" className="btn btn-xs" onClick={() => void command('skip-check')}>
+          {STATUS_BUTTON['skip-check'].label}
+        </button>
+        <button type="button" className="btn btn-xs btn-danger-text" onClick={() => void command('stop')}>
+          {STATUS_BUTTON.stop.label}
+        </button>
+      </span>
+    ) : undefined
+  return (
+    <div className={`rpm-line ${check.state === 'failed' || check.state === 'error' ? 'rpm-line-red' : ''}`}>
+      <CheckBlock progress={check} label="check" actions={actions} />
+      {error && <div className="error">{error}</div>}
     </div>
   )
 }

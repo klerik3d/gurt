@@ -30,6 +30,7 @@ import * as store from './store'
 import * as changes from './changes'
 import * as files from './files'
 import { normalizeGcSettings } from '../shared/gc'
+import { normalizeResourceSettings } from '../shared/resources'
 import { runGc } from './gc'
 import { createLocalRepo, publishLocalRepo } from './localRepo'
 import { normalizeNotificationPrefs } from '../shared/notifications'
@@ -596,6 +597,13 @@ export function registerIpc(): void {
     setGcSettings: async (settings) =>
       store.setGcSettings(normalizeGcSettings(settings, await store.getGcSettings())),
     gcRunNow: async () => runGc(kernel.containers, await store.getGcSettings()),
+    getResourceSettings: () => store.getResourceSettings(),
+    setResourceSettings: async (settings) => {
+      await store.setResourceSettings(normalizeResourceSettings(settings, await store.getResourceSettings()))
+      // Acted on at once: a broker switched off grants its queue and gives limits back now.
+      await kernel.resources.tick()
+    },
+    resourceSnapshot: async () => kernel.resources.snapshot(),
     getWelcomeMode: () => store.getWelcomeMode(),
     setWelcomeMode: (mode) => store.setWelcomeMode(sanitizeWelcomeMode(mode)),
     firstRunStart: (kind, token) => firstRunStart(kernel, kind, token),

@@ -41,6 +41,7 @@ import type { NotificationPrefs, NotificationRecord } from './notifications'
 import type { HotkeyMap } from './hotkeys'
 import type { Appearance, ColorScheme } from './appearance'
 import type { GcResult, GcSettings } from './gc'
+import type { ResourceSettings, ResourceSnapshot } from './resources'
 import type { ArchiveSettings, ScopeArchive } from './archive'
 import type { DoctorReport, DoctorRow, FirstRunResult, WelcomeMode } from './doctor'
 
@@ -501,11 +502,16 @@ export interface GurtApi {
    *  this is the same cancel, addressed by "the one the welcome screen
    *  started". A no-op when nothing is pending. */
   firstRunCancelSignIn(): Promise<void>
-  /** Docker cleanup (Settings → Docker cleanup). */
+  /** Docker cleanup (Settings → Docker). */
   getGcSettings(): Promise<GcSettings>
   setGcSettings(settings: GcSettings): Promise<void>
   /** Run one collection pass now, whatever `enabled` says. */
   gcRunNow(): Promise<GcResult>
+  /** Machine resources (Settings → Machine resources, docs/requirements-docker-resources.md): the broker's
+   *  settings, and what it measures, grants and throttles now. */
+  getResourceSettings(): Promise<ResourceSettings>
+  setResourceSettings(settings: ResourceSettings): Promise<void>
+  resourceSnapshot(): Promise<ResourceSnapshot>
   /** When the welcome screen shows itself (docs/requirements-first-run.md
    *  §2.1): `auto` while the store has never produced a session, `always` on
    *  every launch, `never` only through the command palette. `GURT_WELCOME`
@@ -804,6 +810,9 @@ const METHODS = {
   syncArchiveRead: 'none',
   setGcSettings: 'none', //     host resource policy: a user gesture
   gcRunNow: 'none', //          removes containers and images on the host
+  getResourceSettings: 'none', // host resource policy, not an operator's
+  setResourceSettings: 'none', // host resource policy: a user gesture
+  resourceSnapshot: 'none', //   the host's load and what holds it
   getWelcomeMode: 'read', //    a UI preference, like the hotkeys below
   setWelcomeMode: 'write', //   same
   machineStartDocker: 'none', // host GUI, like `openLogsFolder`

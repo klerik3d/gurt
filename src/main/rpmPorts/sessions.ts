@@ -57,6 +57,7 @@ export function createSessionsPort(sessions: SessionManager, deps: SessionsPortD
       alive.set(executor, timer)
     },
     chatLine: (id, line) => sessions.rpmChatLine(id, line),
+    patchChatLine: (id, entryId, line) => sessions.rpmPatchChatLine(id, entryId, line),
     chatRefs: (id) => sessions.rpmChatRefs(id)
   }
 }

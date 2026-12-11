@@ -5754,6 +5754,34 @@ button.chip-x {
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
+/* A check step (docs/requirements-docker-resources.md): the chat's check line and the Review tab's block. */
+.rpm-check {
+  font-size: var(--fs-12);
+  color: var(--dim);
+  min-width: 0;
+}
+.rpm-tab .rpm-check {
+  margin-top: 10px;
+}
+.rpm-check-wait {
+  color: var(--yellow);
+}
+.rpm-check-cmd {
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  color: var(--text);
+}
+.rpm-check-why,
+.rpm-check-runs {
+  margin-top: 4px;
+}
+.rpm-check-tail {
+  max-height: 240px;
+}
+.rpm-check-acts {
+  display: inline-flex;
+  gap: 6px;
+}
 .rpm-ref {
   white-space: nowrap;
 }

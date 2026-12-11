@@ -2,7 +2,7 @@ import { usePreference, z } from '../persisted'
 import type { JSX } from 'react'
 import type { Tree } from '../../../shared/types'
 import { Icon, type IconName } from './icons'
-import { MachineSection, DockerCleanupSection } from './settings/MachineSection'
+import { MachineSection, DockerCleanupSection, MachineResourcesSection } from './settings/MachineSection'
 import { EnvironmentsSection } from './settings/EnvironmentsSection'
 import { ReposSection } from './settings/ReposSection'
 import { ClientsSection } from './settings/ClientsSection'
@@ -39,7 +39,7 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 const SECTION_LABEL: Partial<Record<SettingsSection, string>> = {
   mcp: 'MCP servers',
   agentAccess: 'Agent access',
-  docker: 'Docker cleanup'
+  docker: 'Docker'
 }
 
 /** One icon per nav item, so the list reads at a glance instead of as a wall
@@ -209,7 +209,12 @@ export function SettingsPage({
         {section === 'notifications' && <NotificationsSection />}
         {section === 'hotkeys' && <HotkeysSection />}
         {section === 'machine' && <MachineSection />}
-        {section === 'docker' && <DockerCleanupSection />}
+        {section === 'docker' && (
+          <>
+            <DockerCleanupSection />
+            <MachineResourcesSection />
+          </>
+        )}
         {section === 'archive' && <ArchiveSection />}
         {section === 'appearance' && <AppearanceSection />}
       </div>
