@@ -272,7 +272,7 @@ export function Chat({
   useEffect(() => {
     if (!chatOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (!bindingMatchesEvent(hotkeys.chatLatest, e)) return
+      if (e.defaultPrevented || !bindingMatchesEvent(hotkeys.chatLatest, e)) return
       e.preventDefault()
       jumpRef.current()
     }

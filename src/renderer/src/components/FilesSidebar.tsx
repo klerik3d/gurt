@@ -228,6 +228,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
       const row = rows[at]
       let next: TreeRow | undefined
       if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && row) { const rect = treeRef.current?.querySelector('.cursor')?.getBoundingClientRect(); event.preventDefault(); openMenu(row, rect?.left ?? 0, rect?.bottom ?? 0); return }
+      // Mod+C / Mod+V are system shortcuts in RESERVED_COMBOS (shared/hotkeys.ts): Settings refuses them as remaps.
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && row && row.kind !== 'scope') {
         if (event.key === 'c') { event.preventDefault(); void copyRow(row).catch((error: unknown) => showToast(String(error))); return }
         if (event.key === 'v') { event.preventDefault(); void pasteInto(row); return }

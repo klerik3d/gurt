@@ -104,7 +104,10 @@ function isBinding(v: unknown): v is HotkeyBinding {
  *  falling back to `fallback`'s (the currently-persisted map, by default the
  *  built-in defaults) otherwise. A garbage or partial payload degrades to
  *  "leave that binding as it was", never to losing every other action's
- *  remap over one bad field. */
+ *  remap over one bad field. A well-formed binding on a `system` reserved
+ *  combination (see `reservedFor`) is dropped to the action's *default*, not
+ *  `fallback`: the persisted value may be that same bad edit. `app` ones are
+ *  kept — the user may have accepted that warning on purpose. */
 export function sanitizeHotkeys(
   raw: unknown,
   fallback: HotkeyMap = HOTKEY_DEFAULTS
@@ -113,7 +116,14 @@ export function sanitizeHotkeys(
   const out = {} as HotkeyMap
   for (const def of HOTKEY_DEFS) {
     const v = r[def.id]
-    out[def.id] = isBinding(v) ? { code: v.code, mod: v.mod, shift: v.shift, alt: v.alt } : fallback[def.id]
+    if (!isBinding(v)) {
+      out[def.id] = fallback[def.id]
+      continue
+    }
+    const b: HotkeyBinding = { code: v.code, mod: v.mod, shift: v.shift, alt: v.alt }
+    // The settings UI refuses these, so one here was hand-edited in; it would
+    // swallow copy/paste/undo app-wide. Back to the built-in default.
+    out[def.id] = reservedFor(b)?.kind === 'system' ? HOTKEY_DEFAULTS[def.id] : b
   }
   return out
 }
@@ -131,6 +141,97 @@ export function conflictsFor(
   map: HotkeyMap
 ): HotkeyActionId[] {
   return HOTKEY_DEFS.filter((d) => d.id !== id && bindingEquals(map[d.id], binding)).map((d) => d.id)
+}
+
+/** Where a reserved combination comes from. `system` is a platform edit/app
+ *  shortcut the user expects to behave the same in every app (Apple HIG →
+ *  Keyboard: don't repurpose the standard shortcuts for custom actions);
+ *  binding an action to one would also eat it in every text field, since the
+ *  global listener preventDefaults on a match. `app` is a fixed in-app
+ *  shortcut handled locally by one pane (not remappable); a global binding on
+ *  the same combination is tolerated, but only knowingly. */
+export type ReservedKind = 'system' | 'app'
+
+export interface ReservedCombo {
+  binding: HotkeyBinding
+  /** What it does — `Copy` for a system entry (rendered as "the system Copy
+   *  shortcut"), `Save file (Files)` for an app one (names where it lives). */
+  label: string
+  kind: ReservedKind
+  /** Modifiers the handler behind this entry never looks at, so it also
+   *  fires (and preventDefaults) with them held: `binding`'s value for each
+   *  is only the canonical form. Mirrors the hard-coded checks exactly —
+   *  FilesPane tests the key and Mod only (Shift too for reload), GitActions
+   *  tests Enter and Mod, with Shift picking push. */
+  ignores?: readonly ('shift' | 'alt')[]
+}
+
+const reserved = (
+  kind: ReservedKind,
+  label: string,
+  code: string,
+  shift = false,
+  ignores?: readonly ('shift' | 'alt')[]
+): ReservedCombo => ({
+  kind,
+  label,
+  binding: { code, mod: true, shift, alt: false },
+  ...(ignores ? { ignores } : {})
+})
+
+/** Combinations the remap UI must not hand out silently. Kept short on
+ *  purpose: only what a user would be surprised to lose, not every OS or
+ *  browser shortcut. `mod` is ⌘ or Ctrl, matching how bindings are stored.
+ *
+ *  system — the edit shortcuts every text field relies on (C/V/X/Z/A, redo as
+ *  ⇧Z or Windows' Y) and the app-level ones macOS puts in the app menu
+ *  (Q quit, H hide, M minimize, comma preferences) plus Tab, the app/window
+ *  switcher. Order matters: `reservedFor` returns the first match.
+ *
+ *  app — the fixed shortcuts hard-coded in components, labelled by where they
+ *  live. Mod+C / Mod+V on the files tree (FilesSidebar) are not listed
+ *  separately: the system entries above already match them first.
+ *    FilesPane.tsx     Mod+S save, Mod+W close, Mod+Shift+R reload
+ *    FileEditor.tsx    CodeMirror Mod-s / Mod-w (same combinations)
+ *    GitActions.tsx    Mod+Enter commit, Mod+Shift+Enter commit and push
+ *  FilePreview.tsx forwards Mod+keys from its iframe, so they apply there too.
+ *  Those handlers stay where they are; this list only describes them. */
+export const RESERVED_COMBOS: readonly ReservedCombo[] = [
+  reserved('system', 'Copy', 'KeyC'),
+  reserved('system', 'Paste', 'KeyV'),
+  reserved('system', 'Cut', 'KeyX'),
+  reserved('system', 'Undo', 'KeyZ'),
+  reserved('system', 'Redo', 'KeyZ', true),
+  reserved('system', 'Redo', 'KeyY'),
+  reserved('system', 'Select all', 'KeyA'),
+  reserved('system', 'Quit', 'KeyQ'),
+  reserved('system', 'Hide', 'KeyH'),
+  reserved('system', 'Minimize', 'KeyM'),
+  reserved('system', 'Preferences', 'Comma'),
+  reserved('system', 'Switch window', 'Tab'),
+  reserved('app', 'Save file (Files)', 'KeyS', false, ['shift', 'alt']),
+  reserved('app', 'Close file (Files)', 'KeyW', false, ['shift', 'alt']),
+  reserved('app', 'Reload file (Files)', 'KeyR', true, ['alt']),
+  reserved('app', 'Commit (Git)', 'Enter', false, ['alt']),
+  reserved('app', 'Commit and push (Git)', 'Enter', true, ['alt']),
+  // GitActions tests `event.key === 'Enter'`, which the keypad's Enter shares.
+  reserved('app', 'Commit (Git)', 'NumpadEnter', false, ['alt']),
+  reserved('app', 'Commit and push (Git)', 'NumpadEnter', true, ['alt'])
+]
+
+/** The reserved combination a binding lands on, if any — pure, no map. A
+ *  fixed handler that ignores Shift or Alt (`ignores`) owns those variants
+ *  too: Ctrl+Shift+S still saves in Files, so it is not free. */
+export function reservedFor(binding: HotkeyBinding): ReservedCombo | undefined {
+  return RESERVED_COMBOS.find((r) => {
+    const b = r.binding
+    return (
+      b.code === binding.code &&
+      b.mod === binding.mod &&
+      (b.shift === binding.shift || !!r.ignores?.includes('shift')) &&
+      (b.alt === binding.alt || !!r.ignores?.includes('alt'))
+    )
+  })
 }
 
 const CODE_LABEL: Record<string, string> = {
