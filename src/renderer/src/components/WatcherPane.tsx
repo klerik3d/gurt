@@ -341,7 +341,7 @@ export function WatcherPane({
               <span className="seclabel">CONFIGURATION</span>
               <InfoDot text="MCP servers are its sources (Jenkins, a forge, a status page); repos are read-only. Allow the domains it needs in the network policy." />
             </div>
-            {snapshot && tree ? <ConfigTab tree={tree} snapshot={snapshot} /> : <div className="tp-empty">loading…</div>}
+            {snapshot && tree ? <ConfigTab tree={tree} snapshot={snapshot} /> : <div className="tp-empty" role="status">loading…</div>}
           </div>
         </div>
       </div>

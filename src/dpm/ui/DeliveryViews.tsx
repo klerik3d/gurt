@@ -541,7 +541,7 @@ export function SelectedDeliveryView({
       {selected.task} · {selected.repo}: no delivery to show — it may have been removed with its scope
     </div>
   ) : (
-    <div className="tp-empty">reading the delivery of {selected.task} · {selected.repo}…</div>
+    <div className="tp-empty" role="status">reading the delivery of {selected.task} · {selected.repo}…</div>
   )
   return (
     <>

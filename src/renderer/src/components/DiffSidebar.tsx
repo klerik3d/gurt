@@ -139,7 +139,7 @@ export function TaskRepositories({ ws, task, changes, layout, selection, nav }: 
   selection: DiffFileSelection | null
   nav: DiffNav
 }) {
-  if (!changes) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>loading repositories…</div>
+  if (!changes) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties} role="status">loading repositories…</div>
   if (!changes.length) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>no repositories yet</div>
   return (
     <div role="group">
@@ -313,9 +313,11 @@ function ChangeGroup({ row, nav, files }: { row: Extract<DiffRow, { kind: 'group
       }}>
       {row.target.kind === 'commit' && <span className={`tag ${row.pushed ? 'tag-green' : ''}`}>{row.pushed ? 'pushed' : 'local'}</span>}
     </FileTreeRow>
-    {open && (!state?.files || state.files.length === 0) && <div className="diff-files-empty">
-      {state?.error ?? (state?.files ? 'No changed files' : 'loading files…')}
-    </div>}
+    {open && (!state?.files || state.files.length === 0) && (state?.error
+      ? <div className="diff-files-empty error" role="alert">{state.error}</div>
+      : state?.files
+        ? <div className="diff-files-empty">No changed files</div>
+        : <div className="diff-files-empty" role="status">loading files…</div>)}
   </>
 }
 

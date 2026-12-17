@@ -4563,6 +4563,7 @@ button.set-card-head {
   overflow-wrap: anywhere;
 }
 .diff-files-empty { color: var(--faint); }
+.diff-files-empty.error { color: var(--red); }
 .diff-menu-action { width: 100%; }
 .diff-menu-action:disabled {
   cursor: default;
