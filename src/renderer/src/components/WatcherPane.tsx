@@ -100,7 +100,7 @@ export function WatcherPane({
   const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
 
-  if (!view) return <div className="placeholder">watcher not found</div>
+  if (!view) return <div className="pane-note">watcher not found</div>
   const info = snapshot?.info ?? view.session
   const config = view.config
   const w = info?.watcher
