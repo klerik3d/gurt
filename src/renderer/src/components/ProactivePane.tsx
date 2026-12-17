@@ -361,7 +361,7 @@ export function ProactivePane({
           {snapshot && tree ? (
             <ConfigTab tree={tree} snapshot={snapshot} />
           ) : (
-            <div className="tp-empty">{template ? 'loading…' : 'the template session is missing'}</div>
+            <div className="tp-empty" role="status">{template ? 'loading…' : 'the template session is missing'}</div>
           )}
         </div>
 

@@ -267,9 +267,11 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
               : row.path || row.task}
             onContextMenu={(event) => { event.preventDefault(); openMenu(row, event.clientX, event.clientY) }}
             onClick={() => activate(row)} />}
-          {open && (!folder || folder.error || (row.kind === 'scope' && !folder.entries?.length)) && <div className={`sb-empty${folder?.error ? ' error' : ''}`} style={{ '--level': row.depth + 1 } as CSSProperties}>
-            {folder?.error ?? (!folder ? 'Loading…' : 'No repository clones yet')}
-          </div>}
+          {open && (!folder || folder.error || (row.kind === 'scope' && !folder.entries?.length)) && (folder?.error
+            ? <div className="sb-empty error" style={{ '--level': row.depth + 1 } as CSSProperties} role="alert">{folder.error}</div>
+            : !folder
+              ? <div className="sb-empty" style={{ '--level': row.depth + 1 } as CSSProperties} role="status">Loading…</div>
+              : <div className="sb-empty" style={{ '--level': row.depth + 1 } as CSSProperties}>No repository clones yet</div>)}
         </div>
       })}
       {tree && !tasks.length && <div className="sb-empty" style={{ '--level': 0 } as CSSProperties}>Create a scope to browse its files.</div>}

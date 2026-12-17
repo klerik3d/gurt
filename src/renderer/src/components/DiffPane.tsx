@@ -93,10 +93,10 @@ function FileDiff({ file, revision }: { file: DiffFileSelection; revision: RepoC
         <span>{sha ? `${sha.slice(0, 7)}^` : target.kind === 'tree' ? (target.from ? target.from.slice(0, 7) : 'nothing delivered') : 'HEAD'}</span>
         <span>{sha ? sha.slice(0, 7) : target.kind === 'tree' ? `Working tree · ${target.tree.slice(0, 7)}` : 'Working tree'}</span>
       </div>}
-      {error && <div className="error review-error">{error}</div>}
-      {!pair && !error && <div className="tp-empty">loading diff…</div>}
+      {error && <div className="error review-error" role="alert">{error}</div>}
+      {!pair && !error && <div className="tp-empty" role="status">loading diff…</div>}
       {pair?.binary && <div className="tp-empty">binary file — no text diff</div>}
-      {pair && !pair.binary && <Suspense fallback={<div className="tp-empty">loading editor…</div>}>
+      {pair && !pair.binary && <Suspense fallback={<div className="tp-empty" role="status">loading editor…</div>}>
         <CodeDiff before={pair.before} after={pair.after} path={path} mode={mode} />
       </Suspense>}
     </div>
