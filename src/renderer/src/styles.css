@@ -3369,6 +3369,14 @@ button.set-row {
   border: 1px solid var(--border2);
   border-radius: var(--r-md);
 }
+/* A credential created where it is linked (NewCredentialForm), under its picker. */
+.set-card.new-cred {
+  margin-top: 8px;
+}
+.new-cred-open {
+  margin-top: 6px;
+  align-self: flex-start;
+}
 .set-card-head {
   display: flex;
   align-items: center;
