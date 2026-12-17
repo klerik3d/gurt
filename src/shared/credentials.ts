@@ -107,6 +107,9 @@ export interface CredentialField {
   /** Rendered as a password input and never echoed back to the UI in cleartext. */
   secret?: boolean
   placeholder?: string
+  /** A secret field that may be left empty on a new entry (every other typed
+   *  secret is required before the first save). */
+  optional?: boolean
   /** Never rendered in the modal. The field is still declared because this
    *  list is the sealing manifest (docs/requirements-oauth-credentials.md
    *  §2.1): `secretKeys()` reads it to decide what gets sealed, masked and
@@ -165,7 +168,7 @@ export const CREDENTIAL_KINDS: CredentialKindDef[] = [
       'Linked from ⚙ Masking; not a git host, so it needs no hosts.',
     fields: [
       { key: 'url', label: 'analyzer url', placeholder: 'https://presidio.internal:3000' },
-      { key: 'apiKey', label: 'api key (optional)', secret: true, placeholder: '' }
+      { key: 'apiKey', label: 'api key (optional)', secret: true, optional: true, placeholder: '' }
     ],
     implemented: true
   },

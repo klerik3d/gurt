@@ -108,6 +108,7 @@ const SAFE_ARGS = new Set([
   'getCredentials',
   'credentialUsedBy',
   'oauthCancel', // a credential id — the entry payload itself is oauthSignIn's, which is opaque
+  'deleteCredential', // a credential id, nothing else
   'getTaskChanges',
   'listTaskFiles',
   'readTaskFile',

@@ -21,6 +21,7 @@ import {
   CREDENTIAL_KINDS,
   checkMcpSecret,
   credentialIdentity,
+  isGitKind,
   resolveForRepo,
   resolveMcpHeaders,
   resolveMcpSecretEnv,
@@ -507,6 +508,71 @@ export function setCredentials(data: CredentialsFile): Promise<void> {
     await write({ credentials: resolved })
     // Refresh the redaction set with whatever was just stored.
     feedRedactor(resolved)
+  })
+  saveChain = next.catch(() => {})
+  return next
+}
+
+/** Kinds a settings form may create in place (`addCredential`): the ones whose
+ *  secret is typed in. An `oauth` entry is stored by its sign-in
+ *  (`oauthSignIn`), a `remote-identity` is minted by gurt, and `git-app` has no
+ *  runtime path yet. */
+const ADDABLE_KINDS: readonly CredentialKind[] = ['git-token', 'git-host', 'agent-token', 'mcp-token', 'pii-detector']
+
+/**
+ * Store one new entry — what a settings form calls when the user creates a
+ * credential where it is used, instead of in Credentials first. Unlike
+ * `setCredentials` it is not a whole-file replace, so the renderer's copy of
+ * the list can be stale without dropping anything another writer stored in the
+ * meantime. Same save chain, same rules: an existing id is refused (this is
+ * create, not update), the secret must be the real value rather than a served
+ * mask, and a git-token is verified against its forge and has its owner's
+ * identity stamped before anything is written (§3.2).
+ */
+export function addCredential(entry: CredentialEntry): Promise<void> {
+  const next = saveChain.catch(() => {}).then(async () => {
+    if (!ADDABLE_KINDS.includes(entry.kind))
+      throw new Error(`a "${entry.kind}" credential cannot be created here — use Credentials`)
+    if (!entry.label.trim()) throw new Error('credential name must not be empty')
+    const before = await read()
+    if (before.credentials.some((c) => c.id === entry.id))
+      throw new Error(`credential "${entry.label}" already exists`)
+    const fresh = checkedEntry(
+      resolveSentinels(
+        { ...entry, label: entry.label.trim(), hosts: isGitKind(entry.kind) ? entry.hosts : [] },
+        undefined
+      )
+    )
+    await verifyTokens([fresh], before.credentials)
+    const credentials = [...before.credentials, fresh]
+    await write({ credentials })
+    feedRedactor(credentials)
+  })
+  saveChain = next.catch(() => {})
+  return next
+}
+
+/**
+ * Delete one entry, if it is still there and nothing links it — how a form
+ * takes back a credential it created and then abandoned (a sign-in that landed
+ * after the form closed). Runs on the save chain and reads the store inside
+ * its turn, so unlike a `setCredentials` built from a renderer snapshot it
+ * cannot drop an entry some other writer added meanwhile. A linked entry is
+ * refused, the same rule as a whole-file save (§9).
+ */
+export function deleteCredential(id: string): Promise<void> {
+  const next = saveChain.catch(() => {}).then(async () => {
+    const before = await read()
+    const doomed = before.credentials.find((c) => c.id === id)
+    if (!doomed) return
+    const users = await credentialUsedBy(id)
+    if (users.length)
+      throw new Error(
+        `credential "${doomed.label || id}" is linked by ${users.join(', ')} — unlink it (repo / MCP settings, ⚙ Agents) first`
+      )
+    const credentials = before.credentials.filter((c) => c.id !== id)
+    await write({ credentials })
+    feedRedactor(credentials)
   })
   saveChain = next.catch(() => {})
   return next
