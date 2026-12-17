@@ -3,6 +3,7 @@ import { targetKey, type DiffPair, type DiffTarget, type RepoChanges } from '../
 import { ScopeApprovals } from '../../../dpm/ui'
 import type { DiffFileSelection } from './DiffSidebar'
 import { Icon } from './icons'
+import { errorText } from '../errorText'
 
 const CodeDiff = lazy(() => import('./CodeDiff').then((module) => ({ default: module.CodeDiff })))
 
@@ -65,7 +66,7 @@ function FileDiff({ file, revision }: { file: DiffFileSelection; revision: RepoC
     setError('')
     window.gurt.getDiffPair(ws, task, repo, target, path)
       .then((value) => { if (live) setPair(value) })
-      .catch((e: unknown) => { if (live) setError(e instanceof Error ? e.message : String(e)) })
+      .catch((e: unknown) => { if (live) setError(errorText(e)) })
     return () => { live = false }
     // `key` stands for the target.
     // eslint-disable-next-line react-hooks/exhaustive-deps

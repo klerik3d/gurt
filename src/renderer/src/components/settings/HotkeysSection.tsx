@@ -16,6 +16,7 @@ import {
 } from '../../../../shared/hotkeys'
 import { refreshHotkeys, useHotkeys } from '../../useHotkeys'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 // ---- Hotkeys — remap the global keyboard shortcuts, tracking conflicts ----
 
@@ -52,7 +53,7 @@ export function HotkeysSection() {
       await window.gurt.setHotkeys(next)
       refreshHotkeys()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

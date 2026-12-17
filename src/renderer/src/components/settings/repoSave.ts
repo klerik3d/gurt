@@ -1,5 +1,6 @@
 import type { GurtApi } from '../../../../shared/api'
 import type { RepoConfig } from '../../../../shared/types'
+import { errorText } from '../../errorText'
 
 /** How the Repos modal saves: edit an existing entry, register one by URL, or
  *  have gurt create a new local one. */
@@ -34,6 +35,6 @@ export async function saveRepo(
     }
     return { ok: true }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e), ...(created ? { created } : {}) }
+    return { ok: false, error: errorText(e), ...(created ? { created } : {}) }
   }
 }

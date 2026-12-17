@@ -344,7 +344,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
   const patch = (p: SessionDraftPatch): void => {
     window.gurt
       .sessionEditDraft(info.id, p)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setError(errorText(e)))
   }
 
   // A bare draft (App.tsx) names no agent up front — fill in the workspace's
@@ -438,7 +438,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
       })
       return true
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
       return false
     }
   }

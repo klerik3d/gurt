@@ -5,6 +5,7 @@ import { ArchiveChat } from './Chat'
 import { Icon } from './icons'
 import { ScopeRow } from './ScopeRow'
 import { confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 
 const date = (value: string): string => new Date(value).toLocaleString()
 const size = (bytes: number): string => bytes >= 1024 * 1024
@@ -21,7 +22,7 @@ export function ArchivePane({ workspace, width }: { workspace: string | null; wi
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const load = useCallback(() => {
-    void window.gurt.listArchives().then(setArchives).catch((e: unknown) => setError(String(e))).finally(() => setLoading(false))
+    void window.gurt.listArchives().then(setArchives).catch((e: unknown) => setError(errorText(e))).finally(() => setLoading(false))
   }, [])
   useEffect(() => { load(); return window.gurt.onTreeChanged(load) }, [load])
   const visible = archives.filter((a) => (a.workspace === workspace) &&
@@ -35,7 +36,7 @@ export function ArchivePane({ workspace, width }: { workspace: string | null; wi
     if (active && activeSession) {
       void window.gurt.readArchiveSession(active.id, activeSession.id)
         .then((value) => { if (!cancelled) setEntries(value) })
-        .catch((e: unknown) => { if (!cancelled) setError(String(e)) })
+        .catch((e: unknown) => { if (!cancelled) setError(errorText(e)) })
     }
     return () => { cancelled = true }
   }, [active?.id, activeSession?.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -43,7 +44,7 @@ export function ArchivePane({ workspace, width }: { workspace: string | null; wi
   const act = async (action: () => Promise<unknown>): Promise<void> => {
     setBusy(true)
     setError('')
-    try { await action(); load() } catch (e) { setError(String(e)) } finally { setBusy(false) }
+    try { await action(); load() } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
   }
 
   return <>

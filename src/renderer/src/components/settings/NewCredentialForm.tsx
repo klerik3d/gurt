@@ -6,6 +6,7 @@ import {
   type CredentialEntry,
   type CredentialKind
 } from '../../../../shared/credentials'
+import { errorText } from '../../errorText'
 
 /** What a settings form lets the user create where a credential is linked —
  *  so linking one never means leaving for Credentials first. */
@@ -107,7 +108,7 @@ export function NewCredentialForm({
       const entry = await stored()
       if (entry && alive.current) onCreated(entry)
     } catch (err) {
-      if (alive.current) setError(err instanceof Error ? err.message : String(err))
+      if (alive.current) setError(errorText(err))
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -131,7 +132,7 @@ export function NewCredentialForm({
       const entry = await stored()
       if (entry) onCreated(entry)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = errorText(err)
       if (alive.current && !/(^|: |Error: )sign-in cancelled$/.test(message)) setError(message)
     } finally {
       signingRef.current = false

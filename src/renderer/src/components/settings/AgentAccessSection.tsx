@@ -3,6 +3,7 @@ import type { Tree } from '../../../../shared/types'
 import { agentDef } from '../../../../shared/agents'
 import { useAgents } from '../../useAgents'
 import { AgentTag } from '../tags'
+import { errorText } from '../../errorText'
 
 // ---- Agent access (workspace-scoped): default agent + deny-list ----
 // The agents themselves stay a global registry (see `ClientsSection`); this is
@@ -25,7 +26,7 @@ export function AgentAccessSection({ tree, ws }: { tree: Tree | null; ws: string
     try {
       await window.gurt.setDefaultAgent(ws, id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -36,7 +37,7 @@ export function AgentAccessSection({ tree, ws }: { tree: Tree | null; ws: string
     try {
       await window.gurt.setDeniedAgents(ws, next)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

@@ -29,6 +29,7 @@ import { Icon, Logo } from './icons'
 import { AgentMark } from './tags'
 import { ownsEscape, useDialogFocus } from '../hooks'
 import { logErr } from '../log'
+import { errorText } from '../errorText'
 
 /** Docker Desktop takes the better part of a minute to answer, so the poll
  *  after "Start Docker Desktop" has to outlast that — and give up, rather than
@@ -167,7 +168,7 @@ export function MachineChecklist({
     } catch (e) {
       logErr('machineDoctor')(e)
       if (alive.current && mine === seq.current) {
-        setError(e instanceof Error ? e.message : String(e))
+        setError(errorText(e))
         // Never leave a row pulsing over a check that will not finish.
         setRows((prev) =>
           prev.map((r) =>
@@ -210,7 +211,7 @@ export function MachineChecklist({
     try {
       await window.gurt.machinePrepare()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
     await refresh()
   }
@@ -416,7 +417,7 @@ export function Welcome({
       onStarted(res.sessionId)
     } catch (e) {
       setToken('')
-      const message = e instanceof Error ? e.message : String(e)
+      const message = errorText(e)
       // A cancelled browser flow is a decision, not a failure — the oauth
       // modal in Settings makes the same distinction.
       if (!/cancelled/i.test(message)) setError(message)

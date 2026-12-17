@@ -16,6 +16,7 @@ import { run } from '../../async'
 import { stripProtocol } from './shared'
 import { NewCredentialForm } from './NewCredentialForm'
 import { CONTAINER_ROOT } from '../../../../shared/files'
+import { errorText } from '../../errorText'
 
 // ---- Repos — the workspace's repo identities (url + credential) ----
 
@@ -198,7 +199,7 @@ function RepoModal({
       await window.gurt.removeRepo(ws, current!.name)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -474,7 +475,7 @@ function PublishRepoModal({
         })
       )
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     } finally {
       setBusy(false)
     }

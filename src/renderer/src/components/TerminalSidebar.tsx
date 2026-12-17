@@ -16,6 +16,7 @@ import { useHotkeys } from '../useHotkeys'
 import { Icon } from './icons'
 import { logErr } from '../log'
 import { colorScheme, useColorScheme, type ColorScheme } from '../colorScheme'
+import { errorText } from '../errorText'
 
 const scopeKey = (ws: string, task: string) => JSON.stringify([ws, task])
 
@@ -76,7 +77,7 @@ function TerminalSession({ info, visible }: { info: TerminalInfo; visible: boole
       !Object.values(hotkeysRef.current).some((binding) => bindingMatchesEvent(binding, event))
     )
     const fail = (e: unknown) => {
-      if (!disposed) setError(e instanceof Error ? e.message : String(e))
+      if (!disposed) setError(errorText(e))
     }
     const apply = (event: TerminalOutput) => {
       if (event.sequence <= sequence) return
@@ -181,7 +182,7 @@ function TerminalTab({ info, active, onSelect, onError }: {
     const title = name.trim()
     if (save && title && title !== info.title)
       void window.gurt.terminalRename(info.id, title).catch((e: unknown) =>
-        onError(e instanceof Error ? e.message : String(e)))
+        onError(errorText(e)))
   }
   useLayoutEffect(() => {
     if (!editing && refocusTab.current) {
@@ -214,7 +215,7 @@ function TerminalTab({ info, active, onSelect, onError }: {
       <button className="terminal-tab-close" title="Close terminal" aria-label={`Close ${info.title}`}
         onClick={() => {
           void window.gurt.terminalClose(info.id).catch((e: unknown) =>
-            onError(e instanceof Error ? e.message : String(e)))
+            onError(errorText(e)))
         }}>
         <Icon name="x" size={12} />
       </button>
@@ -271,7 +272,7 @@ export function TerminalSidebar({
       if (!cancelled)
         setActive((prev) => ({ ...prev, [key]: prev[key] ?? session.id }))
     }).catch((e: unknown) => {
-      if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      if (!cancelled) setError(errorText(e))
     }).finally(() => { if (!cancelled) setOpening(false) })
     return () => { cancelled = true }
   }, [visible, ws, task, key, setActive])
@@ -283,7 +284,7 @@ export function TerminalSidebar({
     void window.gurt.terminalCreate(ws, task).then((session) => {
       setActive((prev) => ({ ...prev, [key]: session.id }))
     }).catch((e: unknown) => {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }).finally(() => setOpening(false))
   }
 

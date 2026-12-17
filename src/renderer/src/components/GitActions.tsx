@@ -3,6 +3,7 @@ import type { GitCommitOptions, GitPushOptions } from '../../../shared/api'
 import type { StoredProposal } from '../../../shared/types'
 import { run } from '../async'
 import { Modal } from './Modal'
+import { errorText } from '../errorText'
 
 export const commitInputId = (ws: string, task: string, repo: string): string =>
   `git-commit-${JSON.stringify([ws, task, repo])}`
@@ -87,14 +88,14 @@ export function GitCommitPanel({ ws, task, repo, local, draft, onDraft, busy, ac
       try {
         await window.gurt.changesPush(ws, task, repo, pushOptions)
       } catch (e) {
-        throw new Error(`Commit created; push failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
+        throw new Error(`Commit created; push failed: ${errorText(e)}`, { cause: e })
       }
       // Only after the push: the compare page needs the branch on the remote.
       if (then === 'pr') {
         try {
           await window.gurt.changesOpenPr(ws, task, repo)
         } catch (e) {
-          throw new Error(`Commit pushed; opening the PR failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
+          throw new Error(`Commit pushed; opening the PR failed: ${errorText(e)}`, { cause: e })
         }
       }
     })

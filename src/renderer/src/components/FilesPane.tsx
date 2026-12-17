@@ -10,6 +10,7 @@ import { isDirty, type FilesController } from '../useFiles'
 import { RowContextMenu } from './RowContextMenu'
 import { Icon } from './icons'
 import { bindingLabel } from '../../../shared/hotkeys'
+import { errorText } from '../errorText'
 
 const shortcut = (code: string) => bindingLabel({ code, mod: true, shift: false, alt: false })
 const FileEditor = lazy(() => import('./FileEditor').then((module) => ({ default: module.FileEditor })))
@@ -81,7 +82,7 @@ export function FilesPane({ controller, scope, visible }: {
       if (kind === 'definition' && result.locations.length === 1) { openLocation(result.locations[0]!); setNavigation(null) }
       else setNavigation({ kind, result })
     }).catch((error: unknown) => {
-      if (seq === navSeq.current) setNavigation({ kind, error: String(error) })
+      if (seq === navSeq.current) setNavigation({ kind, error: errorText(error) })
     })
   }, [tab, tabs, activeKey, openLocation])
 

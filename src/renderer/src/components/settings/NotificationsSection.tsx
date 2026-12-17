@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { NotificationPrefs, NotificationType } from '../../../../shared/notifications'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 // ---- Notifications — per-type on/off matrix (§4.4) ----
 
@@ -19,7 +20,7 @@ export function NotificationsSection() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    window.gurt.getNotificationPrefs().then(setPrefs).catch((e: unknown) => setError(String(e)))
+    window.gurt.getNotificationPrefs().then(setPrefs).catch((e: unknown) => setError(errorText(e)))
   }, [])
 
   const toggle = async (type: NotificationType, key: 'inApp' | 'external') => {
@@ -32,7 +33,7 @@ export function NotificationsSection() {
       await window.gurt.setNotificationPrefs(next)
     } catch (e) {
       setPrefs(prior)
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

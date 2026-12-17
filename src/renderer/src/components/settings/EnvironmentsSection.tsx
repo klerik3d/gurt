@@ -14,6 +14,7 @@ import { Icon } from '../icons'
 import { Modal } from '../Modal'
 import { run } from '../../async'
 import { stripProtocol } from './shared'
+import { errorText } from '../../errorText'
 
 // ---- Environments (#4a) — the workspace's env definitions ----
 
@@ -43,7 +44,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
     window.gurt
       .setDefaultEnv(ws ?? '', env)
       .then(() => setOperatorError(''))
-      .catch((e: unknown) => setOperatorError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setOperatorError(errorText(e)))
 
   // These maps are keyed by env *name*, which is only unique within one
   // workspace — switching workspaces must drop them, and a reply that raced
@@ -101,7 +102,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
     } catch (e) {
       setBuildErrors((prev) => ({
         ...prev,
-        [env]: e instanceof Error ? e.message : String(e)
+        [env]: errorText(e)
       }))
     } finally {
       setBuilding((prev) => {
@@ -153,7 +154,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
                   setBaseDraft(v)
                   setOperatorError('')
                 })
-                .catch((e: unknown) => setOperatorError(e instanceof Error ? e.message : String(e)))
+                .catch((e: unknown) => setOperatorError(errorText(e)))
             }
           >
             save
@@ -169,7 +170,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
                     setBaseDraft(DEFAULT_BASE_IMAGE)
                   })
                   .catch((e: unknown) =>
-                    setOperatorError(e instanceof Error ? e.message : String(e))
+                    setOperatorError(errorText(e))
                   )
               }
             >
@@ -362,7 +363,7 @@ function EnvModal({
         setDockerfileMsg(`${found.length} candidates — pick one below`)
       }
     } catch (e) {
-      setDockerfileMsg(e instanceof Error ? e.message : String(e))
+      setDockerfileMsg(errorText(e))
     } finally {
       setDetectingDockerfiles(false)
     }
@@ -374,7 +375,7 @@ function EnvModal({
       await (editing ? window.gurt.updateEnv(ws, draft) : window.gurt.addEnv(ws, draft))
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -391,7 +392,7 @@ function EnvModal({
       await window.gurt.removeEnv(ws, initial!.name)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
