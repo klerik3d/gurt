@@ -3,6 +3,7 @@ import type { EditorState } from '@codemirror/state'
 import { fileKey, imageType, type FileLocation, type ScopeFile } from '../../shared/files'
 import { confirmDialog } from './dialog'
 import { readPreference, usePreference, z } from './persisted'
+import { errorText } from './errorText'
 
 const fileSchema = z.object({ ws: z.string(), task: z.string(), path: z.string() })
 const scopeKey = (file: { ws: string; task: string }): string => JSON.stringify([file.ws, file.task])
@@ -34,7 +35,6 @@ export interface EditorMemory {
 
 export const isDirty = (tab: FileTab): boolean => tab.content !== tab.saved
 const emptyTab = (file: ScopeFile): FileTab => ({ file, content: '', saved: '', version: '', loading: true, saving: false, error: '', generation: 0, image: '' })
-const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 /** Buffers and editor history outlive mode, workspace and scope switches. Only
  * file identities are persisted — source code never goes into localStorage. */
@@ -77,7 +77,7 @@ export function useFiles(scope: { ws: string; task: string } | null, onSaved: (w
         ...tab, content: doc.content, saved: doc.content, version: doc.version, error: '', loading: false, generation: tab.generation + 1
       } : tab))
     } catch (e) {
-      if (loading.current.get(key) === token) patch(key, { loading: false, error: message(e) })
+      if (loading.current.get(key) === token) patch(key, { loading: false, error: errorText(e) })
     } finally { if (loading.current.get(key) === token) loading.current.delete(key) }
   }, [mutate, patch])
 
@@ -125,7 +125,7 @@ export function useFiles(scope: { ws: string; task: string } | null, onSaved: (w
       // Further edits while saving remain dirty against the content just saved.
       patch(key, { saved: saved.content, version: saved.version, saving: false })
       onSaved(tab.file.ws, tab.file.task)
-    } catch (e) { patch(key, { saving: false, error: message(e) }) }
+    } catch (e) { patch(key, { saving: false, error: errorText(e) }) }
   }, [patch, onSaved])
 
   const reload = useCallback(async (key: string) => {
@@ -155,7 +155,7 @@ export function useFiles(scope: { ws: string; task: string } | null, onSaved: (w
       if (!current || current.version !== tab.version || current.loading || current.saving || isDirty(current) || current.version === doc.version) return
       editors.current.delete(key)
       patch(key, { content: doc.content, saved: doc.content, version: doc.version, error: '', generation: current.generation + 1 })
-    } catch (e) { patch(key, { error: message(e) }) }
+    } catch (e) { patch(key, { error: errorText(e) }) }
   }, [patch])
 
   useEffect(() => {

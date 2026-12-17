@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ArchiveSettings } from '../../../../shared/archive'
+import { errorText } from '../../errorText'
 
 export function ArchiveSection() {
   const [settings, setSettings] = useState<ArchiveSettings | null>(null)
@@ -8,7 +9,7 @@ export function ArchiveSection() {
   const [result, setResult] = useState('')
   const pendingSave = useRef(Promise.resolve())
   useEffect(() => {
-    void window.gurt.getArchiveSettings().then(setSettings).catch((e: unknown) => setError(String(e)))
+    void window.gurt.getArchiveSettings().then(setSettings).catch((e: unknown) => setError(errorText(e)))
   }, [])
   const save = async (patch: Partial<ArchiveSettings>): Promise<void> => {
     if (!settings) return
@@ -17,7 +18,7 @@ export function ArchiveSection() {
     setResult('')
     const operation = pendingSave.current.catch(() => {}).then(() => window.gurt.setArchiveSettings(next))
     pendingSave.current = operation
-    try { await operation } catch (e) { setError(String(e)) }
+    try { await operation } catch (e) { setError(errorText(e)) }
   }
   const runNow = async (): Promise<void> => {
     setBusy(true)
@@ -30,7 +31,7 @@ export function ArchiveSection() {
         ? `Done. Archived: ${r.archived}. Deleted: ${r.deleted}.`
         : 'Check complete. No scopes or archives match the enabled rules.')
       if (r.errors.length) setError(r.errors.join('\n'))
-    } catch (e) { setResult(''); setError(String(e)) } finally { setBusy(false) }
+    } catch (e) { setResult(''); setError(errorText(e)) } finally { setBusy(false) }
   }
   return <>
     <div className="set-head"><div className="set-title-wrap">

@@ -40,6 +40,7 @@ import { confirmDialog } from '../../dialog'
 import { Icon, InfoDot } from '../icons'
 import { Modal } from '../Modal'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 // ---- MCP servers (docs/requirements-mcp-proxy.md §3, §11 ·
 //      docs/requirements-mcp-stdio.md §3, §5, §8.2) ----
@@ -83,7 +84,7 @@ export function McpServersSection({ ws }: { ws: string | null }) {
     window.gurt
       .getMcpServers(ws)
       .then(setServers)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setError(errorText(e)))
   }, [ws])
 
   // Mutations elsewhere (another window, a workspace switch) announce over
@@ -530,7 +531,7 @@ function McpServerModal({
         return at < 0 ? [...prev, link] : prev.map((h, i) => (i === at ? link : h))
       })
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
+      const message = errorText(e)
       // Cancelled by the user (Cancel, or closing the editor) — not an error.
       // Matched on the flow's own whole sentence at the end of the message (the
       // IPC layer prefixes it), so a provider's error that merely mentions
@@ -755,7 +756,7 @@ function McpServerModal({
       await dropMinted(mcpCredentialIds(saved))
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -781,7 +782,7 @@ function McpServerModal({
     } catch (e) {
       // The probe answers rather than throws, so this is the call itself
       // failing — shown in the same place, so the button always resolves.
-      setProbed({ key, result: { ok: false, kind, error: e instanceof Error ? e.message : String(e) } })
+      setProbed({ key, result: { ok: false, kind, error: errorText(e) } })
     } finally {
       setProbing(false)
     }
@@ -796,7 +797,7 @@ function McpServerModal({
       await window.gurt.reinstallMcpServer(ws, initial!.id)
       setNote('will be installed again the next time a session starts it')
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -813,7 +814,7 @@ function McpServerModal({
       await window.gurt.removeMcpServer(ws, initial!.id)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

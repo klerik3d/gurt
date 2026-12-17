@@ -98,7 +98,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
       loading.current.add(key)
       window.gurt.listTaskFiles(workspace, task, path).then(
         (entries) => { if (revision === generation.current) setFolders((prev) => ({ ...prev, [key]: { entries } })) },
-        (error: unknown) => { if (revision === generation.current) setFolders((prev) => ({ ...prev, [key]: { error: String(error) } })) }
+        (error: unknown) => { if (revision === generation.current) setFolders((prev) => ({ ...prev, [key]: { error: errorText(error) } })) }
       ).finally(() => loading.current.delete(key))
     }
   }, [openFolders, folders, ws, tasks, revision])
@@ -197,7 +197,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
         generation.current++; loading.current.clear(); setFolders({}); setRevision(generation.current)
       }
       setMenu(null)
-    } catch (e) { setActionError(String(e)) } finally { setBusy(false) }
+    } catch (e) { setActionError(errorText(e)) } finally { setBusy(false) }
   }
 
   const anchor = useScopeAnchor(treeRef, name, activeTask, 'files')

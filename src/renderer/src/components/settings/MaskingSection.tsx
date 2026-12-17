@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/pii'
 import { run } from '../../async'
 import { CredentialPick } from './shared'
+import { errorText } from '../../errorText'
 
 // ---- Masking — the PII/secret layer's global switch (docs/requirements-pii-mask.md §5.1) ----
 
@@ -50,7 +51,7 @@ export function MaskingSection() {
   const [testError, setTestError] = useState('')
 
   useEffect(() => {
-    window.gurt.getPiiStatus().then(setStatus).catch((e) => setError(String(e)))
+    window.gurt.getPiiStatus().then(setStatus).catch((e) => setError(errorText(e)))
     window.gurt.getCredentials().then((f) => setCredentials(f.credentials)).catch(() => {})
   }, [])
 
@@ -86,7 +87,7 @@ export function MaskingSection() {
     try {
       setStatus(await window.gurt.setPiiSettings({ ...settings, ...patch }))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     } finally {
       setBusy(null)
     }
@@ -98,7 +99,7 @@ export function MaskingSection() {
     try {
       setStatus(await window.gurt.refreshPiiSource(sourceId))
     } catch (e) {
-      setError(`could not fetch patterns: ${e instanceof Error ? e.message : String(e)}`)
+      setError(`could not fetch patterns: ${errorText(e)}`)
     } finally {
       setBusy(null)
     }
@@ -108,7 +109,7 @@ export function MaskingSection() {
     setError('')
     setAnalyzer((a) => (a ? { ...a, state: 'starting', detail: undefined } : a))
     // Resolves only once the sidecar is up (or failed); the poll shows progress meanwhile.
-    await window.gurt.restartPiiAnalyzer().catch((e) => setError(String(e)))
+    await window.gurt.restartPiiAnalyzer().catch((e) => setError(errorText(e)))
     probe()
   }
 
@@ -118,7 +119,7 @@ export function MaskingSection() {
     try {
       setResult(await window.gurt.testPii(sample))
     } catch (e) {
-      setTestError(e instanceof Error ? e.message : String(e))
+      setTestError(errorText(e))
     }
   }
 

@@ -22,6 +22,7 @@ import { AgentTag } from '../tags'
 import { run } from '../../async'
 import { CredentialPick } from './shared'
 import type { NewCredentialSpec } from './NewCredentialForm'
+import { errorText } from '../../errorText'
 
 // ---- Clients (#4c) — agent instances ----
 
@@ -75,7 +76,7 @@ export function ClientsSection() {
   const cardRef = useRef<HTMLDivElement>(null)
 
   const load = () => {
-    window.gurt.getAgents().then(setAgents).catch((e: unknown) => setError(String(e)))
+    window.gurt.getAgents().then(setAgents).catch((e: unknown) => setError(errorText(e)))
     window.gurt.getCredentials().then((f) => setCredentials(f.credentials)).catch(() => {})
   }
   useEffect(load, [])
@@ -152,7 +153,7 @@ export function ClientsSection() {
         delete inst.config
       }
     } catch (e) {
-      setError(`Invalid config: ${String(e)}`)
+      setError(`Invalid config: ${errorText(e)}`)
       return
     }
     const out: AgentsFile = {}
@@ -171,7 +172,7 @@ export function ClientsSection() {
       setOpen(null)
       setDraft(null)
     } catch (e) {
-      setError(String(e))
+      setError(errorText(e))
     }
   }
 
@@ -197,7 +198,7 @@ export function ClientsSection() {
         focus.carry(ADD_FOCUS, cardRef.current)
       }
     } catch (e) {
-      setError(String(e))
+      setError(errorText(e))
     }
   }
 

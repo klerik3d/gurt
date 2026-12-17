@@ -180,7 +180,7 @@ export function Sidebar({
       loadingGroups.current.add(key)
       window.gurt.getDiffFiles(workspace, task, repo, target).then(
         (files) => setGroupFiles((prev) => ({ ...prev, [key]: { files } })),
-        (error: unknown) => setGroupFiles((prev) => ({ ...prev, [key]: { error: String(error) } }))
+        (error: unknown) => setGroupFiles((prev) => ({ ...prev, [key]: { error: errorText(error) } }))
       ).finally(() => loadingGroups.current.delete(key))
     }
   }, [openGroups, groupFiles])
@@ -798,7 +798,7 @@ export function Sidebar({
                 try {
                   await Promise.all(tasks.map((t) => onRefreshChanges(wsName, t.name)))
                 } catch (e) {
-                  setRefreshError(String(e))
+                  setRefreshError(errorText(e))
                 } finally {
                   setRefreshing(false)
                 }
@@ -1121,7 +1121,7 @@ export function DeleteWorkspaceModal({
       onDeleted()
     } catch (e) {
       setBusy(false)
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

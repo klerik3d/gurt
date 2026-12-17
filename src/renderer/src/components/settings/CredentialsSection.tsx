@@ -14,6 +14,7 @@ import { useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 // ---- Credentials (#4d) ----
 
@@ -79,7 +80,7 @@ export function CredentialsSection() {
         setEntries(f.credentials)
         setPlaintext(!!f.plaintext)
       })
-      .catch((e: unknown) => setError(String(e)))
+      .catch((e: unknown) => setError(errorText(e)))
   }, [])
 
   useEffect(() => {
@@ -172,7 +173,7 @@ export function CredentialsSection() {
       setOpen(null)
       setDraft(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -212,7 +213,7 @@ export function CredentialsSection() {
         setDraft({ ...stored, data })
       }
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
+      const message = errorText(e)
       // Cancelled by the user (the Cancel button, or a restart) — not an error.
       if (!message.includes('cancelled')) setError(message)
     } finally {
@@ -245,7 +246,7 @@ export function CredentialsSection() {
         setDraft(null)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

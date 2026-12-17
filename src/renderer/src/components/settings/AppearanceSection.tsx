@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from 'react'
 import type { Appearance, TextSize, ThemeMode } from '../../../../shared/appearance'
 import { ChoiceGroup, type Choice } from '../ChoiceGroup'
 import { logErr } from '../../log'
+import { errorText } from '../../errorText'
 
 const THEME_CHOICES: readonly Choice<ThemeMode>[] = [
   { value: 'system', text: 'Auto', title: 'Follow the operating system’s light/dark setting' },
@@ -31,7 +32,7 @@ export function AppearanceSection(): JSX.Element {
     setError('')
     window.gurt.setAppearance(next).catch((e: unknown) => {
       setAppearance(prior)
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     })
   }
   return (

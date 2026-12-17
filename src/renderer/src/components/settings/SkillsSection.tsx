@@ -9,6 +9,7 @@ import {
 import { confirmDialog } from '../../dialog'
 import { Modal } from '../Modal'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 /**
  * The workspace's skill registry (docs/requirements-skills.md §7).
@@ -34,7 +35,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
     window.gurt
       .getSkills(ws)
       .then(setSkills)
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setError(errorText(e)))
   }, [ws])
 
   // Every registry write announces itself on tree.changed (ipc.ts), the same
@@ -53,7 +54,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
     try {
       await window.gurt.setDefaultSkills(ws, next)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -175,7 +176,7 @@ function SkillModal({
         setDoc(text)
         setLoaded(true)
       })
-      .catch((e: unknown) => live && setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => live && setError(errorText(e)))
     return () => {
       live = false
     }
@@ -196,7 +197,7 @@ function SkillModal({
         : window.gurt.addSkill(ws, clean, doc))
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 
@@ -223,7 +224,7 @@ function SkillModal({
       await window.gurt.removeSkill(ws, initial!.name)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
 

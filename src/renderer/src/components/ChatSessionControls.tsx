@@ -4,6 +4,7 @@ import type { BackgroundTask, McpSelection, SessionInfo, SessionSnapshot } from 
 import { useOutsideClose } from '../hooks'
 import { useMcpEntries } from '../useMcp'
 import { InfoDot } from './icons'
+import { errorText } from '../errorText'
 
 function HeaderPanel({ label, children }: { label: string; children: ReactNode }) {
   const [open, setOpen] = useState(false)
@@ -33,7 +34,7 @@ export function LiveMcp({ info, live }: { info: SessionInfo; live: NonNullable<S
     try {
       await window.gurt.sessionSetLiveMcp(info.id, next)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     } finally {
       setApplying(false)
     }
@@ -91,7 +92,7 @@ export function BackgroundTasks({ sessionId, tasks }: { sessionId: string; tasks
     try {
       await window.gurt.sessionStopBackgroundTask(sessionId, kind, id)
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     } finally {
       setPending((items) => items.filter((item) => item !== key))
     }

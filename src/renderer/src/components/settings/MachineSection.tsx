@@ -16,6 +16,7 @@ import {
 } from '../../../../shared/resources'
 import { MachineChecklist } from '../Welcome'
 import { run } from '../../async'
+import { errorText } from '../../errorText'
 
 /** The checklist's permanent home — the same component the welcome screen
  *  embeds, so a machine that lost Docker after setup does not need an empty
@@ -41,7 +42,7 @@ export function MachineSection(): JSX.Element {
         setMode(next)
         setModeError('')
       })
-      .catch((e: unknown) => setModeError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setModeError(errorText(e)))
   // A fragment, like every other section: `.set-head` and `.set-list` carry
   // this page's own horizontal padding, and a wrapper between them and
   // `.set-content` is what knocks it out of alignment.
@@ -101,7 +102,7 @@ export function DockerCleanupSection(): JSX.Element {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
-    window.gurt.getGcSettings().then(setSettings).catch((e: unknown) => setError(String(e)))
+    window.gurt.getGcSettings().then(setSettings).catch((e: unknown) => setError(errorText(e)))
   }, [])
 
   const save = async (patch: Partial<GcSettings>) => {
@@ -114,7 +115,7 @@ export function DockerCleanupSection(): JSX.Element {
       await window.gurt.setGcSettings(next)
     } catch (e) {
       setSettings(prior)
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
   const cleanNow = async () => {
@@ -123,7 +124,7 @@ export function DockerCleanupSection(): JSX.Element {
     try {
       setResult(await window.gurt.gcRunNow())
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     } finally {
       setBusy(false)
     }
@@ -259,7 +260,7 @@ export function MachineResourcesSection(): JSX.Element {
   const [snap, setSnap] = useState<ResourceSnapshot | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
-    window.gurt.getResourceSettings().then(setSettings).catch((e: unknown) => setError(String(e)))
+    window.gurt.getResourceSettings().then(setSettings).catch((e: unknown) => setError(errorText(e)))
     let live = true
     const load = (): void => {
       window.gurt.resourceSnapshot().then((s) => live && setSnap(s)).catch(logErr('resourceSnapshot'))
@@ -281,7 +282,7 @@ export function MachineResourcesSection(): JSX.Element {
       await window.gurt.setResourceSettings(next)
     } catch (e) {
       setSettings(prior)
-      setError(e instanceof Error ? e.message : String(e))
+      setError(errorText(e))
     }
   }
   const numField = (
