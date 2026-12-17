@@ -11,6 +11,7 @@ import {
 } from '../../../shared/watchers'
 import { LabelTag } from './tags'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { logErr } from '../log'
 import { run } from '../async'
 import { ConfigTab } from './ConfigTab'
@@ -110,7 +111,7 @@ export function WatcherPane({
   const wake = info?.wake
   const watch = w?.watch
 
-  const guard = (p: Promise<unknown>): void => void p.catch((e: unknown) => alertDialog(String(e)))
+  const guard = (p: Promise<unknown>): void => void p.catch((e: unknown) => alertDialog(errorText(e)))
   const update = (patch: Partial<WatcherConfig>): void => guard(window.gurt.watcherUpdate(ws, name, patch))
   const commitNumber = (key: NumberKey): void => {
     const n = Number(numbers[key])

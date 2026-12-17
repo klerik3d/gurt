@@ -8,6 +8,7 @@ import { FindingRef, FindingText } from './FindingPopup'
 import { useRpmHostOptional, type RpmHost } from './host'
 import { markFiles, STATUS_BUTTON } from './labels'
 import { CheckBlock } from './CheckView'
+import { errorText } from './errorText'
 
 const fromLabel = (l: Line): string => (l.from === 'reviewer' && l.review !== undefined ? `reviewer R${l.review}` : l.from)
 const toLabel = (l: Line): string =>
@@ -189,7 +190,7 @@ function CheckLine({ line, check, host }: { line: Line; check: NonNullable<Line[
       return
     host.api.rpmCommand(line.executor, cmd).then(
       () => setError(''),
-      (e: unknown) => setError(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
+      (e: unknown) => setError(errorText(e))
     )
   }
   const actions =

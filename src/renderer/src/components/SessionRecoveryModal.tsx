@@ -3,6 +3,7 @@ import type { InterruptedSession } from '../../../shared/types'
 import { run } from '../async'
 import { Icon } from './icons'
 import { Modal } from './Modal'
+import { errorText } from '../errorText'
 
 export function SessionRecoveryModal({ sessions, onResumed, onClose }: {
   sessions: InterruptedSession[]
@@ -30,8 +31,7 @@ export function SessionRecoveryModal({ sessions, onResumed, onClose }: {
       }
       onClose()
     } catch (e) {
-      const detail = (e instanceof Error ? e.message : String(e))
-        .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+      const detail = errorText(e)
       setError(`Could not resume “${current?.title ?? 'session'}”${current ? ` (${current.workspace} / ${current.task})` : ''}. ${detail}`)
     } finally {
       setResuming(null)

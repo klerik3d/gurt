@@ -36,6 +36,7 @@ import { NetworkPicker } from './Network'
 import { PickerField } from './PickerField'
 import { useOutsideClose } from '../hooks'
 import { alertDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { AgentIcon, Icon, Dot, InfoDot } from './icons'
 import {
   AgentMark,
@@ -973,7 +974,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           <button
             type="button"
             className="btn btn-sm"
-            onClick={run(() => window.gurt.sessionCancelQueue(info.id).catch((e: unknown) => alertDialog(String(e))))}
+            onClick={run(() => window.gurt.sessionCancelQueue(info.id).catch((e: unknown) => alertDialog(errorText(e))))}
           >
             Back to draft to edit
           </button>
@@ -1015,9 +1016,9 @@ function LiveHarness({
   configValues?: Record<string, string | boolean> | undefined
 }) {
   const setMode = (id: string) =>
-    window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(String(e)))
+    window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(errorText(e)))
   const setConfig = (opt: SessionConfigOption, value: string | boolean) =>
-    window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(String(e)))
+    window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(errorText(e)))
   const cfg = withPickedValues(shownConfigOptions(configOptions, modeless, kind), configValues, kind)
   const view = agentOptionView(kind)
   const sectionTitle = (o: SessionConfigOption) =>

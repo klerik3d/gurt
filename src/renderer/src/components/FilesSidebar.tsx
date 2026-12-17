@@ -21,6 +21,7 @@ import { confirmDialog } from '../dialog'
 import type { FilesController } from '../useFiles'
 import { FileTreeRow } from './FileTreeRow'
 import { showToast } from '../toast'
+import { errorText } from '../errorText'
 
 interface FolderState { entries?: FileEntry[]; error?: string }
 interface TreeRow { task: string; path: string; name: string; kind: 'scope' | FileEntry['kind']; depth: number }
@@ -169,7 +170,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
       setExpanded((prev) => [...new Set([...prev, key])])
       generation.current++; loading.current.clear(); setFolders({}); setRevision(generation.current)
       if (created[0]) setCursor(folderKey(name, row.task, created[0]))
-    } catch (e) { showToast(String(e).replace(/^Error: (Error invoking remote method '[^']*': )?/, '')) }
+    } catch (e) { showToast(errorText(e)) }
   }
   const action = async (kind: 'rename' | 'delete' | 'relative' | 'absolute' | 'copy' | 'paste') => {
     if (!menu || busy) return
@@ -230,7 +231,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
       if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && row) { const rect = treeRef.current?.querySelector('.cursor')?.getBoundingClientRect(); event.preventDefault(); openMenu(row, rect?.left ?? 0, rect?.bottom ?? 0); return }
       // Mod+C / Mod+V are system shortcuts in RESERVED_COMBOS (shared/hotkeys.ts): Settings refuses them as remaps.
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && row && row.kind !== 'scope') {
-        if (event.key === 'c') { event.preventDefault(); void copyRow(row).catch((error: unknown) => showToast(String(error))); return }
+        if (event.key === 'c') { event.preventDefault(); void copyRow(row).catch((error: unknown) => showToast(errorText(error))); return }
         if (event.key === 'v') { event.preventDefault(); void pasteInto(row); return }
       }
       if (event.key === 'ArrowDown') next = rows[Math.min(at + 1, rows.length - 1)]
