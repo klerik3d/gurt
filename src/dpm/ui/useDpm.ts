@@ -5,12 +5,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { defaultDpmConfig, effectiveConfig, type DeliveryView, type DpmConfig, type QueueView } from '../core'
 import type { ChangedFile, DiffTarget } from '../../shared/types'
 import { useDpmHost, useDpmHostOptional } from './host'
-
-const message = (e: unknown): string =>
-  e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)
+import { errorText } from './errorText'
 
 /** `errorText` for the components: an IPC error without Electron's prefix. */
-export const errorText = message
+export { errorText }
 
 export interface Keyed<T> {
   key: string
@@ -46,7 +44,7 @@ function useRead<T>(
         (e: unknown) => {
           // A failed re-read keeps what this key showed; a failed first read of a new key shows nothing, never the
           // value of the key before it (review F9: workspace A's queue under B's name).
-          if (live && mine === seq) setData((d) => failedRead(d, key, empty, message(e)))
+          if (live && mine === seq) setData((d) => failedRead(d, key, empty, errorText(e)))
         }
       )
     }

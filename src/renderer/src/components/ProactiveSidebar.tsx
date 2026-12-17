@@ -7,6 +7,7 @@ import { LabelTag } from './tags'
 import { RenameInput, scopeNamesOf } from './Sidebar'
 import { scopeNameInput } from '../../../shared/scopeName'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { RowContextMenu } from './RowContextMenu'
 import { run } from '../async'
 
@@ -101,7 +102,7 @@ export function ProactiveSidebar({
       await window.gurt.renameTask(ws, cur.name, rename.name)
       onRenamed(rename.name)
     } catch (e) {
-      await alertDialog(e instanceof Error ? e.message : String(e))
+      await alertDialog(errorText(e))
     }
   }
   const [ctx, setCtx] = useState<{ agent: ProactiveAgentView; x: number; y: number } | null>(null)

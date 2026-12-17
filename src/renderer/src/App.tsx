@@ -59,6 +59,7 @@ import { useRpmOverview } from './useRpmOverview'
 import { useDpmOverview } from './useDpmOverview'
 import { useAgents } from './useAgents'
 import { DialogHost, alertDialog, confirmDialog } from './dialog'
+import { errorText } from './errorText'
 import { ToastHost } from './components/ToastHost'
 import { ArchiveProgress } from './components/ArchiveProgress'
 import { logErr } from './log'
@@ -674,7 +675,7 @@ export function App() {
           { internal: true }
         )
         .then((s) => selectSession(s.id))
-        .catch((e: unknown) => alertDialog(e instanceof Error ? e.message : String(e)))
+        .catch((e: unknown) => alertDialog(errorText(e)))
     },
     [selectSession]
   )
@@ -1742,7 +1743,7 @@ export function App() {
               setNewTask(null)
               selectTask(newTask, name)
             } catch (e) {
-              void alertDialog(e instanceof Error ? e.message : String(e))
+              void alertDialog(errorText(e))
             }
           })}
         />
@@ -1758,7 +1759,7 @@ export function App() {
               setNewWatcher(false)
               setWatcherName(name)
             } catch (e) {
-              void alertDialog(e instanceof Error ? e.message : String(e))
+              void alertDialog(errorText(e))
             }
           })}
         />
@@ -1774,7 +1775,7 @@ export function App() {
               setNewProactive(false)
               setProactiveAgent(name)
             } catch (e) {
-              void alertDialog(e instanceof Error ? e.message : String(e))
+              void alertDialog(errorText(e))
             }
           })}
         />
@@ -1790,7 +1791,7 @@ export function App() {
               setNewWorkspace(false)
               setCurWs(name)
             } catch (e) {
-              void alertDialog(e instanceof Error ? e.message : String(e))
+              void alertDialog(errorText(e))
             }
           })}
         />

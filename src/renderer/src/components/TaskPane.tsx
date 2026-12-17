@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type JSX } from 'react'
 import type { Tree } from '../../../shared/types'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { useOutsideClose } from '../hooks'
 import { containerDot } from '../status'
 import { Icon, Dot } from './icons'
@@ -39,7 +40,7 @@ export function TaskPane({
     const n = capInput.trim() === '' ? undefined : Number(capInput)
     window.gurt
       .setTaskMaxConcurrentSessions(ws, task, n !== undefined && n > 0 ? Math.floor(n) : undefined)
-      .catch((e: unknown) => alertDialog(String(e)))
+      .catch((e: unknown) => alertDialog(errorText(e)))
   }
 
   const queued = taskData.sessions
@@ -124,7 +125,7 @@ export function TaskPane({
                   <ContainerActionsMenu
                     canStop={c.status !== 'stopped' && c.status !== 'error'}
                     onStop={run(() =>
-                      window.gurt.stopContainer(s.id).catch((e: unknown) => alertDialog(String(e)))
+                      window.gurt.stopContainer(s.id).catch((e: unknown) => alertDialog(errorText(e)))
                     )}
                     onDelete={run(async () => {
                       if (
@@ -133,7 +134,7 @@ export function TaskPane({
                           { title: 'Delete container', confirmText: 'Delete', danger: true }
                         )
                       )
-                        window.gurt.releaseContainer(s.id).catch((e: unknown) => alertDialog(String(e)))
+                        window.gurt.releaseContainer(s.id).catch((e: unknown) => alertDialog(errorText(e)))
                     })}
                   />
                 </div>
@@ -190,7 +191,7 @@ export function TaskPane({
               <span className="spacer" />
               {s.state === 'queued' ? <button
                 className="btn btn-xs"
-                onClick={run(() => window.gurt.sessionCancelQueue(s.id).catch((e: unknown) => alertDialog(String(e))))}
+                onClick={run(() => window.gurt.sessionCancelQueue(s.id).catch((e: unknown) => alertDialog(errorText(e))))}
               >
                 Cancel
               </button> : <button className="btn btn-xs" onClick={() => onSelectSession(s.id)}>Open messages</button>}
