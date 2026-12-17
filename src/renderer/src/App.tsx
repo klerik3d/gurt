@@ -116,7 +116,7 @@ function queuePositions(tree: Tree | null): Record<string, number> {
   return map
 }
 
-export default function App() {
+export function App() {
   const [tree, setTree] = useState<Tree | null>(null)
   const scopeList = useScopeList()
   const seenMarks = useSeen()
