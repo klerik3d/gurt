@@ -27,6 +27,7 @@ import { useHotkeys } from '../useHotkeys'
 import { useOutsideClose } from '../hooks'
 import { alertDialog, confirmDialog } from '../dialog'
 import { showToast } from '../toast'
+import { errorText } from '../errorText'
 import { GitCommitPanel, type CommitDraft } from './GitActions'
 import { sessionDot } from '../status'
 import { markUnread } from '../reviewed'
@@ -260,7 +261,7 @@ export function Sidebar({
       ? `Scope "${taskName}" has uncommitted changes in: ${dirty.join(', ')}. Delete anyway and permanently lose them, along with all environments and sessions?`
       : `Delete scope "${taskName}" with all its environments, clones and sessions?`
     if (await confirmDialog(warning, { title: 'Delete scope', confirmText: 'Delete', danger: true }))
-      window.gurt.removeTask(ws, taskName).catch((e: unknown) => alertDialog(String(e)))
+      window.gurt.removeTask(ws, taskName).catch((e: unknown) => alertDialog(errorText(e)))
   }
 
   /** Resolves true once the delete has been confirmed and sent. */
@@ -429,7 +430,7 @@ export function Sidebar({
       await window.gurt.createTask(ws, name)
       onSelectTask(ws, name)
     } catch (e) {
-      await alertDialog(e instanceof Error ? e.message : String(e))
+      await alertDialog(errorText(e))
     }
   }
 
@@ -547,13 +548,13 @@ export function Sidebar({
       await fn()
       return true
     } catch (e) {
-      showToast(`${repo}: ${e instanceof Error ? e.message : String(e)}`)
+      showToast(`${repo}: ${errorText(e)}`)
       return false
     } finally {
       try {
         await onRefreshChanges(workspace, task)
       } catch (e) {
-        showToast(`${repo}: ${String(e)}`)
+        showToast(`${repo}: ${errorText(e)}`)
       }
       inFlightRepos.current.delete(key)
       setBusyRepos((prev) => { const next = new Set(prev); next.delete(key); return next })
@@ -639,7 +640,7 @@ export function Sidebar({
         await window.gurt.renameSession(r.id, name)
       }
     } catch (e) {
-      await alertDialog(e instanceof Error ? e.message : String(e))
+      await alertDialog(errorText(e))
     }
   }
 

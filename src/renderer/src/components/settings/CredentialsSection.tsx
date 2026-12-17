@@ -149,7 +149,7 @@ export function CredentialsSection() {
       // the user could type, so the required check skips them: saving a
       // not-yet-signed-in entry is legal, it just blocks at resolve time.
       const missing = (kindDef(draft.kind)?.fields ?? []).find(
-        (f) => f.secret && !f.hidden && !(draft.data[f.key] ?? '').trim()
+        (f) => f.secret && !f.hidden && !f.optional && !(draft.data[f.key] ?? '').trim()
       )
       if (missing) {
         setError(`${missing.label} must not be empty`)

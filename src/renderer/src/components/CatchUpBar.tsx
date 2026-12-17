@@ -5,9 +5,7 @@
 // and gone once the run (or delivery) has taken the change.
 import { useEffect, useState } from 'react'
 import type { CatchUpState } from '../../../shared/api'
-
-const errText = (e: unknown): string =>
-  e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)
+import { errorText } from '../errorText'
 
 /** What the bar says for each state (exported for the tests). */
 function catchUpText(s: CatchUpState): string {
@@ -55,7 +53,7 @@ export function CatchUpBar({ session }: { session: string }) {
         setRunning(false)
       },
       (e: unknown) => {
-        setError(errText(e))
+        setError(errorText(e))
         setRunning(false)
       }
     )

@@ -21,6 +21,7 @@ import { AgentIcon, Icon } from '../icons'
 import { AgentTag } from '../tags'
 import { run } from '../../async'
 import { CredentialPick } from './shared'
+import type { NewCredentialSpec } from './NewCredentialForm'
 
 // ---- Clients (#4c) — agent instances ----
 
@@ -295,10 +296,9 @@ export function ClientsSection() {
                       tokens={tokens}
                       value={draft.credentialId}
                       onPick={(credentialId) => setDraft({ ...draft, credentialId })}
+                      create={agentCredentialSpec(draft.kind, draft.label)}
+                      onCreated={(entry) => setCredentials((prev) => [...prev, entry])}
                     />
-                    {tokens.length === 0 && (
-                      <div className="fld-hint">no agent tokens yet — add one in Credentials</div>
-                    )}
                     {(() => {
                       // What this credential cannot do with this kind — e.g.
                       // claude.ai connectors with a setup-token.
@@ -415,6 +415,16 @@ export function ClientsSection() {
       </div>
     </>
   )
+}
+
+/** What "+ New credential" offers for an agent of `kind`: the kind's own
+ *  sign-in when its CLI has one, and a pasted key either way. */
+function agentCredentialSpec(kind: string, label: string): NewCredentialSpec {
+  const def = agentDef(kind)
+  const name = label.trim() || def?.label || kind
+  return def?.oauthProvider
+    ? { kinds: ['oauth', 'agent-token'], label: name, data: { providerId: def.oauthProvider } }
+    : { kinds: ['agent-token'], label: `${name} key` }
 }
 
 /** Provider combobox with search (#4c): field row → filterable menu of the

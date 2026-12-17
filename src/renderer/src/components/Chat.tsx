@@ -32,6 +32,7 @@ import { agentKind, useAgents } from '../useAgents'
 import { useMcpFailures } from '../useMcp'
 import { usePiiEntries, usePiiPlan, usePiiStatus, usePiiView, type PiiView } from '../usePii'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { createLogger, logErr } from '../log'
 import { Icon, Dot, InfoDot } from './icons'
 import { McpFailBanner } from './tags'
@@ -486,14 +487,14 @@ export function Chat({
       const { text } = await window.gurt.sessionRewind(sessionId, entryId)
       setRestore({ text, context: [], at: Date.now() })
     } catch (e) {
-      await alertDialog(e instanceof Error ? e.message : String(e))
+      await alertDialog(errorText(e))
     }
   }
   const branchAt = async (entryId: number) => {
     try {
       onSelect((await window.gurt.sessionBranch(sessionId, entryId)).id)
     } catch (e) {
-      await alertDialog(e instanceof Error ? e.message : String(e))
+      await alertDialog(errorText(e))
     }
   }
 
@@ -1821,9 +1822,9 @@ function GearPopup({
   configValues?: Record<string, string | boolean> | undefined
 }) {
   const setMode = (id: string) =>
-    window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(String(e)))
+    window.gurt.sessionSetMode(sessionId, id).catch((e: unknown) => alertDialog(errorText(e)))
   const setConfig = (opt: SessionConfigOption, value: string | boolean) =>
-    window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(String(e)))
+    window.gurt.sessionSetConfigOption(sessionId, opt.id, value).catch((e: unknown) => alertDialog(errorText(e)))
 
   // Kind-specific presentation quirks (which chips, what's active) live behind
   // the view — this component renders whatever it hands back.

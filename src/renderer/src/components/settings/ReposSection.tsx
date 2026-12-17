@@ -14,6 +14,7 @@ import { Modal } from '../Modal'
 import { saveRepo } from './repoSave'
 import { run } from '../../async'
 import { stripProtocol } from './shared'
+import { NewCredentialForm } from './NewCredentialForm'
 import { CONTAINER_ROOT } from '../../../../shared/files'
 
 // ---- Repos — the workspace's repo identities (url + credential) ----
@@ -95,6 +96,9 @@ function RepoModal({
   const [credentialId, setCredentialId] = useState(initial?.credentialId ?? '')
   const [credentials, setCredentials] = useState<CredentialEntry[]>([])
   const [credMenu, setCredMenu] = useState(false)
+  // "+ New token…" from the credential menu: the token is made here, verified
+  // and stored, and linked to this repo without a trip to Credentials.
+  const [creatingCred, setCreatingCred] = useState(false)
   const [error, setError] = useState('')
   // The repo's check command — used by review. The user's alone to write: the
   // operator's repo writes are refused for it.
@@ -329,10 +333,34 @@ function RepoModal({
                         {c.label} · {credentialKindLabel(c.kind)}
                       </div>
                     ))}
+                    <div className="menu-sep" />
+                    <div
+                      className="menu-item"
+                      role="menuitem"
+                      tabIndex={-1}
+                      onMouseDown={keepFocus}
+                      onClick={() => {
+                        setCredMenu(false)
+                        setCreatingCred(true)
+                      }}
+                    >
+                      + New token…
+                    </div>
                   </div>
                 )}
                 {accessNote && <span className="env-access-note mono">{accessNote}</span>}
               </div>
+              {creatingCred && (
+                <NewCredentialForm
+                  spec={{ kinds: ['git-token'], label: host ?? '', hosts: host ? [host] : [] }}
+                  onCancel={() => setCreatingCred(false)}
+                  onCreated={(entry) => {
+                    setCredentials((prev) => [...prev, entry])
+                    setCredentialId(entry.id)
+                    setCreatingCred(false)
+                  }}
+                />
+              )}
             </div>
           </div>
         )}
@@ -397,6 +425,9 @@ function PublishRepoModal({
 }) {
   const [credentials, setCredentials] = useState<CredentialEntry[]>([])
   const [credentialId, setCredentialId] = useState('')
+  // null until the store has been read: with no GitHub token in it, the form
+  // to make one opens by itself, since publishing cannot go anywhere without.
+  const [creating, setCreating] = useState<boolean | null>(null)
   const [remoteName, setRemoteName] = useState(repo.name)
   const [owner, setOwner] = useState('')
   const [priv, setPriv] = useState(true)
@@ -425,8 +456,9 @@ function PublishRepoModal({
           (c) => c.kind === 'git-token' && c.hosts.some((h) => h.includes('github'))
         )
         if (first) setCredentialId((id) => id || first.id)
+        setCreating((c) => c ?? !first)
       })
-      .catch(() => {})
+      .catch(() => setCreating((c) => c ?? false))
   }, [])
 
   const publish = async () => {
@@ -471,7 +503,7 @@ function PublishRepoModal({
       <div className="modal-body env-modal">
         <div className="fld">
           <span className="seclabel">GITHUB CREDENTIAL</span>
-          {usable.length ? (
+          {usable.length > 0 && (
             <div className="seg">
               {usable.map((c) => (
                 <button
@@ -482,11 +514,28 @@ function PublishRepoModal({
                   {c.label}
                 </button>
               ))}
+              {!creating && (
+                <button className="seg-btn" onClick={() => setCreating(true)}>
+                  + new token
+                </button>
+              )}
             </div>
-          ) : (
-            <div className="env-access-note">
-              no GitHub token yet — add a git-token credential for github.com (🔑 in the sidebar)
-            </div>
+          )}
+          {creating && (
+            <NewCredentialForm
+              spec={{ kinds: ['git-token'], label: 'github.com', hosts: ['github.com'] }}
+              onCancel={() => setCreating(false)}
+              onCreated={(entry) => {
+                setCredentials((prev) => [...prev, entry])
+                setCredentialId(entry.id)
+                setCreating(false)
+              }}
+            />
+          )}
+          {creating === false && !usable.length && (
+            <button className="btn btn-sm new-cred-open" onClick={() => setCreating(true)}>
+              + New GitHub token
+            </button>
           )}
         </div>
         <label className="fld">

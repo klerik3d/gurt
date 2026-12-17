@@ -5,6 +5,7 @@
 import { useRef, useState, type JSX } from 'react'
 import type { SessionInfo } from '../../../shared/types'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { useOutsideClose } from '../hooks'
 import { Icon } from './icons'
 import { settleReviewEntry } from '../../../rpm/ui'
@@ -84,7 +85,7 @@ export async function deleteSession(s: SessionTarget): Promise<boolean> {
     )
   )
   if (!ok) return false
-  window.gurt.sessionDelete(s.id).catch((e: unknown) => alertDialog(String(e)))
+  window.gurt.sessionDelete(s.id).catch((e: unknown) => alertDialog(errorText(e)))
   return true
 }
 
@@ -101,7 +102,7 @@ export async function duplicateSession(
     const copy = await window.gurt.sessionDuplicate(id)
     onCreated?.(copy)
   } catch (e) {
-    await alertDialog(e instanceof Error ? e.message : String(e))
+    await alertDialog(errorText(e))
   }
 }
 
@@ -130,7 +131,7 @@ export async function recreateSession(
     onCreated?.(await window.gurt.sessionRecreate(s.id))
     return true
   } catch (e) {
-    await alertDialog(e instanceof Error ? e.message : String(e))
+    await alertDialog(errorText(e))
     return false
   }
 }
@@ -192,7 +193,7 @@ export function SessionMenu({
           <div className="menu-item" onMouseDown={(e) => {
             e.preventDefault()
             setOpen(false)
-            void window.gurt.archiveSession(info.id).then(onDeleted).catch((error: unknown) => alertDialog(String(error)))
+            void window.gurt.archiveSession(info.id).then(onDeleted).catch((error: unknown) => alertDialog(errorText(error)))
           }}>
             <Icon name="archive" size={13} className="faint" />
             <span>Archive session</span>

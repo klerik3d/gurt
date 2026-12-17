@@ -8,6 +8,7 @@ import { elapsed, findingsMarkdown, type Entry, type RpmCommand, type RpmConfig,
 import { FindingText } from './FindingPopup'
 import { CheckBlock } from './CheckView'
 import { useRpmHost, useRpmHostOptional, type ReviewFocus } from './host'
+import { errorText } from './errorText'
 import {
   FILTERS,
   OWNER_TONE,
@@ -51,8 +52,6 @@ export function ReviewTab({
   // executor, its reviewers) keys this per session, so `initialRun` applies.
   return <ReviewTabOf key={executor} executor={executor} focus={focus} onFocused={onFocused} initialRun={initialRun} />
 }
-
-const errorText = (e: unknown): string => (e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
 
 function ReviewTabOf({
   executor,

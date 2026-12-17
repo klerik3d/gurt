@@ -10,6 +10,7 @@ import {
 } from '../../../shared/types'
 import { useMcpFailures } from '../useMcp'
 import { alertDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { logErr } from '../log'
 import { McpFailBanner } from './tags'
 import { TrafficPanel } from './Network'
@@ -386,7 +387,7 @@ function NonStartedPane({
                   // Main keeps them for the queued start; this copy is only the
                   // editor's — kept, so a cancelled wait comes back with them.
                 } catch (e) {
-                  await alertDialog(String(e))
+                  await alertDialog(errorText(e))
                   setSubmitting(false)
                 }
               })}
@@ -420,7 +421,7 @@ function NonStartedPane({
           <div className="row-buttons">
             <button
               className="btn"
-              onClick={run(() => window.gurt.sessionCancelQueue(sessionId).catch((e: unknown) => alertDialog(String(e))))}
+              onClick={run(() => window.gurt.sessionCancelQueue(sessionId).catch((e: unknown) => alertDialog(errorText(e))))}
             >
               Cancel
             </button>

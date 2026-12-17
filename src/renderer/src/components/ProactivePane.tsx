@@ -11,6 +11,7 @@ import {
 } from '../../../shared/proactive'
 import { LabelTag } from './tags'
 import { alertDialog, confirmDialog } from '../dialog'
+import { errorText } from '../errorText'
 import { logErr } from '../log'
 import { run } from '../async'
 import { ConfigTab } from './ConfigTab'
@@ -97,7 +98,7 @@ export function ProactivePane({
   if (!agent) return <div className="pane-note">proactive agent not found</div>
 
   const update = (patch: Partial<ProactiveConfig>): void => {
-    window.gurt.proactiveUpdate(ws, name, patch).catch((e: unknown) => alertDialog(String(e)))
+    window.gurt.proactiveUpdate(ws, name, patch).catch((e: unknown) => alertDialog(errorText(e)))
   }
   const commitNumber = (key: NumberKey): void => {
     const n = Number(numbers[key])
@@ -190,7 +191,7 @@ export function ProactivePane({
             window.gurt
               .proactiveRunNow(ws, name)
               .then(() => undefined)
-              .catch((e: unknown) => alertDialog(String(e)))
+              .catch((e: unknown) => alertDialog(errorText(e)))
           )}
         >
           Run now
