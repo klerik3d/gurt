@@ -132,6 +132,8 @@ would shadow it. The process managers use `e` for the step entry in these method
   Check: `git grep -nE "^(export )?type [A-Z][A-Za-z]* = \{" -- 'src/*.ts' 'src/*.tsx' 'packages/*/src/*.ts'` lists only the kept cases:
   `RemoteChatEntry` (intersection), `RemoteEventMessage`, `ReadMethod`, `WriteMethod`, `RawSource` (mapped/indexed), `NewEntry` in dpm and rpm (intersection), `JsonObject` (index signature).
   Exception kept as `type` for semantics: `ToolResult` in `src/main/mcp/githubServer.ts`. It is returned from MCP SDK tool callbacks, which require an index-signature-compatible type; an interface fails typecheck.
+- Exports are named; `export default` is not used. Decision, do not flip back.
+  Check: `git grep -n "export default" -- src packages` prints nothing.
 - React types: named `import type` from react (DOM-colliding event types aliased with a React prefix); no `React.X` references outside main.tsx.
 
 ## Inline styles

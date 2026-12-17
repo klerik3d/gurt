@@ -1,6 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
+import { App } from './App'
 import { installErrorHooks } from './log'
 import { initColorScheme } from './colorScheme'
 // Design typography (bundled — the CSP blocks remote fonts): IBM Plex Sans for
