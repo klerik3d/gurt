@@ -115,7 +115,7 @@ export function ReviewTabView({
     )
   const patch = (p: Partial<RpmConfig>): void => void act(api.rpmSetConfig(executor, p))
 
-  if (!data.loaded) return <div className="ns-body"><span className="faint">loading…</span></div>
+  if (!data.loaded) return <div className="ns-body"><span className="faint" role="status">loading…</span></div>
   const err = error || data.error
   return (
     <div className="ns-body rpm-tab">

@@ -76,7 +76,7 @@ export function ArchivePane({ workspace, width }: { workspace: string | null; wi
             </button>)}
           </div>}
         </div>)}
-        {!visible.length && <div className="archive-empty-list">{loading ? 'Loading archive…' : 'No archived scopes.'}</div>}
+        {!visible.length && <div className="archive-empty-list" role="status">{loading ? 'Loading archive…' : 'No archived scopes.'}</div>}
       </div>
     </aside>
     <main className="main archive-main">
@@ -109,7 +109,7 @@ export function ArchivePane({ workspace, width }: { workspace: string | null; wi
         </dl>
         {activeSession ? entries
           ? <ArchiveChat key={`${active.id}/${activeSession.id}`} entries={entries} sessionId={activeSession.id} />
-          : <div className="archive-empty">{error ? 'Could not load archived chat.' : 'Loading chat…'}</div>
+          : <div className="archive-empty" role="status">{error ? 'Could not load archived chat.' : 'Loading chat…'}</div>
           : <section className="archive-overview">
               <h2>Sessions <span className="faint">{active.sessions.length}</span></h2>
               {active.sessions.length ? <div className="archive-session-list">{active.sessions.map((s) =>

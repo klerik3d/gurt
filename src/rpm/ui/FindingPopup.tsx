@@ -25,7 +25,7 @@ export function FindingPopup({
   finding: RpmFinding | null | undefined
   onOpenFile?: ((path: string, line?: number) => void) | undefined
 }) {
-  if (finding === undefined) return <div className="rpm-pop-body faint">{id} · loading…</div>
+  if (finding === undefined) return <div className="rpm-pop-body faint" role="status">{id} · loading…</div>
   if (finding === null) return <div className="rpm-pop-body faint">{id} · not in this run</div>
   const f = finding
   const last = [...f.history].reverse().find((h) => h.comment)
