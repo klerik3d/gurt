@@ -280,7 +280,7 @@ export function CommandPalette({
             {section('tasks', 'SCOPES', groups.tasks)}
           </div>
           <div className="menu-empty" role="status">
-            {items.length === 0 && `nothing matches “${query}”`}
+            {items.length === 0 && `Nothing matches “${query}”`}
           </div>
         </div>
         <div className="pal-foot mono">

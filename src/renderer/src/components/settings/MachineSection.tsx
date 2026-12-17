@@ -83,7 +83,7 @@ export function MachineSection(): JSX.Element {
           ))}
         </div>
         <div className="set-note">
-          {mode ? WELCOME_MODE_HINT[mode] : <span role="status">loading…</span>} · <span className="mono">GURT_WELCOME</span>{' '}
+          {mode ? WELCOME_MODE_HINT[mode] : <span role="status">Loading…</span>} · <span className="mono">GURT_WELCOME</span>{' '}
           overrides this for one run.
         </div>
         {modeError && <div className="error">{modeError}</div>}

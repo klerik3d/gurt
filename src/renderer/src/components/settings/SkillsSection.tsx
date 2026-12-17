@@ -108,7 +108,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
         ))}
         {skills.length === 0 && (
           <div className="tp-dashed">
-            no skills yet — add one to offer it to this workspace&apos;s sessions
+            No skills yet — add one to offer it to this workspace&apos;s sessions
           </div>
         )}
         <div className="set-sub">

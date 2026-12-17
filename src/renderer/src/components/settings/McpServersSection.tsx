@@ -161,7 +161,7 @@ export function McpServersSection({ ws }: { ws: string | null }) {
         ))}
         {servers.length === 0 && (
           <div className="tp-dashed">
-            no MCP servers yet — add one to offer it to this workspace&apos;s sessions
+            No MCP servers yet — add one to offer it to this workspace&apos;s sessions
           </div>
         )}
         {builtins.length > 0 && (

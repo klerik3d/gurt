@@ -54,7 +54,7 @@ export function ReposSection({ tree, ws }: { tree: Tree | null; ws: string | nul
           </div>
         ))}
         {repos.length === 0 && (
-          <div className="tp-dashed">no repos yet — add one to clone in a session</div>
+          <div className="tp-dashed">No repos yet — add one to clone in a session</div>
         )}
       </div>
       {(editing || adding) && ws && (

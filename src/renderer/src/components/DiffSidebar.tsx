@@ -139,8 +139,8 @@ export function TaskRepositories({ ws, task, changes, layout, selection, nav }: 
   selection: DiffFileSelection | null
   nav: DiffNav
 }) {
-  if (!changes) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties} role="status">loading repositories…</div>
-  if (!changes.length) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>no repositories yet</div>
+  if (!changes) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties} role="status">Loading repositories…</div>
+  if (!changes.length) return <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>No repositories yet</div>
   return (
     <div role="group">
       {changes.map((repo) => (
@@ -317,7 +317,7 @@ function ChangeGroup({ row, nav, files }: { row: Extract<DiffRow, { kind: 'group
       ? <div className="diff-files-empty error" role="alert">{state.error}</div>
       : state?.files
         ? <div className="diff-files-empty">No changed files</div>
-        : <div className="diff-files-empty" role="status">loading files…</div>)}
+        : <div className="diff-files-empty" role="status">Loading files…</div>)}
   </>
 }
 

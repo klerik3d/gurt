@@ -284,7 +284,7 @@ try {
   await page.screenshot({ path: path.join(scratch, 'diff-tree.png') })
 
   await frontend.locator('button[title="asset.bin"]').click()
-  await page.getByText('binary file — no text diff', { exact: true }).waitFor()
+  await page.getByText('Binary file — no text diff', { exact: true }).waitFor()
   await frontend.locator('button[title="README.md"]').click()
   await page.waitForSelector('.code-diff .cm-merge-a .cm-changedLine')
   await frontend.locator('button[title="src/new.ts"]').click()

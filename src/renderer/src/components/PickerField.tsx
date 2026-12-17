@@ -263,8 +263,8 @@ export function PickerField({
                 {items.length === 0
                   ? emptyText
                   : q
-                    ? `nothing matches "${query.trim()}"`
-                    : 'everything is already picked'}
+                    ? `Nothing matches "${query.trim()}"`
+                    : 'Everything is already picked'}
               </div>
             )}
           </div>

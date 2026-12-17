@@ -193,7 +193,7 @@ export function NetButton({
         <div className="cmp-menu net-pop">
           <NetBody network={network} traffic={traffic} />
           {!traffic.blocked.length && !traffic.allowed.length && (
-            <div className="dim">nothing has gone through this session's proxy yet</div>
+            <div className="dim">Nothing has gone through this session's proxy yet</div>
           )}
         </div>
       )}

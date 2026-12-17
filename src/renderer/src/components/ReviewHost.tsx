@@ -179,7 +179,7 @@ function ReviewerFields({ value, info: text, problem, onChange }: ReviewerFields
                 </div>
               ))
             ) : (
-              <div className="menu-empty">no client here receives gurt's tools — add one in Settings → Clients</div>
+              <div className="menu-empty">No client here receives gurt's tools — add one in Settings → Clients</div>
             )
           }
         >

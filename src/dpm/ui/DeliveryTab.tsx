@@ -40,7 +40,7 @@ function DeliveryTabOf({ me }: { me: DpmSession }) {
   const deliveries = useDeliveries(me.ws, me.task, me.writeRepos)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [error, setError] = useState('')
-  if (!loaded || !deliveries.loaded) return <div className="ns-body"><span className="faint" role="status">loading…</span></div>
+  if (!loaded || !deliveries.loaded) return <div className="ns-body"><span className="faint" role="status">Loading…</span></div>
   const open = deliveries.views.filter((v) => !v.state.ended)
   const off = !config?.deliver
   const err = error || cfgError || deliveries.error

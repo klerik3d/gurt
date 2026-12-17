@@ -95,7 +95,7 @@ export function ProactivePane({
   const [advanced, setAdvanced] = useState(false)
   const [scopesShown, setScopesShown] = useState(PAGE)
 
-  if (!agent) return <div className="pane-note">proactive agent not found</div>
+  if (!agent) return <div className="pane-note">Proactive agent not found</div>
 
   const update = (patch: Partial<ProactiveConfig>): void => {
     window.gurt.proactiveUpdate(ws, name, patch).catch((e: unknown) => alertDialog(errorText(e)))
@@ -362,7 +362,7 @@ export function ProactivePane({
           {snapshot && tree ? (
             <ConfigTab tree={tree} snapshot={snapshot} />
           ) : (
-            <div className="tp-empty" role="status">{template ? 'loading…' : 'the template session is missing'}</div>
+            <div className="tp-empty" role="status">{template ? 'Loading…' : 'The template session is missing'}</div>
           )}
         </div>
 
@@ -378,7 +378,7 @@ export function ProactivePane({
             )}
             <InfoDot text="Scopes this agent raised that still exist. Deleting a scope closes it." />
           </div>
-          {!scopes.length && <div className="tp-dashed">nothing waiting or in progress</div>}
+          {!scopes.length && <div className="tp-dashed">Nothing waiting or in progress</div>}
           {scopes.slice(0, scopesShown).map((t) => {
             const pending = isPendingScope(t.sessions)
             return (

@@ -135,7 +135,7 @@ export function NotificationsPanel({
             </button>
           </div>
         ))}
-        {items.length === 0 && <div className="menu-empty">nothing yet</div>}
+        {items.length === 0 && <div className="menu-empty">Nothing yet</div>}
       </div>
     </div>
   )

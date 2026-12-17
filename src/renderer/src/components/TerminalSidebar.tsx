@@ -334,7 +334,7 @@ export function TerminalSidebar({
         </div>
         {error && <div className="terminal-status error" role="alert">{error}</div>}
         {!selected && <div className="terminal-empty">
-          {!scope ? 'Select a scope to open its terminal.' : opening ? 'Opening terminal…' :
+          {!scope ? 'Select a scope to open its terminal' : opening ? 'Opening terminal…' :
             <button onClick={create}>Open terminal</button>}
         </div>}
         {sessions.map((session) => (

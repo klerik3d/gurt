@@ -579,7 +579,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                   </div>
                 ))
               ) : (
-                <div className="menu-empty">no clients — add one in Settings → Clients</div>
+                <div className="menu-empty">No clients — add one in Settings → Clients</div>
               )
             }
           >
@@ -675,7 +675,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
           }))}
           selected={repos}
           onPick={(name) => setRepoPicked(name, true)}
-          emptyText="no repositories yet — type a name to create a local one"
+          emptyText="No repositories yet — type a name to create a local one"
           create={{
             label: (name) => `new local repository "${name}"`,
             title:
@@ -743,7 +743,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
           }))}
           selected={mcp.map((m) => m.id)}
           onPick={(id) => setMcpMode(id, 'full')}
-          emptyText="no MCP servers in this workspace — add one in Settings → MCP"
+          emptyText="No MCP servers in this workspace — add one in Settings → MCP"
           renderSelected={(id) => {
             const entry = mcpOffered.find((e) => e.id === id)
             return (
@@ -775,7 +775,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
           }))}
           selected={skills.map((k) => k.name)}
           onPick={(name) => setSkill(name, true)}
-          emptyText="no skills in this workspace — add one in Settings → Skills"
+          emptyText="No skills in this workspace — add one in Settings → Skills"
           disabled={skillsUnsupported}
           renderSelected={(name) => (
             <SkillSelectedRow

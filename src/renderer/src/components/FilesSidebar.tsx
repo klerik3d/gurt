@@ -275,7 +275,7 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
               : <div className="sb-empty" style={{ '--level': row.depth + 1 } as CSSProperties}>No repository clones yet</div>)}
         </div>
       })}
-      {tree && !tasks.length && <div className="sb-empty" style={{ '--level': 0 } as CSSProperties}>Create a scope to browse its files.</div>}
+      {tree && !tasks.length && <div className="sb-empty" style={{ '--level': 0 } as CSSProperties}>Create a scope to browse its files</div>}
       {!!tasks.length && !visibleTasks.length && <div className="sb-empty" style={{ '--level': 0 } as CSSProperties}>No matching scopes</div>}
     </div>
     {menu && <RowContextMenu x={menu.x} y={menu.y} onClose={() => { if (!busy) setMenu(null) }}>

@@ -549,7 +549,7 @@ test('F11 · the selected delivery: its card, or why there is none', () => {
   const show = (o) => text(render(h(m.SelectedDeliveryView, { ws: 'w', selected: sel, loaded: true, view: undefined, error: undefined, ...o })))
   assert.match(show({ error: 'no such scope' }), /t · app: no such scope/)
   assert.match(show({}), /t · app: no delivery to show/)
-  assert.match(show({ loaded: false }), /reading the delivery of t · app…/)
+  assert.match(show({ loaded: false }), /Reading the delivery of t · app…/)
   assert.match(show({ view: prDelivery().view() }), /ready · waiting in the merge queue/)
 })
 

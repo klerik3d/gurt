@@ -101,7 +101,7 @@ export function WatcherPane({
   const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
 
-  if (!view) return <div className="pane-note">watcher not found</div>
+  if (!view) return <div className="pane-note">Watcher not found</div>
   const info = snapshot?.info ?? view.session
   const config = view.config
   const w = info?.watcher
@@ -341,7 +341,7 @@ export function WatcherPane({
               <span className="seclabel">CONFIGURATION</span>
               <InfoDot text="MCP servers are its sources (Jenkins, a forge, a status page); repos are read-only. Allow the domains it needs in the network policy." />
             </div>
-            {snapshot && tree ? <ConfigTab tree={tree} snapshot={snapshot} /> : <div className="tp-empty" role="status">loading…</div>}
+            {snapshot && tree ? <ConfigTab tree={tree} snapshot={snapshot} /> : <div className="tp-empty" role="status">Loading…</div>}
           </div>
         </div>
       </div>
