@@ -933,7 +933,7 @@ export function Sidebar({
                   )
                 })}
               {!isCollapsed && mode === 'sessions' && task.sessions.length === 0 && (
-                <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>no sessions — “+” to add one</div>
+                <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>No sessions — “+” to add one</div>
               )}
             </div>
           )
@@ -941,12 +941,12 @@ export function Sidebar({
         {!!allTasks.length && !tasks.length && <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>No matching scopes</div>}
         {wsData && wsData.tasks.length === 0 && (
           <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>
-            no scopes yet — “+” above to add one
+            No scopes yet — “+” above to add one
           </div>
         )}
         {tree && tree.workspaces.length === 0 && (
           <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>
-            no workspaces yet — create one via the workspace menu
+            No workspaces yet — create one via the workspace menu
           </div>
         )}
       </div>

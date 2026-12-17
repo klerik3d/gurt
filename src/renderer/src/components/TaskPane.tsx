@@ -33,7 +33,7 @@ export function TaskPane({
   useEffect(() => {
     setCapInput(taskData?.maxConcurrentSessions ? String(taskData.maxConcurrentSessions) : '')
   }, [taskData?.maxConcurrentSessions])
-  if (!taskData) return <div className="pane-note">scope not found</div>
+  if (!taskData) return <div className="pane-note">Scope not found</div>
 
   const commitCap = (): void => {
     const n = capInput.trim() === '' ? undefined : Number(capInput)
@@ -94,7 +94,7 @@ export function TaskPane({
         <div className="tp-section">
           <span className="seclabel">CONTAINERS</span>
           {withContainer.length === 0 && (
-            <div className="tp-empty">no containers yet — one is created when a session starts</div>
+            <div className="tp-empty">No containers yet — one is created when a session starts</div>
           )}
           {withContainer.map((s) => {
             const c = s.container!
@@ -169,7 +169,7 @@ export function TaskPane({
               }}
             />
           </div>
-          {queued.length === 0 && <div className="tp-dashed">no queued sessions in this scope</div>}
+          {queued.length === 0 && <div className="tp-dashed">No queued sessions in this scope</div>}
           {queued.map((s) => (
             <div key={s.id} className="queue-row">
               <span className="queue-pos mono">#{positions[s.id]}</span>

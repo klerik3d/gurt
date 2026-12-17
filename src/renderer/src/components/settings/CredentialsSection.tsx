@@ -458,7 +458,7 @@ export function CredentialsSection() {
           )
         })}
         {count > 0 && visible.length === 0 && <div className="tp-dashed">No credentials match these filters</div>}
-        {count === 0 && open === null && <div className="tp-dashed">no credentials yet</div>}
+        {count === 0 && open === null && <div className="tp-dashed">No credentials yet</div>}
       </div>
     </>
   )

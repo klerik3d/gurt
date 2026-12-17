@@ -82,7 +82,7 @@ export function AgentAccessSection({ tree, ws }: { tree: Tree | null; ws: string
           )
         })}
         {entries.length === 0 && (
-          <div className="tp-dashed">no clients configured yet — add one in Settings → Clients</div>
+          <div className="tp-dashed">No clients configured yet — add one in Settings → Clients</div>
         )}
       </div>
       {error && <div className="error">{error}</div>}

@@ -410,7 +410,7 @@ export function ClientsSection() {
           )
         })}
         {count === 0 && open === null && (
-          <div className="tp-dashed">no clients yet — add one and link its token</div>
+          <div className="tp-dashed">No clients yet — add one and link its token</div>
         )}
       </div>
     </>
@@ -493,7 +493,7 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
                 <span className="menu-meta mono">{d.vendor}</span>
               </div>
             ))}
-            {filtered.length === 0 && <div className="menu-empty">no matching providers</div>}
+            {filtered.length === 0 && <div className="menu-empty">No matching providers</div>}
           </div>
         )}
       </div>

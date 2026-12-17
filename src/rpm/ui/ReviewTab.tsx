@@ -116,7 +116,7 @@ export function ReviewTabView({
     )
   const patch = (p: Partial<RpmConfig>): void => void act(api.rpmSetConfig(executor, p))
 
-  if (!data.loaded) return <div className="ns-body"><span className="faint" role="status">loading…</span></div>
+  if (!data.loaded) return <div className="ns-body"><span className="faint" role="status">Loading…</span></div>
   const err = error || data.error
   return (
     <div className="ns-body rpm-tab">
@@ -310,7 +310,7 @@ function RunView({
           </tbody>
         </table>
       ) : (
-        <div className="rpm-hint faint">{state.findings.length ? 'Nothing here.' : 'No findings yet.'}</div>
+        <div className="rpm-hint faint">{state.findings.length ? 'Nothing here' : 'No findings yet'}</div>
       )}
 
       <Fold label="History" meta={`${state.journal.length} entries`} open={historyOpen} onToggle={() => setHistoryOpen(!historyOpen)}>

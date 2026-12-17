@@ -1587,7 +1587,7 @@ export function App() {
               {workMode === 'watchers' && !openWatcher && (
                 <div className="placeholder">
                   <div className="placeholder-text">
-                    a watcher is one long-lived session that monitors an outside process and calls you
+                    A watcher is one long-lived session that monitors an outside process and calls you
                     when it needs you — pick one on the left, or add one with “+”
                   </div>
                 </div>
@@ -1595,7 +1595,7 @@ export function App() {
               {workMode === 'proactive' && !openProactive && (
                 <div className="placeholder">
                   <div className="placeholder-text">
-                    a proactive agent runs on a schedule, reads its sources and raises scopes with
+                    A proactive agent runs on a schedule, reads its sources and raises scopes with
                     draft sessions — pick one on the left, or add one with “+”
                   </div>
                 </div>
@@ -1606,7 +1606,7 @@ export function App() {
                     <Logo size={240} />
                   </div>
                   <div className="placeholder-text">
-                    select a session on the left, or press{' '}
+                    Select a session on the left, or press{' '}
                     <span className="kbd">{bindingLabel(hotkeys.palette)}</span> to get started
                   </div>
                 </div>

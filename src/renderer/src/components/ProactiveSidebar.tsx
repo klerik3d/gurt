@@ -219,7 +219,7 @@ export function ProactiveSidebar({
                     </div>
                   )
                 })}
-              {open && !runs.length && <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>no runs yet</div>}
+              {open && !runs.length && <div className="sb-empty" style={{ '--level': 1 } as CSSProperties}>No runs yet</div>}
             </div>
           )
         })}

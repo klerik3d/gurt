@@ -135,7 +135,7 @@ export function CheckBlock({
         </div>
       )}
       {p.state === 'running' && (
-        <pre className="rpm-line-text rpm-check-tail">{tail.length ? tail.join('\n') : 'no output yet'}</pre>
+        <pre className="rpm-line-text rpm-check-tail">{tail.length ? tail.join('\n') : 'No output yet'}</pre>
       )}
       {done && open && tail.length > 0 && <pre className="rpm-line-text rpm-check-tail">{tail.join('\n')}</pre>}
     </div>

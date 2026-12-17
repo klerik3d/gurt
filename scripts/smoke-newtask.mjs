@@ -60,7 +60,7 @@ console.log('task created inline OK, no modal round-trip')
 
 // The bug under test: this must create a TASK, never a session. Confirm the
 // task has zero sessions (the empty-state hint is the give-away if one leaked in).
-await page.waitForSelector('.sb-empty:has-text("no sessions")', { timeout: 5000 })
+await page.waitForSelector('.sb-empty:has-text("No sessions")', { timeout: 5000 })
 assert.equal(await page.locator('.sb-session').count(), 0, 'no stray session was created alongside the task')
 await page.screenshot({ path: path.join(SHOT_DIR, '01-task-created.png') })
 console.log('confirmed: task created, no session leaked in')

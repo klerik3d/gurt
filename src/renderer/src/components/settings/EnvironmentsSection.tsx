@@ -245,7 +245,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
           )
         })}
         {envs.length === 0 && (
-          <div className="tp-dashed">no environments yet — add one to run sessions</div>
+          <div className="tp-dashed">No environments yet — add one to run sessions</div>
         )}
       </div>
       {(editing || adding) && ws && (
@@ -449,7 +449,7 @@ function EnvModal({
                   </div>
                 ))}
                 {repos.length === 0 && (
-                  <div className="menu-empty">no repos — add one in Settings → Repos</div>
+                  <div className="menu-empty">No repos — add one in Settings → Repos</div>
                 )}
               </div>
             )}

@@ -308,7 +308,7 @@ export function Dashboard({
             </button>}
           </div>
           {cards.length === 0 && (
-            <div className="tp-dashed">no agents yet — add one in Settings → Agents</div>
+            <div className="tp-dashed">No agents yet — add one in Settings → Agents</div>
           )}
           <div className="dash-cards">
             {(showAllAgents ? cards : cards.slice(0, 4)).map((id) => (
@@ -335,7 +335,7 @@ export function Dashboard({
             <span className="dash-sec-hint">{summarize(boardRows) || 'nothing open'}</span>
           </div>
           {boards.length === 0 && (
-            <div className="tp-empty">nothing drafted, running or waiting to be reviewed</div>
+            <div className="tp-empty">Nothing drafted, running or waiting to be reviewed</div>
           )}
           {boards.map((b) => (
             <WorkspaceBoardView

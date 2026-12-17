@@ -4,7 +4,8 @@ Decision (agreed with the owner): every short piece of UI text is written in
 sentence case: the first word capitalised, the rest lowercase except proper
 names. That covers `title=` tooltips, `aria-label`, `CopyButton title`,
 `<InfoDot text>`, button and menu-item text, chip values, `<Modal title>`,
-`confirmDialog({ title, confirmText, cancelText })` and command-palette titles.
+`confirmDialog({ title, confirmText, cancelText })`, command-palette titles, and the empty, loading
+and not-found notes that stand in for a pane's or list's content.
 A full stop only appears when the text is more than one sentence.
 
 | Kind | Case | Full stop | Example |
@@ -16,6 +17,7 @@ A full stop only appears when the text is more than one sentence.
 | Hint, several sentences | Sentence case | After every sentence, the last one too | `Hold the queue: no update or merge starts. Running steps finish.` |
 | Modal title, dialog title, palette entry | Sentence case | Never | `Delete proactive agent`, `New session…` |
 | Dialog buttons (`confirmText`, `cancelText`) | Sentence case | Never | `Delete`, `Discard changes`, `Keep editing` |
+| Empty, loading and not-found note | Sentence case | None for one sentence; after every sentence when there are several | `No runs yet`, `Loading diff…`, `Select a scope to browse its files` |
 
 Rules:
 
@@ -43,6 +45,13 @@ Rules:
 - **Hints are written to stand on their own.** A hint that is also joined into a longer title
   (`` `${role} session — ${info.hint}` `` in `tags.tsx`) is still capitalised. The composite joins with a line
   break (`` `${role} session\n${info.hint}` ``), as `tags.tsx` already does for repository lists.
+- **Notes stand in for content that is empty, still loading or gone.** That covers the
+  `sb-empty`, `tp-empty`, `tp-dashed`, `menu-empty`, `cmp-menu-empty`, `pane-note`, `diff-files-empty`,
+  `archive-empty`, `terminal-empty` and `dash-col-empty` texts, `PickerField`'s `emptyText` and its
+  fallbacks, and the main-pane `.placeholder-text` hints (`Select a session on the left, or press ⌘K to
+  get started`). A note with several sentences ends each one with a full stop (`No watchers yet. A
+  watcher is … “+” to add one.`). A note that starts with a value (`` `${id} · loading…` ``) takes its first
+  letter from the data, like any other text.
 - **Not covered:**
   - Status words of the one status grammar stay lowercase. That is `SESSION_DOT`/`FLOW_DOT`/`CONTAINER_DOT`
     labels in `status.ts`, `statusMark` shorts, `configSummary`, and role, access and network names
@@ -80,17 +89,26 @@ W='(gurt|npm|uvx|docker)\b|`|--'
 git grep -nIE '(title|aria-label)="[a-z]' -- 'src/renderer/*.tsx' 'src/dpm/ui/*.tsx' | grep -vE "=\"($W)"
 git grep -nIE "(title|aria-label)=\{['\`][a-z]|(title|aria-label)=\{[^}]*\? *['\`][a-z]" -- 'src/renderer/*.tsx' 'src/dpm/ui/*.tsx' | grep -vE "['\`]($W)"
 git grep -nIE "\b(title|confirmText|cancelText|hint)(: | = )['\`][a-z]" -- 'src/renderer/*.ts' 'src/renderer/*.tsx' 'src/dpm/ui/*.ts' 'src/dpm/ui/*.tsx' | grep -vE "['\`]($W)"
+N='placeholder-text|(tp|sb|menu|cmp-menu|diff-files|archive|terminal|dash-col)-empty|archive-empty-list|tp-dashed|pane-note'
+git grep -nIE "className=\"($N)( [a-z-]+)*\"[^>]*>(\{[^}]*[?:&] *['\`])?[a-z]|emptyText=\"[a-z]" -- 'src/renderer/*.tsx' 'src/dpm/ui/*.tsx' 'src/rpm/ui/*.tsx' | grep -vE ">($W)|=\"($W)"
+git grep -nIE -A1 "className=\"($N)( [a-z-]+)*\"[^>]*>$" -- 'src/renderer/*.tsx' 'src/dpm/ui/*.tsx' 'src/rpm/ui/*.tsx' | grep -E "^[^ ]+-[0-9]+-\s*(\{[^}]*[?:&] *['\`])?[a-z]" | grep -vE -- "-[0-9]+-\s*($W)"
 ```
 
 The first line covers static `title`, `aria-label` and `CopyButton title`. The second covers one-line
 dynamic ones (`` title={`…`} ``, `title={x ? '…' : '…'}`). The third covers `title:` / `hint:` in tables
 (`deliveryLabels.ts`, the palette, `tags.tsx`), `confirmDialog` options and the `CopyButton` default.
+The last two cover notes: the first of them finds a note whose text, or a `cond ? '…' : '…'` /
+`` cond && `…` `` in it, starts on the line of its `className`, plus `emptyText="…"`. The second finds
+one whose text starts on the next line (the `.placeholder-text` hints, the longer `sb-empty` notes).
 
 grep is line-based. It doesn't see:
 
 - a `title={…}` whose strings sit on later lines (`Chat.tsx`, the send button);
 - button and menu-item text (the JSX children are on their own lines);
 - chip values built by a helper (`dpm/ui/Settings.tsx`);
+- a note whose ternary spans lines (`PickerField`'s `Nothing matches …` / `Everything is already picked`
+  fallbacks), and notes outside the classes above (the `faint` `Loading…` spans in `DeliveryTab.tsx` and
+  `ReviewTab.tsx`, the `No logs yet` and `No output yet` placeholders in log boxes);
 - full stops.
 
 Review those by eye. The status words are `label:` in `status.ts` and are not matched on purpose.

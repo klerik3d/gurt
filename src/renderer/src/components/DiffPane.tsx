@@ -41,7 +41,7 @@ export function DiffPane({ file, changes, ws, task }: {
         <div className="diff-placeholder">
           <Icon name="branch" size={36} />
           <span>{file ? 'This file is no longer in these changes' : 'Select a changed file'}</span>
-          <span className="dim">Expand a repository in the sidebar to view its diff.</span>
+          <span className="dim">Expand a repository in the sidebar to view its diff</span>
         </div>
       )}
     </div>
@@ -94,9 +94,9 @@ function FileDiff({ file, revision }: { file: DiffFileSelection; revision: RepoC
         <span>{sha ? sha.slice(0, 7) : target.kind === 'tree' ? `Working tree · ${target.tree.slice(0, 7)}` : 'Working tree'}</span>
       </div>}
       {error && <div className="error review-error" role="alert">{error}</div>}
-      {!pair && !error && <div className="tp-empty" role="status">loading diff…</div>}
-      {pair?.binary && <div className="tp-empty">binary file — no text diff</div>}
-      {pair && !pair.binary && <Suspense fallback={<div className="tp-empty" role="status">loading editor…</div>}>
+      {!pair && !error && <div className="tp-empty" role="status">Loading diff…</div>}
+      {pair?.binary && <div className="tp-empty">Binary file — no text diff</div>}
+      {pair && !pair.binary && <Suspense fallback={<div className="tp-empty" role="status">Loading editor…</div>}>
         <CodeDiff before={pair.before} after={pair.after} path={path} mode={mode} />
       </Suspense>}
     </div>

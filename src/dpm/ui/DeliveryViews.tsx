@@ -76,7 +76,7 @@ export function DeliverySection({ ws, task }: { ws: string; task: string }) {
       {error && <div className="error dpm-error">{error}</div>}
       {loaded && !views.length && !error && (
         <div className="tp-empty">
-          no deliveries yet — an executor with Deliver on (its Delivery tab) opens one with its first change
+          No deliveries yet — an executor with Deliver on (its Delivery tab) opens one with its first change
         </div>
       )}
       {views.map((v) => (
@@ -382,7 +382,7 @@ export function DeliveryPane({
         {actError && <div className="error dpm-error">{actError}</div>}
         {loaded && !repos.length && !error && (
           <div className="tp-dashed">
-            no open deliveries in this workspace — an executor with Deliver on (its Delivery tab) opens one with its first change
+            No open deliveries in this workspace — an executor with Deliver on (its Delivery tab) opens one with its first change
           </div>
         )}
         {repos.map((r) => (
@@ -541,7 +541,7 @@ export function SelectedDeliveryView({
       {selected.task} · {selected.repo}: no delivery to show — it may have been removed with its scope
     </div>
   ) : (
-    <div className="tp-empty" role="status">reading the delivery of {selected.task} · {selected.repo}…</div>
+    <div className="tp-empty" role="status">Reading the delivery of {selected.task} · {selected.repo}…</div>
   )
   return (
     <>
