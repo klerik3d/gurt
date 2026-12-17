@@ -94,7 +94,7 @@ export function ProactivePane({
   const [advanced, setAdvanced] = useState(false)
   const [scopesShown, setScopesShown] = useState(PAGE)
 
-  if (!agent) return <div className="placeholder">proactive agent not found</div>
+  if (!agent) return <div className="pane-note">proactive agent not found</div>
 
   const update = (patch: Partial<ProactiveConfig>): void => {
     window.gurt.proactiveUpdate(ws, name, patch).catch((e: unknown) => alertDialog(String(e)))

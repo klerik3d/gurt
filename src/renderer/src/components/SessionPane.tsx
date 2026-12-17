@@ -56,7 +56,7 @@ export function SessionPane({
       : null),
     [linkWs, linkTask, linkRepos]
   )
-  if (!snapshot) return <div className="placeholder">loading session…</div>
+  if (!snapshot) return <div className="pane-note" role="status">loading session…</div>
   if (snapshot.info.state === 'started')
     return (
       <FileLinkScopeProvider scope={linkScope}>

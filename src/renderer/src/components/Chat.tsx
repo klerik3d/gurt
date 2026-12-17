@@ -443,7 +443,7 @@ export function Chat({
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, pendingCount, agentActive, sessionId])
 
-  if (!snapshot) return <div className="placeholder">loading session…</div>
+  if (!snapshot) return <div className="pane-note" role="status">loading session…</div>
 
   const { info, modes, commands, configOptions, promptCapabilities } = snapshot
 
@@ -768,7 +768,7 @@ export function ArchiveChat({ entries, sessionId }: { entries: ChatEntry[]; sess
         <ToolStrip entries={block.entries} busy={false} />
       </div>
       : <Msg key={block.entry.id} entry={block.entry} sessionId={sessionId} readOnly />)}
-    {!entries.length && <div className="placeholder">No messages in this session.</div>}
+    {!entries.length && <div className="pane-note">No messages in this session.</div>}
   </div></div></div>
 }
 
