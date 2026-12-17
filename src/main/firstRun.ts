@@ -40,6 +40,7 @@
 // `startError` the pane renders. There is no new state for a failed first
 // start, which is the whole reason it is handed over rather than reimplemented.
 import { randomUUID } from 'node:crypto'
+import { USER, userCause } from '../shared/aim/cause'
 import { agentDef } from '../shared/agents'
 import type { CredentialEntry } from '../shared/credentials'
 import {
@@ -269,7 +270,7 @@ async function createAndStart(
   // there is a draft carrying `startError`, which is a state the pane the
   // caller is about to open already renders.
   try {
-    kernel.sessions.run(info.id)
+    kernel.sessions.run(info.id, { actor: USER, cause: userCause(info.id) })
   } catch (e) {
     // `run` only throws for a gate this session cannot fail (it holds no
     // repo). Log it and leave the draft — the user has a Run button.

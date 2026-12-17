@@ -1,0 +1,634 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIM ledger event, v1",
+  "$defs": {
+    "actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "user"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "id",
+            "instance"
+          ],
+          "properties": {
+            "kind": {
+              "const": "process"
+            },
+            "id": {
+              "type": "string"
+            },
+            "instance": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "session"
+          ],
+          "properties": {
+            "kind": {
+              "const": "agent"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "cause": {
+      "type": "object",
+      "required": [
+        "correlation"
+      ],
+      "properties": {
+        "correlation": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "subject": {
+      "type": "object",
+      "required": [
+        "session",
+        "workspace",
+        "task"
+      ],
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "workspace": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "invocation": {
+          "type": "string"
+        },
+        "turn": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.session.started": {
+      "type": "object",
+      "required": [
+        "role",
+        "agent",
+        "kind"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "executor",
+            "researcher",
+            "inspector",
+            "operator",
+            "proactive",
+            "reviewer",
+            "watcher"
+          ]
+        },
+        "agent": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.invocation.submitted": {
+      "type": "object",
+      "required": [
+        "role",
+        "agent",
+        "kind",
+        "via"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "executor",
+            "researcher",
+            "inspector",
+            "operator",
+            "proactive",
+            "reviewer",
+            "watcher"
+          ]
+        },
+        "agent": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "via": {
+          "enum": [
+            "user",
+            "start",
+            "rpm",
+            "dpm",
+            "wake",
+            "limit-continue",
+            "restore-continue",
+            "restart-resume"
+          ]
+        },
+        "logicalTurn": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.invocation.continued": {
+      "type": "object",
+      "required": [
+        "kind",
+        "via"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "continue",
+            "resume"
+          ]
+        },
+        "via": {
+          "enum": [
+            "user",
+            "start",
+            "rpm",
+            "dpm",
+            "wake",
+            "limit-continue",
+            "restore-continue",
+            "restart-resume"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.invocation.dropped": {
+      "type": "object",
+      "required": [
+        "reason",
+        "via"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "via": {
+          "enum": [
+            "user",
+            "start",
+            "rpm",
+            "dpm",
+            "wake",
+            "limit-continue",
+            "restore-continue",
+            "restart-resume"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.turn.started": {
+      "type": "object",
+      "required": [
+        "kind",
+        "n"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "initial",
+            "nudge",
+            "continue",
+            "resume"
+          ]
+        },
+        "n": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.turn.ended": {
+      "type": "object",
+      "required": [
+        "kind",
+        "n",
+        "ms",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "initial",
+            "nudge",
+            "continue",
+            "resume"
+          ]
+        },
+        "n": {
+          "type": "integer"
+        },
+        "ms": {
+          "type": "number"
+        },
+        "outcome": {
+          "enum": [
+            "ok",
+            "error",
+            "limited",
+            "cancelled"
+          ]
+        },
+        "stopReason": {
+          "type": "string"
+        },
+        "ctx": {
+          "type": "number"
+        },
+        "cost": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "data.invocation.ended": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "turns"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "changes",
+            "no_changes",
+            "blocked",
+            "ok",
+            "incomplete",
+            "failed",
+            "cancelled",
+            "limited"
+          ]
+        },
+        "turns": {
+          "type": "integer"
+        },
+        "logicalTurn": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "session.started"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.session.started"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "invocation.submitted"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.invocation.submitted"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "invocation.continued"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.invocation.continued"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "invocation.dropped"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.invocation.dropped"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "turn.started"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.turn.started"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "turn.ended"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.turn.ended"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "v",
+        "id",
+        "ts",
+        "type",
+        "actor",
+        "cause",
+        "subject",
+        "data"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "string"
+        },
+        "type": {
+          "const": "invocation.ended"
+        },
+        "actor": {
+          "$ref": "#/$defs/actor"
+        },
+        "cause": {
+          "$ref": "#/$defs/cause"
+        },
+        "subject": {
+          "$ref": "#/$defs/subject"
+        },
+        "data": {
+          "$ref": "#/$defs/data.invocation.ended"
+        },
+        "legacy": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

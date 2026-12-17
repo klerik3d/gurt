@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { InvocationOutcome, InvocationTag, TurnKind } from '../../shared/aim/types'
 import type { Vocabulary } from '../../shared/agentVocabulary'
 import type { PlanHold } from '../../shared/planUsage'
 import {
@@ -11,7 +12,7 @@ import {
   type PromptImage,
   type SessionInfo
 } from '../../shared/types'
-import { isLimitReply, limitResetAt, turnOutcome, usageFields } from '../../shared/usage'
+import { isLimitReply, limitResetAt, turnOutcome, usageFields, type TurnRecord } from '../../shared/usage'
 import {
   isWakeOrigin,
   wakeTaken,
@@ -25,6 +26,7 @@ import type { PiiMask } from '../pii'
 import type { SettledTurn } from '../../rpm/main'
 import { chatLineSummary, type RpmChatLine } from '../../rpm/core'
 import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
+import { beginTurn, closeOpen, openFor, takeNext, turnEnded, turnStarted, type InvocationsCtx } from './invocations'
 import { DPM_TAKEN_MAX, RPM_TAKEN_MAX, acpVersionOf, isChange, roleSettlesTurns, turnOriginOf } from './pure'
 import { contractToolFor, nudgePromptFor, postTurnDecision } from './turnContract'
 import type {
@@ -48,7 +50,7 @@ const log = createLogger('sessions')
 
 /** What turns.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
-export interface TurnsCtx {
+export interface TurnsCtx extends InvocationsCtx {
   readonly agentKinds: Map<string, string>
   append(s: Session, record: NewLogRecord): void
   assertNotStopped(s: Session): void
@@ -70,14 +72,14 @@ export interface TurnsCtx {
   promptBlocks(s: Session, text: string, context?: PromptContext[], images?: PromptImage[]): unknown[]
   push(s: Session, entry: ChatEntryBase): ChatEntry
   repoHolder(s: Session): { info: Pick<SessionInfo, 'id' | 'title'> } | undefined
-  reportTurn(s: Session, startedAt: number, outcome: TurnResult, detail?: string): void
-  runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin): Promise<void>
+  reportTurn(s: Session, startedAt: number, outcome: TurnResult, detail?: string): TurnRecord
+  runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin, tag?: InvocationTag): Promise<void>
   settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome'], opts?: { keepRunning?: boolean }): Promise<void>
   /** Write the log tail now and wait for it (`flushLogNow`). */
   flushLogNow(s: Session): Promise<void>
   schedule(): void
   schedulePersist(ref: EnvRef): void
-  sendTurn(s: Session, text: string, entryKind: 'user' | 'system', isNudge: boolean, context?: PromptContext[], images?: PromptImage[], line?: RpmChatLine, dpmLine?: DpmChatLine): Promise<TurnResult>
+  sendTurn(s: Session, text: string, entryKind: 'user' | 'system', isNudge: boolean, context?: PromptContext[], images?: PromptImage[], line?: RpmChatLine, dpmLine?: DpmChatLine, turnKind?: TurnKind): Promise<TurnResult>
   readonly sessions: Map<string, Session>
   vocabulary(s: Session): Vocabulary
   watcherPaused(s: Session): boolean
@@ -122,8 +124,12 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   /** An RPM message (t3v2 §10.2): the chat shows this line, not a user message. */
   line?: RpmChatLine,
   /** A DPM message (requirements-delivery.md §5.4): the same, as a DPM line. */
-  dpmLine?: DpmChatLine): Promise<TurnResult> {
+  dpmLine?: DpmChatLine,
+  /** What kind of round-trip this is inside its invocation (AIM). */
+  turnKind: TurnKind = 'initial'): Promise<TurnResult> {
   mgr.bus.emit('session.activity', { sessionId: s.info.id })
+  // Counted before anything is pushed or awaited: the invocation's n-th round-trip.
+  beginTurn(s, turnKind)
   // The one outbound seam (§2.1): from here on the agent only ever sees
   // tokens, and the timeline records the same tokenized text — the chat view
   // reveals it from the table. A detector that is down must end the turn with
@@ -193,6 +199,8 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     s.recovering = true
     throw e
   }
+  // On the journal before the agent is asked; a journal that cannot be written never stops the turn.
+  await turnStarted(mgr, s)
   try {
     if (maskError) throw maskError
     mgr.assertNotStopped(s)
@@ -258,7 +266,8 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     await mgr.persistNow(s)
     mgr.bus.emit('session.changed', { sessionId: s.info.id })
     mgr.schedulePersist(s.ref)
-    mgr.reportTurn(s, startedAt, outcome, detail)
+    const record = mgr.reportTurn(s, startedAt, outcome, detail)
+    turnEnded(mgr, s, record, outcome.stopReason)
     mgr.bus.emit('session.turn', { sessionId: s.info.id, ref: s.ref, phase: 'ended', final })
   }
 }
@@ -273,10 +282,11 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
 export function reportTurn(mgr: TurnsCtx, s: Session,
   startedAt: number,
   outcome: TurnResult,
-  detail?: string): void {
+  detail?: string): TurnRecord {
   const agent = s.info.agent ?? ''
   const resetAt = outcome.limit?.resetAt
-  mgr.bus.emit('agent.turn', {
+  const open = s.openInv
+  const record: TurnRecord = {
     ts: new Date().toISOString(),
     agent,
     kind: mgr.agentKinds.get(agent) ?? '',
@@ -287,8 +297,20 @@ export function reportTurn(mgr: TurnsCtx, s: Session,
     outcome: outcome.limit ? 'limited' : turnOutcome({ ...outcome, detail }, mgr.vocabulary(s).limits),
     ...usageFields(s.usage),
     ...(detail ? { detail } : {}),
-    ...(resetAt ? { resetAt } : {})
-  })
+    ...(resetAt ? { resetAt } : {}),
+    ...(open && s.invTurn
+      ? {
+          invocation: open.invocation,
+          turn: s.invTurn.id,
+          turnKind: s.invTurn.kind,
+          actor: open.actor,
+          correlation: open.cause.correlation,
+          ...(open.cause.step !== undefined ? { step: open.cause.step } : {})
+        }
+      : {})
+  }
+  mgr.bus.emit('agent.turn', record)
+  return record
 }
 
 /** Post-turn decision for this session: `postTurnDecision` with the role's
@@ -356,7 +378,9 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
   context?: PromptContext[],
   images?: PromptImage[],
   /** Where the prompt came from; the start prompt is the user's. */
-  origin: TurnOrigin = { origin: 'user' }): Promise<void> {
+  origin: TurnOrigin = { origin: 'user' },
+  /** The invocation this prompt starts or continues; none = queued before AIM (a legacy one). */
+  tag?: InvocationTag): Promise<void> {
   s.promptRunning = true
   const startedAt = Date.now()
   s.turnStartedAt = startedAt
@@ -381,6 +405,8 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       }
     : undefined
   s.turn = turn
+  // The prompt's invocation is now the session's open one (before the first await).
+  const inv = openFor(mgr, s, tag, turn?.id)
   // A cut DPM turn carried on: its message now opens this turn (the same
   // logical turn under its new id), so `checkpointBefore`/`userPrompts` find
   // it by the id this turn settles with (requirements-delivery.md §4.1). Its
@@ -392,8 +418,13 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
   }
   // Until the body says how it ended, it threw.
   let outcome: SettledTurn['outcome'] = 'failed'
+  // The last round-trip and whether it ended without the contract tool: what a role with no logical turn
+  // is judged by (`plainOutcome`).
+  let last: TurnResult | undefined
+  let lacksContract = false
   try {
-    const first = await mgr.sendTurn(s, text, 'user', false, context, images, carried ? undefined : origin.line, carried ? undefined : origin.dpmLine)
+    const first = await mgr.sendTurn(s, text, 'user', false, context, images, carried ? undefined : origin.line, carried ? undefined : origin.dpmLine, inv.kind)
+    last = first
     if (first.limit) {
       mgr.onLimited(s, first.limit)
       outcome = 'limited'
@@ -414,8 +445,14 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       s,
       nudgePromptFor(sessionRole(s.info), !!s.info.watcher?.final),
       'system',
-      true
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'nudge'
     )
+    last = second
     if (second.limit) {
       mgr.onLimited(s, second.limit)
       outcome = 'limited'
@@ -428,6 +465,7 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       else if (second.stopReason === 'end_turn') s.wakeFailures = 0
     }
     const incomplete = mgr.decideTurn(s, second, true) === 'incomplete'
+    lacksContract = incomplete
     if (turn) outcome = settledOutcome(s, turn, second, incomplete)
     if (incomplete) {
       mgr.push(s, { kind: 'system', text: `turn ended without ${contractToolFor(sessionRole(s.info))}` })
@@ -452,10 +490,17 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       }
       s.cancelledAt = undefined
     }
+    // The invocation is over unless a limit cut it and its continue waits in the queue; decided before
+    // the record is written, so the record says it.
+    const closing = closeOpen(s, inv.invocation)
     // An ordinary session drops `promptRunning` right here; an executor or
     // reviewer after its settled turn is written (`settleTurn`).
     if (turn) await mgr.settleTurn(s, turn, outcome)
-    else s.promptRunning = false
+    else {
+      s.promptRunning = false
+      mgr.schedulePersist(s.ref)
+    }
+    if (closing?.ended(mgr, turn ? outcome : plainOutcome(last, lacksContract))) mgr.schedulePersist(s.ref)
     // Whatever was typed while this turn ran goes next. A no-op when the drain
     // loop is what called this (it owns `draining` and continues on its own) —
     // this is here for the one turn it does not drive, the start prompt.
@@ -464,6 +509,17 @@ export async function runPrompt(mgr: TurnsCtx, s: Session,
       if (s.info.watcher) mgr.schedule()
     })
   }
+}
+
+/** How an invocation of a role with no logical turn ended, from its last round-trip: a limit first (what
+ *  cut it will be continued), then what `settledOutcome` reads. */
+function plainOutcome(last: TurnResult | undefined, incomplete: boolean): InvocationOutcome {
+  if (!last) return 'failed'
+  if (last.limit) return 'limited'
+  if (last.threw) return 'failed'
+  if (last.stopReason === 'cancelled') return 'cancelled'
+  if (last.stopReason && last.stopReason !== 'end_turn') return 'failed'
+  return incomplete ? 'incomplete' : 'ok'
 }
 
 /** How a logical turn ended, from its last round-trip (its nudge, when it had
@@ -606,7 +662,7 @@ export async function drainPending(mgr: TurnsCtx, s: Session): Promise<void> {
       // A paused watcher runs no unattended turn of any kind (§3).
       !(mgr.isWakeWork(s.pending[0]!) && mgr.watcherPaused(s))
     ) {
-      const next = s.pending.shift()!
+      const next = takeNext(mgr, s)!
       consumed = true
       s.interrupted = true
       // Taken into a turn: `SessionsPort.sent` answers `taken` from here on,
@@ -628,7 +684,7 @@ export async function drainPending(mgr: TurnsCtx, s: Session): Promise<void> {
           s.wakeNote = next.origin.note
         }
       }
-      await mgr.runPrompt(s, next.text, next.context, next.images, turnOriginOf(next))
+      await mgr.runPrompt(s, next.text, next.context, next.images, turnOriginOf(next), next.inv)
     }
   } catch (e) {
     log.error('internal.fail', { site: 'pending-drain', s: s.info.id, err: e })

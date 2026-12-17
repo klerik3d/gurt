@@ -1,3 +1,5 @@
+import type { InvocationTag, StartBy, TurnKind } from '../../shared/aim/types'
+import type { TurnRecord } from '../../shared/usage'
 import {
   applyLog,
   missingRepoReason,
@@ -494,11 +496,11 @@ export class SessionManager {
     return drafts.createSession(SessionManager.draftsCtx(this), ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes)
   }
 
-  private startNowOrQueue(sessionId: string): void { return queue.startNowOrQueue(SessionManager.queueCtx(this), sessionId) }
+  private startNowOrQueue(sessionId: string, by: StartBy): void { return queue.startNowOrQueue(SessionManager.queueCtx(this), sessionId, by) }
 
   /** Run now — bypass the queue and start immediately (see {@link startNowOrQueue}
    *  for the one exception: a task already at its concurrency cap). */
-  run(sessionId: string): void {
+  run(sessionId: string, by: StartBy): void {
     this.assertSessionWritable(sessionId)
     const s = this.sessions.get(sessionId)
     if (!s || s.info.state === 'starting' || s.info.state === 'started') return
@@ -506,10 +508,10 @@ export class SessionManager {
     // Gate 2 (see createSession's gate 1 for the rule).
     const missing = missingRepoReason(s.info)
     if (missing) throw new Error(missing)
-    this.startNowOrQueue(sessionId)
+    this.startNowOrQueue(sessionId, by)
   }
 
-  enqueue(sessionId: string): void {
+  enqueue(sessionId: string, by: StartBy): void {
     this.assertSessionWritable(sessionId)
     const s = this.sessions.get(sessionId)
     if (!s || s.info.state === 'starting' || s.info.state === 'started') return
@@ -519,6 +521,7 @@ export class SessionManager {
     if (missing) throw new Error(missing)
     s.info.state = 'queued'
     s.info.handedOff = true
+    s.info.started = structuredClone(by)
     s.info.queuedAt = new Date().toISOString()
     s.startError = undefined
     this.bus.emit('tree.changed', undefined)
@@ -724,14 +727,15 @@ export class SessionManager {
     context?: PromptContext[],
     images?: PromptImage[],
     line?: RpmChatLine,
-    dpmLine?: DpmChatLine): Promise<TurnResult> {
-    return turns.sendTurn(SessionManager.turnsCtx(this), s, text, entryKind, isNudge, context, images, line, dpmLine)
+    dpmLine?: DpmChatLine,
+    turnKind?: TurnKind): Promise<TurnResult> {
+    return turns.sendTurn(SessionManager.turnsCtx(this), s, text, entryKind, isNudge, context, images, line, dpmLine, turnKind)
   }
 
   private reportTurn(s: Session,
     startedAt: number,
     outcome: TurnResult,
-    detail?: string): void {
+    detail?: string): TurnRecord {
     return turns.reportTurn(SessionManager.turnsCtx(this), s, startedAt, outcome, detail)
   }
 
@@ -744,8 +748,9 @@ export class SessionManager {
     text: string,
     context?: PromptContext[],
     images?: PromptImage[],
-    origin?: TurnOrigin): Promise<void> {
-    return turns.runPrompt(SessionManager.turnsCtx(this), s, text, context, images, origin)
+    origin?: TurnOrigin,
+    tag?: InvocationTag): Promise<void> {
+    return turns.runPrompt(SessionManager.turnsCtx(this), s, text, context, images, origin, tag)
   }
   private settleTurn(s: Session, turn: TurnTrack, outcome: SettledTurn['outcome'], opts?: { keepRunning?: boolean }): Promise<void> { return turns.settleTurn(SessionManager.turnsCtx(this), s, turn, outcome, opts) }
   private abandonCarry(s: Session): Promise<void> { return turns.abandonCarry(SessionManager.turnsCtx(this), s) }
@@ -759,7 +764,7 @@ export class SessionManager {
 
   private proactiveHooks(s: Session): ProactiveHooks { return agentEvents.proactiveHooks(SessionManager.agentEventsCtx(this), s) }
   markTemplate(sessionId: string): void { return drafts.markTemplate(SessionManager.draftsCtx(this), sessionId) }
-  spawnRun(templateId: string, title: string): SessionInfo { return drafts.spawnRun(SessionManager.draftsCtx(this), templateId, title) }
+  spawnRun(templateId: string, title: string, by: StartBy): SessionInfo { return drafts.spawnRun(SessionManager.draftsCtx(this), templateId, title, by) }
 
   createAgentDraft(spawnerId: string,
     req: AgentSessionRequest): Promise<{ sessionId: string; title: string }> {
@@ -1062,7 +1067,7 @@ export class SessionManager {
       copyProblem: (sessionId) => m.rpmCopyProblem?.(sessionId),
       draftFrom: (source) => m.draftFrom(source),
       emitState: (s, reason, err) => m.emitState(s, reason, err),
-      enqueue: (sessionId) => m.enqueue(sessionId),
+      enqueue: (sessionId, by) => m.enqueue(sessionId, by),
       get events() { return m.events },
       inheritanceOf: (info) => m.inheritanceOf(info),
       isActive: (s) => m.isActive(s),
@@ -1078,13 +1083,15 @@ export class SessionManager {
       get sessions() { return m.sessions },
       set sessions(v) { m.sessions = v },
       startMeta: (agent, configValues) => m.startMeta(agent, configValues),
-      startNowOrQueue: (sessionId) => m.startNowOrQueue(sessionId)
+      startNowOrQueue: (sessionId, by) => m.startNowOrQueue(sessionId, by)
     }))
   }
 
   private static rpmCtx(m: SessionManager): rpm.RpmCtx {
     return cachedCtx(m, 'rpm', () => ({
       get bus() { return m.bus },
+      get agentKinds() { return m.agentKinds },
+      get events() { return m.events },
       agentKind: (agentId) => m.agentKinds.get(agentId),
       createSession: (ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes) => m.createSession(ref, repos, agentId, startPrompt, action, mcp, autoAllow, configValues, role, skills, network, repoModes),
       drainPending: (s) => m.drainPending(s),
@@ -1095,13 +1102,15 @@ export class SessionManager {
       persistNow: (s) => m.persistNow(s),
       push: (s, entry) => m.push(s, entry),
       get sessions() { return m.sessions },
-      startNowOrQueue: (sessionId) => m.startNowOrQueue(sessionId)
+      startNowOrQueue: (sessionId, by) => m.startNowOrQueue(sessionId, by)
     }))
   }
 
   private static dpmCtx(m: SessionManager): dpm.DpmCtx {
     return cachedCtx(m, 'dpm', () => ({
       get bus() { return m.bus },
+      get agentKinds() { return m.agentKinds },
+      get events() { return m.events },
       claims: (s) => m.claims(s),
       drainPending: (s) => m.drainPending(s),
       get dpmHolds() { return m.dpmHolds },
@@ -1118,6 +1127,7 @@ export class SessionManager {
 
   private static persistenceCtx(m: SessionManager): persistence.PersistenceCtx {
     return cachedCtx(m, 'persistence', () => ({
+      get agentKinds() { return m.agentKinds },
       append: (s, record) => m.append(s, record),
       drainPending: (s) => m.drainPending(s),
       get events() { return m.events },
@@ -1137,6 +1147,8 @@ export class SessionManager {
 
   private static promptsCtx(m: SessionManager): prompts.PromptsCtx {
     return cachedCtx(m, 'prompts', () => ({
+      get agentKinds() { return m.agentKinds },
+      get events() { return m.events },
       abandonCarry: (s) => m.abandonCarry(s),
       assertSessionWritable: (id) => m.assertSessionWritable(id),
       get bus() { return m.bus },
@@ -1200,12 +1212,12 @@ export class SessionManager {
       push: (s, entry) => m.push(s, entry),
       repoHolder: (s) => m.repoHolder(s),
       reportTurn: (s, startedAt, outcome, detail) => m.reportTurn(s, startedAt, outcome, detail),
-      runPrompt: (s, text, context, images, origin) => m.runPrompt(s, text, context, images, origin),
+      runPrompt: (s, text, context, images, origin, tag) => m.runPrompt(s, text, context, images, origin, tag),
       settleTurn: (s, turn, outcome, opts) => m.settleTurn(s, turn, outcome, opts),
       flushLogNow: (s) => m.flushLogNow(s),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),
-      sendTurn: (s, text, entryKind, isNudge, context, images, line, dpmLine) => m.sendTurn(s, text, entryKind, isNudge, context, images, line, dpmLine),
+      sendTurn: (s, text, entryKind, isNudge, context, images, line, dpmLine, turnKind) => m.sendTurn(s, text, entryKind, isNudge, context, images, line, dpmLine, turnKind),
       get sessions() { return m.sessions },
       vocabulary: (s) => m.vocabulary(s),
       watcherPaused: (s) => m.watcherPaused(s),
@@ -1238,7 +1250,7 @@ export class SessionManager {
       pushConfigOption: (s, conn, configId, value) => m.pushConfigOption(s, conn, configId, value),
       repoConflict: (s) => m.repoConflict(s),
       rpmEntryOf: (sessionId) => m.rpmEntryOf?.(sessionId),
-      runPrompt: (s, text, context, images, origin) => m.runPrompt(s, text, context, images, origin),
+      runPrompt: (s, text, context, images, origin, tag) => m.runPrompt(s, text, context, images, origin, tag),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),
       get sessions() { return m.sessions },
@@ -1275,6 +1287,7 @@ export class SessionManager {
 
   private static wakeCtx(m: SessionManager): wake.WakeCtx {
     return cachedCtx(m, 'wake', () => ({
+      get agentKinds() { return m.agentKinds },
       get agentAccounts() { return m.agentAccounts },
       get agentThresholds() { return m.agentThresholds },
       get bootAt() { return m.bootAt },
@@ -1312,7 +1325,7 @@ export class SessionManager {
       claims: (s) => m.claims(s),
       drainPending: (s) => m.drainPending(s),
       earlierQueueItem: (s) => m.earlierQueueItem(s),
-      enqueue: (sessionId) => m.enqueue(sessionId),
+      enqueue: (sessionId, by) => m.enqueue(sessionId, by),
       get frozenTasks() { return m.frozenTasks },
       holdsClone: (s) => m.holdsClone(s),
       holdText: (h) => m.holdText(h),
@@ -1325,6 +1338,7 @@ export class SessionManager {
       repoConflict: (s) => m.repoConflict(s),
       repoHolder: (s) => m.repoHolder(s),
       schedule: () => m.schedule(),
+      schedulePersist: (ref) => m.schedulePersist(ref),
       get sessions() { return m.sessions },
       startSession: (sessionId, by) => m.startSession(sessionId, by),
       get taskCaps() { return m.taskCaps },

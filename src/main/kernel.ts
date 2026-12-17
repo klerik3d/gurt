@@ -34,6 +34,7 @@ import { pruneSessionCheckpoints, restoreSessionCheckpoint, snapshotSessionCheck
 import { createAdminSurface, type AdminSurface } from './adminSurface'
 import { createNotifications, type Notifications } from './notifications'
 import { createUsageLedger, type UsageLedger } from './usage'
+import { createLedger, type Ledger } from './aim/ledger'
 import { createPlanUsage, type PlanUsageStore } from './planUsage'
 import { planHold } from '../shared/planUsage'
 import { listCredentials } from './credentials'
@@ -85,6 +86,8 @@ export interface Kernel {
   notifications: Notifications
   /** Per-turn agent accounting — what the dashboard's agent cards read. */
   usage: UsageLedger
+  /** The AIM journal: invocation and turn events (docs/requirements-invocations.md). */
+  ledger: Ledger
   /** Provider-reported plan limits, cached. The one source that knows what is
    *  *left*; `usage` only knows what gurt itself spent. */
   planUsage: PlanUsageStore
@@ -225,6 +228,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     detach: (id) => sessions.detach(id)
   })
 
+  // The AIM journal: written by the session manager through `SessionEvents.ledger`,
+  // read by scripts/ledger.mjs. Before the manager, which is handed it.
+  const ledger = createLedger()
+
   /** The plan-limit policy, in memory for the same reason as the task caps:
    *  the scheduler asks synchronously. Loaded at boot, before its first pass. */
 
@@ -256,6 +263,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // Rewind checkpoints: host git snapshots of the session's clones
       // (checkpoints.ts) — the refs and clone paths stay out of the manager.
       snapshotCheckpoint: snapshotSessionCheckpoint,
+      ledger,
       restoreCheckpoint: async (info, entryId) => {
         const result = await restoreSessionCheckpoint(info, entryId)
         // The rewound entries' snapshots are obsolete whatever the outcome; a
@@ -589,6 +597,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
         ws.tasks.map((task) => ({ ws: ws.name, task: task.name, max: task.maxConcurrentSessions }))
       )
     )
+    // Invocation ids already in the journal are spent, whatever the saved counter says.
+    const issued = await store.ledgerInvocationFloor().catch(() => new Map<string, number>())
     let done = 0
     for (const { ws, task } of allTasks) {
       done++
@@ -602,7 +612,8 @@ export function createKernel(options: KernelOptions = {}): Kernel {
           log = r.entries.map((entry, i) => ({ seq: i + 1, type: 'entry' as const, entry }))
           await store.appendSessionLog(ws, task, r.info.id, log)
         }
-        restored.push({ ...r, log })
+        const floor = issued.get(r.info.id) ?? 0
+        restored.push({ ...r, log, ...(floor > (r.invSeq ?? 0) ? { invSeq: floor } : {}) })
       }
       sessions.restore(restored)
     }
@@ -662,6 +673,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     bootProgress: () => lastProgress,
     notifications,
     usage,
+    ledger,
     planUsage,
     pii,
     proactive,

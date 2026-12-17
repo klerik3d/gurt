@@ -5,8 +5,11 @@ import { app, clipboard, dialog, ipcMain, shell } from 'electron'
 import { API_METHODS, type GurtApi } from '../shared/api'
 import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName } from '../shared/types'
 import { MCP_DEFS, isLocalMcpEntry, mcpEntryKind } from '../shared/mcp'
+import { USER, userCause, userStartBy } from '../shared/aim/cause'
+import type { StartBy } from '../shared/aim/types'
+import { onUnparsed } from './sessions/invocations'
 import { broadcast } from './broadcast'
-import { assertRepoModes, createKernel } from './kernel'
+import { assertRepoModes, createKernel, type Kernel } from './kernel'
 import { saveBeforeQuit } from './shutdown'
 import { POLL_INTERVAL_MS } from './planUsage'
 import { createLogger, dropSessionLog, enabled, logDir, logLevel, logRenderer } from './log'
@@ -47,6 +50,12 @@ import { clipboardFilePaths } from './clipboardFiles'
 import { checkForUpdates, deferUpdate, installUpdate, updateStatus } from './update'
 
 const log = createLogger('ipc')
+
+/** Who pressed Run / Queue on session `id`: the user — in the name of the DPM fix, when the draft is one. */
+const startedByUser = (kernel: Kernel, id: string): StartBy => {
+  const info = kernel.sessions.sessionInfo(id)
+  return info ? userStartBy(info, onUnparsed) : { actor: USER, cause: userCause(id) }
+}
 
 /**
  * Methods whose arguments carry user or agent prose — prompts, commit messages,
@@ -470,12 +479,12 @@ export function registerIpc(): void {
     sessionRun: async (id) => {
       await kernel.ready
       if (kernel.watchers.ofSession(id)) throw new Error('start a watcher with Start in the Watchers mode')
-      kernel.sessions.run(id)
+      kernel.sessions.run(id, startedByUser(kernel, id))
     },
     sessionEnqueue: async (id) => {
       await kernel.ready
       if (kernel.watchers.ofSession(id)) throw new Error('start a watcher with Start in the Watchers mode')
-      kernel.sessions.enqueue(id)
+      kernel.sessions.enqueue(id, startedByUser(kernel, id))
     },
     sessionCancelQueue: async (id) => kernel.sessions.cancelQueue(id),
     sessionEditPrompt: async (id, text, images) => kernel.sessions.editPrompt(id, text, images),

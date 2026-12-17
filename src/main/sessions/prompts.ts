@@ -11,7 +11,9 @@ import {
   withoutWatch,
   type WatcherState
 } from '../../shared/watchers'
+import { USER, userCause } from '../../shared/aim/cause'
 import type { Bus } from '../bus'
+import { drop, submit, type QueueingCtx } from './invocations'
 import { keptWhenTyping, pendingInfo, syncAwaiting } from './pure'
 import type { Connection, PendingPrompt, Session } from './types'
 
@@ -20,7 +22,7 @@ import type { Connection, PendingPrompt, Session } from './types'
 
 /** What prompts.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
-export interface PromptsCtx {
+export interface PromptsCtx extends QueueingCtx {
   /** A DPM fix's "continue" was dropped: settle that fix as cancelled (`turns.abandonCarry`). */
   abandonCarry(s: Session): Promise<void>
   assertSessionWritable(id: string): void
@@ -55,7 +57,6 @@ export async function prompt(mgr: PromptsCtx, sessionId: string,
   // may wait minutes for the clone, and the caller (the composer) needs its
   // message cleared now. What happened to it afterwards is the timeline's to
   // tell, and a failed turn writes itself there.
-  const id = `p${++mgr.pendingSeq}`
   // What the user types now is the continuation an interrupted session was
   // going to send on its own — it replaces the automatic "continue".
   const queuedAt = s.pending.find((p) => p.auto)?.queuedAt ?? new Date().toISOString()
@@ -69,15 +70,17 @@ export async function prompt(mgr: PromptsCtx, sessionId: string,
       s.info.wake = { at: dropped.origin.at, note: dropped.origin.note ?? '', setAt: dropped.origin.wake }
     const line = prefaceFor(w, s.info.wake, Date.now())
     if (line) s.preface = s.preface ? `${s.preface}\n${line}` : line
-    s.pending = s.pending.filter((p) => !p.auto || (isWakeOrigin(p.origin) && !!p.origin.final))
-  } else s.pending = s.pending.filter(keptWhenTyping)
-  s.pending.push({
-    id,
-    queuedAt,
+    drop(mgr, s, (p) => !(!p.auto || (isWakeOrigin(p.origin) && !!p.origin.final)), 'user-typed')
+  } else drop(mgr, s, (p) => !keptWhenTyping(p), 'user-typed')
+  const { id } = submit(mgr, s, {
+    actor: USER,
+    cause: userCause(s.info.id),
+    via: 'user',
     text,
+    queuedAt,
     ...(context?.length ? { context } : {}),
     ...(images?.length ? { images } : {})
-  })
+  }, 'back')
   await mgr.persistNow(s)
   s.recovering = false
   void mgr.drainPending(s)
@@ -108,7 +111,7 @@ export function clearPending(mgr: PromptsCtx, sessionId: string): PendingPromptI
   const out = s.pending.filter((p) => !p.auto).map(pendingInfo)
   const finalQueued = s.pending.some((p) => isWakeOrigin(p.origin) && !!p.origin.final)
   const carried = s.pending.some((p) => p.continues)
-  s.pending = []
+  drop(mgr, s, () => true, 'cleared')
   if (carried) void mgr.abandonCarry(s)
   mgr.schedulePersist(s.ref)
   mgr.dropAuto(s, 'all', finalQueued)
@@ -122,9 +125,8 @@ export function clearPending(mgr: PromptsCtx, sessionId: string): PendingPromptI
 export function cancelPending(mgr: PromptsCtx, sessionId: string, promptId: string): PendingPromptInfo | undefined {
   const s = mgr.sessions.get(sessionId)
   if (!s) return undefined
-  const i = s.pending.findIndex((p) => p.id === promptId)
-  if (i < 0) return undefined
-  const [gone] = s.pending.splice(i, 1)
+  if (!s.pending.some((p) => p.id === promptId)) return undefined
+  const [gone] = drop(mgr, s, (p) => p.id === promptId, 'cancelled')
   if (gone?.continues) void mgr.abandonCarry(s)
   mgr.schedulePersist(s.ref)
   // Cancelling the automatic "continue" is "do not resume this one by
@@ -150,7 +152,7 @@ export function dropAuto(mgr: PromptsCtx, s: Session, which: 'all' | 'limit' | '
   const atEnd = finalWithdrawn || !!w.final
   s.info.wake = undefined
   if (w.watch) s.info.watcher = withoutWatch(w)
-  s.pending = s.pending.filter((p) => !isWakeOrigin(p.origin))
+  drop(mgr, s, (p) => isWakeOrigin(p.origin), 'wake-withdrawn')
   mgr.schedulePersist(s.ref)
   mgr.bus.emit('session.changed', { sessionId: s.info.id })
   if (atEnd)

@@ -6,6 +6,7 @@
 // refused one because a limit was reached. How much of a plan is *used* has
 // exactly one honest source — the provider's own usage endpoint (see
 // shared/planUsage.ts) — so nothing here derives a quota from turn counts.
+import type { Actor, TurnKind } from './aim/types'
 import type { SessionUsage } from './types'
 import { NO_LIMITS, type LimitPatterns } from './agentVocabulary'
 
@@ -45,6 +46,14 @@ export interface TurnRecord {
   detail?: string
   /** Provider-stated reset time, when the refusal named one (ISO). */
   resetAt?: string
+  /** AIM (docs/requirements-invocations.md): the invocation this round-trip belongs to, its id
+   *  (`<invocation>/<n>`) and kind, who asked and in the name of what. Absent on older records. */
+  invocation?: string
+  turn?: string
+  turnKind?: TurnKind
+  actor?: Actor
+  correlation?: string
+  step?: string
 }
 
 /**

@@ -1,8 +1,10 @@
+import { dpmActor, dpmCause } from '../../shared/aim/cause'
 import { taskKey } from '../../shared/keys'
 import { repoMode, sessionRole, type ChatEntry, type ChatEntryBase } from '../../shared/types'
 import { dpmChatLineSummary, type DpmChatLine } from '../../dpm/core'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
+import { onUnparsed, submit, type QueueingCtx } from './invocations'
 import type { DpmHold } from './queue'
 import type { Claim, Session } from './types'
 
@@ -14,7 +16,7 @@ const log = createLogger('sessions')
 // src/main/dpmPorts/sessions.ts.
 
 /** What dpm.ts needs of the session manager. */
-export interface DpmCtx {
+export interface DpmCtx extends QueueingCtx {
   readonly bus: Bus
   claims(s: Session): Claim[]
   drainPending(s: Session): Promise<void>
@@ -53,8 +55,14 @@ export async function send(mgr: DpmCtx, sessionId: string, m: { key: string; tex
   if (!s) throw new Error('unknown session')
   if (sent(mgr, sessionId, m.key) !== 'unknown') return
   if (s.info.state !== 'started') throw new Error('session is not started')
-  const id = `p${++mgr.pendingSeq}`
-  s.pending.push({ id, queuedAt: new Date().toISOString(), text: m.text, auto: true, origin: { dpm: m.key, line: m.line } })
+  const { id } = submit(mgr, s, {
+    actor: dpmActor(s.ref.workspace, s.ref.task, m.key, onUnparsed),
+    cause: dpmCause(s.ref.workspace, s.ref.task, m.key, onUnparsed),
+    via: 'dpm',
+    text: m.text,
+    auto: true,
+    origin: { dpm: m.key, line: m.line }
+  }, 'back')
   await mgr.persistNow(s)
   void mgr.drainPending(s)
   if (s.pending.some((p) => p.id === id)) {

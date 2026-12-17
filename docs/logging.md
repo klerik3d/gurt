@@ -172,6 +172,9 @@ escaped, and `\n` written as `\\n`, so one record stays one line.
 | `rpc.msg`                 | DBG   | `s`, `dir`, `method`, `id`, `bytes`                        |
 | `rpc.oversize`            | WRN   | `s`, `chars`, `cap` — an over-cap frame dropped whole; sizes only, never the frame |
 | `window.error` / `window.unhandledrejection` | ERR | `message`, `source`, `line`, `err`       |
+| `ledger.write.fail`       | ERR   | `type` (the AIM event type, or `prune`), `err` — a journal line could not be written; the turn went on (docs/requirements-invocations.md) |
+| `aim.missing`             | WRN   | `s` — a turn started with no open invocation to count it in; the turn runs, its journal lines are skipped |
+| `aim.cause.unparsed`      | WRN   | `key` — an RPM/DPM step key that does not read `<id>:<n>:<step>`; the cause is filed as `rpm:?` / `dpm:?` with the key verbatim |
 | `internal.fail`           | ERR   | `site`, `err`, plus whatever identifiers (`s`, `ws`, `task`, …) the failed operation carried |
 
 † The container lifecycle — `docker build`, `pull`, `create`, `start`, the

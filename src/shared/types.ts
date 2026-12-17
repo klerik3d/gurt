@@ -5,6 +5,7 @@ import type { PendingWake, WakeOrigin, WatcherConfig, WatcherState, WatcherView 
 import { sanitizeDomainPolicy, type DomainPolicy } from './proxy'
 import type { RpmChatLine, SettledTurn } from '../rpm/core'
 import type { DpmChatLine } from '../dpm/core'
+import type { InvocationTag, OpenInvocation, StartBy } from './aim/types'
 
 /** How much of an MCP server's toolset the agent may use. */
 export type McpMode = 'read-only' | 'full'
@@ -793,6 +794,9 @@ export interface SessionInfo {
    *  `draft`, but it stays the user's — `update_session` refuses it from then
    *  on. Not carried by copies. */
   handedOff?: true | undefined
+  /** Who queued or ran this session last, and in the name of what (AIM,
+   *  docs/requirements-invocations.md). Never copied. */
+  started?: StartBy | undefined
   /** Present only on an RPM reviewer (t3v2 §6.4), which only RPM creates: the
    *  executor it reviews and the step key that created it (how a restart
    *  finds it instead of creating another). */
@@ -1295,6 +1299,8 @@ export interface PersistedPrompt {
   origin?: { limit: true; of: 'wake' | 'user' } | WakeOrigin | { rpm: string; line?: RpmChatLine | undefined } | { dpm: string; line?: DpmChatLine | undefined } | undefined
   /** The "continue" of a cut executor/reviewer turn (`PendingPrompt.continues`). */
   continues?: true | undefined
+  /** The invocation this prompt belongs to (`PendingPrompt.inv`). Absent = written before step 1. */
+  inv?: InvocationTag | undefined
 }
 
 /** A DPM turn in flight (requirements-delivery.md §5.4): the fix's key, the
@@ -1348,6 +1354,10 @@ export interface PersistedSession {
   dpmInFlight?: DpmInFlight | undefined
   /** A reviewer's start line (`createReviewer`): its start prompt shows as it. */
   startLine?: RpmChatLine | undefined
+  /** Invocations minted so far (`Session.invSeq`): never reset, so an id is never handed out twice. */
+  invSeq?: number | undefined
+  /** The invocation open when the record was written (`Session.openInv`). */
+  openInv?: OpenInvocation | undefined
   /** Legacy pre-log format; migrated to the JSONL log on restore. */
   entries?: ChatEntry[] | undefined
 }
