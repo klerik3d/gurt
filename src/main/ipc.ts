@@ -13,6 +13,8 @@ import { createLogger, dropSessionLog, enabled, logDir, logLevel, logRenderer } 
 import {
   getCredentials,
   setCredentials,
+  addCredential,
+  deleteCredential,
   credentialUsedBy,
   checkMcpEntryCredential
 } from './credentials'
@@ -71,6 +73,8 @@ const OPAQUE_ARGS = new Set<keyof GurtApi>([
   'renameSession',
   'changesCommit',
   'setCredentials',
+  // One new entry, its secret in cleartext — the same payload as setCredentials'.
+  'addCredential',
   // The whole entry rides in the call; its secret fields only ever hold masks,
   // but the payload is a credential's and stays opaque like setCredentials'.
   'oauthSignIn',
@@ -200,6 +204,8 @@ export function registerIpc(): void {
     },
     getCredentials: () => getCredentials(),
     setCredentials: (data) => setCredentials(data),
+    addCredential: (entry) => addCredential(entry),
+    deleteCredential: (id) => deleteCredential(id),
     credentialUsedBy: (id) => credentialUsedBy(id),
     oauthSignIn: (entry) => oauthSignIn(entry),
     oauthCancel: async (id) => cancelOAuthSignIn(id),

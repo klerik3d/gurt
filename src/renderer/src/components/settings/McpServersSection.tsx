@@ -680,33 +680,41 @@ function McpServerModal({
     setEnvRows(liftRows('env', mcpEnvRows(parsed.env)))
   }
 
-  /** Store every pending secret the entry still links as an `mcp-token`, in one
-   *  write, and return pending id → real id. Written before the entry, so a
-   *  failure here leaves no entry pointing at a credential that does not
-   *  exist; and swapped into the rows at once, so a retry after the entry's
-   *  own save fails does not store them twice. */
+  /** Store every pending secret the entry still links as an `mcp-token` and
+   *  return pending id → real id. Written before the entry, so a failure here
+   *  leaves no entry pointing at a credential that does not exist. Each one is
+   *  its own `addCredential` — the store is never rewritten from this modal's
+   *  copy of it — and whatever was stored is swapped into the rows at once,
+   *  even when a later one fails, so a retry does not store it twice. */
   const createCredentials = async (): Promise<Record<string, string>> => {
     const used = mcpCredentialIds(entry).filter((cid) => isPending(cid) && pending[cid])
     if (!used.length) return {}
-    const fresh: CredentialEntry[] = used.map((pid) => ({
-      id: crypto.randomUUID(),
-      label: `${id.trim() || 'mcp'} ${pending[pid]!.name}`,
-      kind: 'mcp-token',
-      hosts: [],
-      data: { secret: pending[pid]!.value }
-    }))
-    const file = await window.gurt.getCredentials()
-    await window.gurt.setCredentials({ credentials: [...file.credentials, ...fresh] })
-    const relink = Object.fromEntries(used.map((pid, k) => [pid, fresh[k]!.id]))
+    const relink: Record<string, string> = {}
     const swap = (list: McpRow[]): McpRow[] =>
       list.map((r) =>
         isMcpCredentialRef(r.value) && relink[r.value.credentialId]
           ? { ...r, value: { ...r.value, credentialId: relink[r.value.credentialId]! } }
           : r
       )
-    setHeaders(swap)
-    setEnvRows(swap)
-    setCredentials((await window.gurt.getCredentials()).credentials)
+    try {
+      for (const pid of used) {
+        const cid = crypto.randomUUID()
+        await window.gurt.addCredential({
+          id: cid,
+          label: `${id.trim() || 'mcp'} ${pending[pid]!.name}`,
+          kind: 'mcp-token',
+          hosts: [],
+          data: { secret: pending[pid]!.value }
+        })
+        relink[pid] = cid
+      }
+    } finally {
+      if (Object.keys(relink).length) {
+        setHeaders(swap)
+        setEnvRows(swap)
+        setCredentials((await window.gurt.getCredentials()).credentials)
+      }
+    }
     return relink
   }
 
@@ -719,14 +727,10 @@ function McpServerModal({
     const drop = [...mintedRef.current].filter((cid) => !keep.includes(cid))
     mintedRef.current.clear()
     if (!drop.length) return
-    try {
-      const file = await window.gurt.getCredentials()
-      await window.gurt.setCredentials({
-        credentials: file.credentials.filter((c) => !drop.includes(c.id))
-      })
-    } catch {
-      // Still listed in Credentials, unused, where it can be deleted.
-    }
+    // One by one inside main's save chain — never a rewrite of the store from
+    // a copy read here, which could drop an entry added meanwhile. A failure
+    // leaves it listed in Credentials, unused, where it can be deleted.
+    for (const cid of drop) await window.gurt.deleteCredential(cid).catch(() => {})
   }
 
   dropMintedRef.current = dropMinted

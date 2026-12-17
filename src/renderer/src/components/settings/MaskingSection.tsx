@@ -272,11 +272,24 @@ export function MaskingSection() {
                       <CredentialPick
                         tokens={detectors}
                         value={settings.credentialId}
+                        noneLabel="none"
                         onPick={(credentialId) => void save({ credentialId })}
+                        create={{
+                          kinds: ['pii-detector'],
+                          label: 'presidio',
+                          // The ANALYZER URL above wins over the credential's
+                          // (presidioUrl in shared/pii.ts): while it is set, the
+                          // new key is for that server, and the form says so
+                          // rather than take a URL nothing would call.
+                          ...(settings.presidioUrl
+                            ? {
+                                data: { url: settings.presidioUrl },
+                                locked: { url: 'set by ANALYZER URL above — clear it there to use another' }
+                              }
+                            : {})
+                        }}
+                        onCreated={(entry) => setCredentials((prev) => [...prev, entry])}
                       />
-                      {detectors.length === 0 && (
-                        <div className="fld-hint">no pii detector credentials yet</div>
-                      )}
                     </div>
                   </>
                 ) : (

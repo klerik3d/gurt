@@ -172,6 +172,15 @@ export interface GurtApi {
   getCredentials(): Promise<CredentialsFile>
   /** Replace the whole credential set; rejects if a still-linked entry was dropped. */
   setCredentials(data: CredentialsFile): Promise<void>
+  /** Store one new entry — a credential created where it is used (a repo, an
+   *  agent, Masking) rather than in Credentials first. Not a whole-file
+   *  replace: nothing another writer stored meanwhile is dropped. A git-token
+   *  is verified and identity-stamped like any save; an existing id rejects. */
+  addCredential(entry: CredentialEntry): Promise<void>
+  /** Delete one entry by id, read and written inside main's save chain — so a
+   *  form taking back a credential it created never rewrites the store from a
+   *  stale copy. No-op when it is already gone; rejects while it is linked. */
+  deleteCredential(id: string): Promise<void>
   /** Repos (as `ws/repo`) linking to a credential id — for delete-blocking. */
   credentialUsedBy(id: string): Promise<string[]>
   /** Run the OAuth sign-in for an `oauth` entry (system browser + loopback
@@ -691,6 +700,8 @@ const METHODS = {
   getAgentConfig: 'read',
   getCredentials: 'read', //    ids, labels, kinds — no values (§5.1)
   setCredentials: 'none', //    §5.1: no write path into the credential store
+  addCredential: 'none', //     the same write path, one entry at a time
+  deleteCredential: 'none', //  the same write path, one entry at a time
   credentialUsedBy: 'read',
   oauthSignIn: 'none', //       host browser + a credential-store write
   oauthCancel: 'none', //       controls the same host-side flow
