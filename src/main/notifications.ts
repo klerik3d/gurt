@@ -116,10 +116,13 @@ export function createNotifications(
       if (ring.length > NOTIFICATION_RING_CAP) ring.shift()
       bus.emit('notification.created', record)
     }
-    if (p.external)
-      sendExternal(type, record).catch((e: unknown) =>
+    if (p.external) {
+      try {
+        sendExternal(type, record)
+      } catch (e) {
         log.error('internal.fail', { site: 'send-external', type, s: sessionId, err: e })
-      )
+      }
+    }
   }
 
   function notifyError(sessionId: string, ref: EnvRef, detail: string): void {

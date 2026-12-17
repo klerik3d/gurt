@@ -19,9 +19,7 @@ export function setExternalSink(next: ExternalSink | undefined): void {
   sink = next
 }
 
-// `async` with no `await`: the seam allows for delivery that waits; the push
-// sink does not. The `.catch` at the call site (notifications.ts) stays for it.
-export async function sendExternal(type: NotificationType, record: NotificationRecord): Promise<void> {
+export function sendExternal(type: NotificationType, record: NotificationRecord): void {
   // `record.title` embeds the session's (free-form, user-editable) display
   // title — never logged, never sent: same rule `OPAQUE_ARGS` gives
   // `renameSession` in ipc.ts, and a push carries no title (§8.3).

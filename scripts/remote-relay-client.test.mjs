@@ -277,7 +277,7 @@ test('notifications become pushes: a type and a session id, nothing else', async
   })
   await until(() => r.client.status.state === 'ready', 'ready')
   const TITLE = 'checkout · SECRET-SESSION-TITLE'
-  await m.sendExternal('awaiting', {
+  m.sendExternal('awaiting', {
     id: 'n1',
     type: 'awaiting',
     sessionId: 'sess-9',
@@ -293,7 +293,7 @@ test('notifications become pushes: a type and a session id, nothing else', async
   assert.ok(!wire.includes('SECRET') && !wire.includes('rm -rf'), 'no title, no detail on the wire')
   r.stop()
   // Stopped: the sink is gone, a notification goes nowhere.
-  await m.sendExternal('error', { id: 'n2', type: 'error', sessionId: 's', ref: {}, title: '', detail: '', ts: '', read: false })
+  m.sendExternal('error', { id: 'n2', type: 'error', sessionId: 's', ref: {}, title: '', detail: '', ts: '', read: false })
   await settle()
   assert.equal(relay.pushes.length, 1)
 })
