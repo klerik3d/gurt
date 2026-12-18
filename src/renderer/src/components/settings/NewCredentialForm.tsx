@@ -131,8 +131,8 @@ export function NewCredentialForm({
       }
       const entry = await stored()
       if (entry) onCreated(entry)
-    } catch (err) {
-      const message = errorText(err)
+    } catch (e) {
+      const message = errorText(e)
       if (alive.current && !/(^|: |Error: )sign-in cancelled$/.test(message)) setError(message)
     } finally {
       signingRef.current = false

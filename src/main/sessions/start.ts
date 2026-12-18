@@ -605,7 +605,7 @@ export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: Mc
     s.attachedMcp = mcpServers.map(({ name }) => name)
     mgr.cacheAgentConfig(s)
     mgr.schedulePersist(s.ref)
-  } catch (error) {
+  } catch (e) {
     if (live()) {
       try {
         const mcpServers = await attachMcp(mgr, s, ctx)
@@ -621,8 +621,8 @@ export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: Mc
         throw new Error('MCP changes failed and the previous setup could not be restored. Send a message to reconnect.')
       }
     }
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(ctx.proxy.token ? message.replaceAll(ctx.proxy.token, '[redacted]') : message, { cause: error })
+    const message = e instanceof Error ? e.message : String(e)
+    throw new Error(ctx.proxy.token ? message.replaceAll(ctx.proxy.token, '[redacted]') : message, { cause: e })
   } finally {
     s.mcpApplying = undefined
     s.draining = false
