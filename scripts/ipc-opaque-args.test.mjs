@@ -65,6 +65,7 @@ const SAFE_ARGS = new Set([
   'terminalCreate',
   'terminalSnapshot',
   'terminalResize',
+  'terminalBusy',
   'terminalClose',
   // Reads. No arguments at all, or a workspace/task/repo/session key.
   'getTree',

@@ -27,11 +27,11 @@ function fixture(loader) {
   const ptys = []
   const outputs = []
   const updates = []
-  const spawn = (_shell, _args, options) => {
+  const spawn = (shell, _args, options) => {
     const dataHandlers = new Set()
     const exitHandlers = new Set()
     const pty = {
-      options, writes: [], sizes: [], killed: false,
+      options, process: path.basename(shell), writes: [], sizes: [], killed: false,
       onData(fn) { dataHandlers.add(fn); return { dispose: () => dataHandlers.delete(fn) } },
       onExit(fn) { exitHandlers.add(fn); return { dispose: () => exitHandlers.delete(fn) } },
       write(data) { this.writes.push(data) },
@@ -49,6 +49,25 @@ function fixture(loader) {
   )
   return { manager, ptys, outputs, updates }
 }
+
+test('busy reports only a live foreground program other than the shell', async () => {
+  const { manager, ptys } = fixture()
+  const { id } = await manager.create('one', 'alpha')
+  assert.equal(manager.busy(id), null)
+  ptys[0].process = `-${ptys[0].process.replace(/\.exe$/i, '').toUpperCase()}.EXE`
+  assert.equal(manager.busy(id), null)
+  ptys[0].process = 'node'
+  assert.equal(manager.busy(id), 'node')
+  ptys[0].exit(0)
+  assert.equal(manager.busy(id), null)
+
+  const live = await manager.create('one', 'alpha')
+  ptys[1].process = 'node'
+  manager.close(live.id)
+  assert.equal(ptys[1].killed, true)
+  assert.equal(manager.busy(live.id), null)
+  manager.dispose()
+})
 
 test('switching scopes and repeated opens reuse the same live shell and screen output', async () => {
   const { manager, ptys, outputs } = fixture()

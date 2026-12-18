@@ -16,6 +16,7 @@ import { useHotkeys } from '../useHotkeys'
 import { Icon } from './icons'
 import { logErr } from '../log'
 import { colorScheme, useColorScheme, type ColorScheme } from '../colorScheme'
+import { confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
 
 const scopeKey = (ws: string, task: string) => JSON.stringify([ws, task])
@@ -158,6 +159,18 @@ function TerminalSession({ info, visible }: { info: TerminalInfo; visible: boole
   )
 }
 
+async function closeTerminal(info: TerminalInfo): Promise<void> {
+  const name = info.exitCode === null ? await window.gurt.terminalBusy(info.id) : null
+  if (name) {
+    const confirmed = await confirmDialog(
+      `${name} is still running in ${info.title}. Closing the terminal stops it.`,
+      { title: 'Close terminal', confirmText: 'Close terminal', cancelText: 'Keep open', danger: true }
+    )
+    if (!confirmed) return
+  }
+  await window.gurt.terminalClose(info.id)
+}
+
 function TerminalTab({ info, active, onSelect, onError }: {
   info: TerminalInfo
   active: boolean
@@ -214,7 +227,7 @@ function TerminalTab({ info, active, onSelect, onError }: {
       {info.exitCode !== null && <span className="terminal-exited" title={`Shell exited (${info.exitCode})`} aria-label={`Shell exited (${info.exitCode})`} />}
       <button className="terminal-tab-close" title="Close terminal" aria-label={`Close ${info.title}`}
         onClick={() => {
-          void window.gurt.terminalClose(info.id).catch((e: unknown) =>
+          void closeTerminal(info).catch((e: unknown) =>
             onError(errorText(e)))
         }}>
         <Icon name="x" size={12} />
