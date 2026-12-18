@@ -395,7 +395,7 @@ test('a pathological regex is cut off by the time limit, not run to the end', ()
   const evil = new RegExp('^(a+)+$', 'm')
   const input = 'a'.repeat(4000) + '!'
   const t0 = Date.now()
-  assert.equal(m.safeRegexTest(evil, input, 50), false)
+  assert.equal(m.safeRegexTest(evil, input), false)
   assert.ok(Date.now() - t0 < 2000, 'returned promptly')
   assert.equal(m.safeRegexTest(/^(SUCCESS|FAILURE)$/m, 'x\nFAILURE'), true, 'an ordinary pattern still matches')
 })
