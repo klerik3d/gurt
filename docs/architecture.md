@@ -57,7 +57,8 @@ the manager, so the dependencies run one way: `types` → `pure`, `modes`,
   the scheduler pass (`scheduleSync`).
 - `wake.ts` — watcher wakes and plan-limit holds (`wakePass`, `onLimited`).
 - `connection.ts`, `start.ts` — the ACP adapter per session, and the start
-  sequence (MCP servers, skills, start config).
+  sequence (MCP servers, skills, start config), live MCP changes and stopping
+  background tasks.
 - `turns.ts`, `prompts.ts`, `agentEvents.ts` — a turn and its drain loop, the
   prompt queue's outside face, and what the agent says back.
 - `persistence.ts`, `lifecycle.ts`, `drafts.ts` — `sessions.json` and the logs,
