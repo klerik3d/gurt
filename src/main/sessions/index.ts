@@ -4,6 +4,7 @@
 export { SessionManager } from './manager'
 export { adapterExitCode, isDefaultSessionTitle, limitBackoffMs, LIMIT_CONTINUE_PROMPT } from './pure'
 export { desiredModeId, nextModeId, normalizeModes } from './modes'
+export { onUnparsed } from './invocations'
 export {
   assertProposalFits,
   contractToolFor,

@@ -7,7 +7,7 @@ import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName } fr
 import { MCP_DEFS, isLocalMcpEntry, mcpEntryKind } from '../shared/mcp'
 import { USER, userCause, userStartBy } from '../shared/aim/cause'
 import type { StartBy } from '../shared/aim/types'
-import { onUnparsed } from './sessions/invocations'
+import { onUnparsed } from './sessions'
 import { broadcast } from './broadcast'
 import { assertRepoModes, createKernel, type Kernel } from './kernel'
 import { saveBeforeQuit } from './shutdown'
