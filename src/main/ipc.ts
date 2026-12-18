@@ -194,6 +194,7 @@ export function registerIpc(): void {
     terminalSnapshot: async (id) => kernel.terminals.snapshot(id),
     terminalWrite: async (id, data) => kernel.terminals.write(id, data),
     terminalResize: async (id, cols, rows) => kernel.terminals.resize(id, cols, rows),
+    terminalBusy: async (id) => kernel.terminals.busy(id),
     terminalClose: async (id) => kernel.terminals.close(id),
     terminalRename: async (id, title) => kernel.terminals.rename(id, title),
     // Selection pruning treats a missing session as deletion. Never expose a
