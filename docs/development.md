@@ -122,9 +122,10 @@ would shadow it. The process managers use `e` for the step entry in these method
 - `src/rpm/main/engine.ts`: `runCheck`, `runReview`, and `sendExecutor` (one catch each).
 - `src/dpm/main/engine.ts`: `runCommit`, `runPush`, `runOpenPr`, `runRerun`, `runFix` (three catches),
   `runForgeUpdate` (two catches), `runLocalUpdate`, `runReset`, `runForgeMerge`, and `runLocalMerge`.
+- `src/main/aim/ledger.ts`: `write(e)` binds the ledger entry as `e`.
+- `src/renderer/src/components/settings/NewCredentialForm.tsx`: `create(e?: FormEvent)` binds the form event as `e`.
 
-`git grep -nE "catch \((err|error)\)" -- src packages scripts` reports only the shadowing exceptions above
-(plus the dpm ones).
+`git grep -nE "catch \((err|error)\)" -- src packages scripts` reports only the shadowing exceptions above.
 
 - File names: source files in `src/` and `packages/*/src` are camelCase (generated `*.d.ts` excepted). Decision, do not flip back.
 - Components are declared as `function Name() {}`, not as an arrow const (`memo`/`forwardRef` wrappers excepted). Decision, do not flip back.
