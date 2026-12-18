@@ -15,6 +15,7 @@ import {
   type PromptImage,
   type SessionInfo,
 } from '../../shared/types'
+import type { SessionSetup } from '../acpProtocol'
 import { agentMain } from '../agentPlugins'
 import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
@@ -27,7 +28,7 @@ import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
 import { sessionStarted, submitStart, type InvocationsCtx } from './invocations'
 import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
-import { assertNotTemplate, noteConnection } from './pure'
+import { assertNotTemplate, canEditMcp, noteConnection } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
 // Starting a session: the MCP servers and skills it gets, the config the agent is
@@ -47,7 +48,10 @@ export interface StartCtx extends InvocationsCtx {
   readonly bus: Bus
   cacheAgentConfig(s: Session): void
   connection(s: Session, ctx: LaunchContext): Promise<Connection>
+  readonly connections: Map<string, Connection>
+  detach(sessionId: string): void
   readonly detachEpoch: Map<string, number>
+  drainPending(s: Session): Promise<void>
   emitState(s: Session, reason?: SessionStateReason, err?: unknown): void
   readonly events: SessionEvents
   gurtHooks(s: Session): GurtHooks
@@ -541,4 +545,99 @@ export async function setConfigOption(mgr: StartCtx, sessionId: string, configId
   mgr.cacheAgentConfig(s)
   mgr.bus.emit('session.changed', { sessionId })
   mgr.schedulePersist(s.ref)
+}
+
+/** Ask the live adapter to resume the session with `mcpServers`, take the
+ *  config options and commands it reports back, and re-apply the start config
+ *  and auto-allow on top. `afterResume` runs right after the resume returns. */
+async function resumeWithMcp(mgr: StartCtx, s: Session, conn: Connection, acpSessionId: string,
+  setup: Omit<SessionSetup, 'mcpServers'>, mcpServers: AcpHttpMcpServer[], afterResume?: () => void): Promise<void> {
+  const result = await conn.protocol.resumeSession(acpSessionId, { ...setup, mcpServers }, true)
+  afterResume?.()
+  s.configOptions = normalizeConfigOptions(result.configOptions, conn.agent) ?? s.configOptions
+  s.commands = result.commands ?? s.commands
+  await mgr.applyStartConfig(s, conn)
+  await mgr.applyAutoAllow(s, conn)
+}
+
+/** Change a connected ACP v2 session's MCP servers between turns: push the new
+ *  scope to the proxy and resume the live adapter with the new routes. On
+ *  failure, restore the previous selection; if even that fails, disconnect the
+ *  session and revoke its proxy scope. */
+export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: McpSelection[]): Promise<void> {
+  mgr.assertSessionWritable(sessionId)
+  const s = mgr.sessions.get(sessionId)
+  const conn = mgr.connections.get(sessionId)
+  if (!s?.acpSessionId || conn?.protocol.version !== 2 || !conn.mcpContext || !s.attached)
+    throw new Error('MCP editing requires a connected ACP v2 session')
+  if (conn.protocol.capabilities.liveMcpUnavailable) throw new Error(conn.protocol.capabilities.liveMcpUnavailable)
+  if (!canEditMcp(s)) throw new Error('MCP servers can be changed between turns')
+  if (!Array.isArray(selection) || selection.some((item) => !item ||
+    typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(item.id) || item.id === 'gurt' ||
+    (item.mode !== 'read-only' && item.mode !== 'full')) ||
+    new Set(selection.map(({ id }) => id)).size !== selection.length)
+    throw new Error('Invalid MCP selection')
+  const old = s.info.mcp
+  if (selection.length === (old?.length ?? 0) &&
+    selection.every(({ id, mode }) => old?.some((item) => item.id === id && item.mode === mode)) &&
+    selection.every(({ id }) => s.attachedMcp?.includes(id))) return
+
+  const acpSessionId = s.acpSessionId
+  const ctx = conn.mcpContext
+  const live = () => mgr.sessions.get(sessionId) === s && mgr.connections.get(sessionId) === conn &&
+    s.attached && s.acpSessionId === acpSessionId && !conn.expectedExit
+  const assertLive = () => { if (!live()) throw new Error('The session disconnected') }
+  s.draining = true
+  s.mcpApplying = true
+  mgr.bus.emit('session.activity', { sessionId })
+  mgr.bus.emit('session.changed', { sessionId })
+  const setup = { cwd: s.remoteCwd ?? ctx.remoteWorkspaceFolder }
+  let resumeSent = false
+  try {
+    const mcpServers = await attachMcp(mgr, s, ctx, selection)
+    assertLive()
+    if (s.pendingPermissions.size || (s.agentState && s.agentState !== 'idle'))
+      throw new Error('The agent started working while preparing MCP servers')
+    resumeSent = true
+    await resumeWithMcp(mgr, s, conn, acpSessionId, setup, mcpServers, assertLive)
+    assertLive()
+    s.info.mcp = selection
+    s.attachedMcp = mcpServers.map(({ name }) => name)
+    mgr.cacheAgentConfig(s)
+    mgr.schedulePersist(s.ref)
+  } catch (e) {
+    if (live()) {
+      try {
+        const mcpServers = await attachMcp(mgr, s, ctx)
+        if (resumeSent && live()) {
+          await resumeWithMcp(mgr, s, conn, acpSessionId, setup, mcpServers)
+          mgr.cacheAgentConfig(s)
+        }
+      } catch {
+        if (live()) {
+          mgr.detach(sessionId)
+          await mgr.events.revokeProxyScope(sessionId)
+        }
+        throw new Error('MCP changes failed and the previous setup could not be restored. Send a message to reconnect.')
+      }
+    }
+    const message = e instanceof Error ? e.message : String(e)
+    throw new Error(ctx.proxy.token ? message.replaceAll(ctx.proxy.token, '[redacted]') : message, { cause: e })
+  } finally {
+    s.mcpApplying = undefined
+    s.draining = false
+    mgr.bus.emit('session.changed', { sessionId })
+    if (mgr.sessions.get(sessionId) === s) void mgr.drainPending(s)
+    mgr.bus.emit('session.mcpSettled', { sessionId })
+  }
+}
+
+/** Ask the agent to stop one of an attached session's background tasks. */
+export async function stopBackgroundTask(mgr: StartCtx, sessionId: string, kind: string, id: string): Promise<void> {
+  mgr.assertSessionWritable(sessionId)
+  const s = mgr.sessions.get(sessionId)
+  const protocol = mgr.connections.get(sessionId)?.protocol
+  if (!s?.attached || !s.acpSessionId || !protocol?.stopBackgroundTask)
+    throw new Error('Background task cannot be stopped')
+  await protocol.stopBackgroundTask(s.acpSessionId, { kind, id })
 }

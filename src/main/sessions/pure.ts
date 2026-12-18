@@ -2,6 +2,7 @@ import {
   roleIsManagerOwned,
   roleManagerName,
   sessionRole,
+  type BackgroundTask,
   type PendingPromptInfo,
   type SessionInfo,
   type SessionRole
@@ -192,3 +193,25 @@ export function dropAgentState(s: Session): void {
  * prompt, which counts at once.
  */
 export const REQUIRES_ACTION_GRACE_MS = 2000
+
+/** Whether the session's MCP servers can be changed right now: it is started,
+ *  attached and fully idle — no turn, drain, load, start, recovery, poll,
+ *  queued prompt or open permission request. */
+export function canEditMcp(s: Session): boolean {
+  return s.info.state === 'started' && !!s.attached && !s.busy && !s.draining &&
+    !s.promptRunning && !s.nudgePending && !s.loading && !s.startInFlight &&
+    !s.recovering && !s.polling && !s.pending.length && !s.pendingPermissions.size &&
+    (!s.agentState || s.agentState === 'idle')
+}
+
+/** A background task's title: the newest timeline entry for the same tool call
+ *  or subagent, if there is one. */
+export function backgroundTaskTitle(s: Session, item: BackgroundTask): string | undefined {
+  if (!item.id) return undefined
+  for (let i = s.entries.length - 1; i >= 0; i--) {
+    const entry = s.entries[i]
+    if (item.kind === 'tool_call' && entry?.kind === 'tool' && entry.toolCallId === item.id) return entry.title
+    if (item.kind === 'subagent' && entry?.kind === 'subagent' && entry.childSessionId === item.id) return entry.title
+  }
+  return undefined
+}
