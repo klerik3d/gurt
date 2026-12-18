@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
 /** Close a popup on an outside mousedown or Escape while `open`. */
 export function useOutsideClose(
@@ -211,4 +211,33 @@ export function useCarriedFocus(): {
     }),
     []
   )
+}
+
+/** In-flight state for a form's submit actions (Save, Delete): which one is
+ *  running, or null. `during(kind, fn)` marks `kind` busy for as long as `fn`
+ *  runs; while anything is already running it does not start `fn` and resolves
+ *  to undefined, so a second click or keypress that lands before the re-render
+ *  disables the button cannot send the request twice. The guard reads a ref,
+ *  not the state, for that reason.
+ *
+ *  A Delete calls `during` only after its confirm has been answered: the busy
+ *  state must never sit behind a dialog the user has not yet said yes to. */
+export function useBusy<K extends string>(): [
+  busy: K | null,
+  during: <T>(kind: K, fn: () => Promise<T>) => Promise<T | undefined>
+] {
+  const [busy, setBusy] = useState<K | null>(null)
+  const running = useRef<K | null>(null)
+  const during = useCallback(async <T>(kind: K, fn: () => Promise<T>): Promise<T | undefined> => {
+    if (running.current) return undefined
+    running.current = kind
+    setBusy(kind)
+    try {
+      return await fn()
+    } finally {
+      running.current = null
+      setBusy(null)
+    }
+  }, [])
+  return [busy, during]
 }

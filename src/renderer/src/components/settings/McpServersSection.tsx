@@ -35,7 +35,7 @@ import {
   type McpSnippetResult,
   type McpValue
 } from '../../../../shared/mcp'
-import { useCarriedFocus, useOutsideClose } from '../../hooks'
+import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon, InfoDot } from '../icons'
 import { Modal } from '../Modal'
@@ -422,6 +422,7 @@ function McpServerModal({
   const [probed, setProbed] = useState<{ key: string; result: McpProbeResult } | null>(null)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
+  const [busy, during] = useBusy<'save' | 'delete'>()
   /** Credential id of the browser sign-in in flight, if any (§4: one pending
    *  attempt per entry). */
   const [signing, setSigning] = useState<string | null>(null)
@@ -745,20 +746,24 @@ function McpServerModal({
     onClose()
   }
 
-  const save = async () => {
-    setError('')
-    try {
-      const relink = await createCredentials()
-      const saved = normalizeMcpEntry(buildDraft({ relink }))
-      await (editing
-        ? window.gurt.updateMcpServer(ws, saved)
-        : window.gurt.addMcpServer(ws, saved))
-      await dropMinted(mcpCredentialIds(saved))
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
-  }
+  // The whole of it is one busy span: createCredentials mints credentials
+  // before the entry is saved, so a second Save started meanwhile would mint
+  // a second set that nothing links.
+  const save = () =>
+    during('save', async () => {
+      setError('')
+      try {
+        const relink = await createCredentials()
+        const saved = normalizeMcpEntry(buildDraft({ relink }))
+        await (editing
+          ? window.gurt.updateMcpServer(ws, saved)
+          : window.gurt.addMcpServer(ws, saved))
+        await dropMinted(mcpCredentialIds(saved))
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
 
   /**
    * Run it. For a local entry that means installing the package if it is not
@@ -802,6 +807,7 @@ function McpServerModal({
   }
 
   const del = async () => {
+    if (busy) return
     if (
       !(await confirmDialog(`Delete MCP server "${mcpLabel(initial!)}"?`, {
         title: 'Delete MCP server',
@@ -810,19 +816,26 @@ function McpServerModal({
       }))
     )
       return
-    try {
-      await window.gurt.removeMcpServer(ws, initial!.id)
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
+    await during('delete', async () => {
+      try {
+        await window.gurt.removeMcpServer(ws, initial!.id)
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
   }
 
   const filledIn = id.trim() || url.trim() || pkg.trim() || command.trim()
 
   return (
-    <Modal title={editing ? 'Edit MCP server' : 'New MCP server'} width={520} onClose={run(cancelEditor)}>
-      <div className="modal-body env-modal">
+    <Modal
+      title={editing ? 'Edit MCP server' : 'New MCP server'}
+      width={520}
+      onClose={run(cancelEditor)}
+      dismissible={!busy}
+    >
+      <div className="modal-body env-modal" aria-busy={!!busy}>
         <div className="fld">
           <span className="seclabel">TRANSPORT</span>
           <div className="seg">
@@ -1100,8 +1113,8 @@ function McpServerModal({
       </div>
       <div className="modal-foot">
         {editing && (
-          <button className="btn btn-danger-text" onClick={run(del)}>
-            Delete
+          <button className="btn btn-danger-text" disabled={!!busy} onClick={run(del)}>
+            {busy === 'delete' ? 'Deleting…' : 'Delete'}
           </button>
         )}
         {editing && local?.kind === 'npm' && kind === 'npm' && (
@@ -1126,15 +1139,15 @@ function McpServerModal({
           {probing ? 'Testing…' : 'Test'}
         </button>
         <span className="spacer" />
-        <button className="btn" onClick={run(cancelEditor)}>
+        <button className="btn" disabled={!!busy} onClick={run(cancelEditor)}>
           Cancel
         </button>
         <button
           className="btn btn-primary"
-          disabled={!!invalid || !!credError}
+          disabled={!!invalid || !!credError || !!busy}
           onClick={run(save)}
         >
-          Save
+          {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>
     </Modal>
