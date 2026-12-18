@@ -15,6 +15,10 @@ Rules:
   can sit on: `--app`, `--surface`, `--panel`, `--hover`. `--hover` counts:
   every row that carries meta text also has a hover fill. The large-text 3:1
   exception does not apply in practice — `--faint` text is 10–13px.
+- Button size classes (`.btn-xs`, `.btn-sm`) control geometry and type.
+  Keep muted compact text scoped to neutral buttons. Primary and danger
+  buttons keep `--on-accent` and `--on-red` respectively at every size,
+  including on hover.
 - Non-text UI that has to be seen to be used (status dots, focus and input
   borders, icons that stand next to text) reaches **3:1** (SC 1.4.11).
   Decoration (scrollbar thumbs, the resizer grip, hover-only dashed borders) is
@@ -33,8 +37,9 @@ node --test scripts/design-contrast.test.mjs
 
 It reads both palette blocks from `styles.css`, measures every text token on
 every surface, and asserts every pair is ≥ 4.5:1. It also requires that the
-rows below set no opacity, that the danger-button text (`--on-red`) passes on
-`--red` and `--red-hover`, and that `TERMINAL_THEME` mirrors the palette
+rows below set no opacity, that size classes leave button colours alone,
+that primary and danger pairs pass at rest and on hover, that explicit
+hex palette token pairs declared together in a rule pass, and that `TERMINAL_THEME` mirrors the palette
 (`background`=`--app`, `foreground`=`--text`, the status colours, and the
 dark `brightBlack`=`--faint`). There are no `todo` entries: a regression fails
 the suite.
