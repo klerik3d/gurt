@@ -19,6 +19,7 @@ import {
 import { confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
 import { Icon } from './icons'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 
 export interface PresetPanelProps<K extends PresetKind> {
@@ -243,28 +244,34 @@ export function PresetPanel<K extends PresetKind>({
       </div>
       {menu && (
         <RowContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               setOpen(true)
               startEditing({ mode: 'rename', from: menu.name })
               setMenu(undefined)
             }}
           >
             Rename…
-          </div>
-          <div
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item danger"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const n = menu.name
               setMenu(undefined)
               void remove(n)
             }}
           >
             Delete
-          </div>
+          </button>
         </RowContextMenu>
       )}
       {between}

@@ -2,12 +2,13 @@
 // draft, or delete it outright. Both are reachable from every place a session is
 // shown (sidebar row, draft/queued pane, chat header), so the confirmation
 // wording and the follow-up navigation live here once instead of in each caller.
-import { useRef, useState, type JSX } from 'react'
+import { useCallback, useId, useRef, useState, type JSX } from 'react'
 import type { SessionInfo } from '../../../shared/types'
 import { alertDialog, confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
-import { useOutsideClose } from '../hooks'
+import { keepFocus, useOutsideClose } from '../hooks'
 import { Icon } from './icons'
+import { MenuPopup } from './RowContextMenu'
 import { settleReviewEntry } from '../../../rpm/ui'
 
 /** What either action needs to know about its target — a tree row carries this
@@ -153,64 +154,92 @@ export function SessionMenu({
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useOutsideClose(open, ref, () => setOpen(false))
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const buttonId = useId()
+  const close = useCallback(() => setOpen(false), [])
+  useOutsideClose(open, ref, close)
 
   return (
     <div className="session-menu" ref={ref}>
       <button
+        ref={buttonRef}
+        id={buttonId}
+        type="button"
         className={`icon-sq ${open ? 'active' : ''}`}
         title="Session actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name="dots" size={15} />
       </button>
       {open && (
-        <div className="menu session-menu-pop">
-          <div
+        <MenuPopup
+          className="menu session-menu-pop"
+          labelledBy={buttonId}
+          onClose={close}
+          returnTo={() => buttonRef.current}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               setOpen(false)
               void duplicateSession(info.id, (copy) => onSelect(copy.id))
             }}
           >
             <Icon name="copy" size={13} className="faint" />
             <span>Duplicate</span>
-          </div>
+          </button>
           {info.state !== 'draft' && (
-            <div
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 setOpen(false)
                 void recreateSession(info, (draft) => onSelect(draft.id))
               }}
             >
               <Icon name="history" size={13} className="faint" />
               <span>Recreate…</span>
-            </div>
+            </button>
           )}
-          <div className="menu-item" onMouseDown={(e) => {
-            e.preventDefault()
-            setOpen(false)
-            void window.gurt.archiveSession(info.id).then(onDeleted).catch((error: unknown) => alertDialog(errorText(error)))
-          }}>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className="menu-item"
+            onMouseDown={keepFocus}
+            onClick={() => {
+              setOpen(false)
+              void window.gurt.archiveSession(info.id).then(onDeleted).catch((error: unknown) => alertDialog(errorText(error)))
+            }}
+          >
             <Icon name="archive" size={13} className="faint" />
             <span>Archive session</span>
-          </div>
-          <div className="menu-sep" />
-          <div
+          </button>
+          <div className="menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item danger"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               setOpen(false)
               void deleteSession(info).then((deleted) => deleted && onDeleted())
             }}
           >
             <Icon name="trash" size={13} className="faint" />
             <span>Delete session</span>
-          </div>
-        </div>
+          </button>
+        </MenuPopup>
       )}
     </div>
   )

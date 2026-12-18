@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { PublishResult, RepoConfig, Tree } from '../../../../shared/types'
 import {
   credentialKindLabel,
@@ -7,7 +7,7 @@ import {
   type CredentialEntry
 } from '../../../../shared/credentials'
 import { canonicalRepoId } from '../../../../shared/repoId'
-import { useCarriedFocus, useOutsideClose } from '../../hooks'
+import { focusMenuItem, keepFocus, onMenuKeyDown, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { Modal } from '../Modal'
@@ -125,32 +125,15 @@ function RepoModal({
   }
   const credMenuMounted = useCallback((el: HTMLDivElement | null) => {
     credMenuRef.current = el
-    const items = el?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []
-    items[openAt.current === 'first' ? 0 : items.length - 1]?.focus()
+    focusMenuItem(el, openAt.current)
   }, [])
   const pickCred = (id: string) => {
     focus.carry(id ? 'unlink' : 'add', credMenuRef.current)
     setCredentialId(id)
     setCredMenu(false)
   }
-  // Items pick on click — the event a pointer, the keys below and an assistive
-  // technology's activate action all produce; mousedown only keeps focus put.
-  const keepFocus = (e: MouseEvent) => e.preventDefault()
-  const onCredMenuKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    const at = items.indexOf(document.activeElement as HTMLElement)
-    const move = (i: number) => items[(i + items.length) % items.length]?.focus()
-    if (e.key === 'ArrowDown') move(at + 1)
-    else if (e.key === 'ArrowUp') move(at - 1)
-    else if (e.key === 'Home') move(0)
-    else if (e.key === 'End') move(-1)
-    else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) items[at]?.click()
-    else {
-      if (e.key === 'Tab') setCredMenu(false)
-      return
-    }
-    e.preventDefault()
-  }
+  // Items pick on click (`keepFocus` on mousedown); the keys are the shared menu's.
+  const onCredMenuKey = (e: KeyboardEvent<HTMLDivElement>) => onMenuKeyDown(e, () => setCredMenu(false))
 
   useEffect(() => {
     window.gurt.getCredentials().then((f) => setCredentials(f.credentials)).catch(() => {})
@@ -334,7 +317,7 @@ function RepoModal({
                         {c.label} · {credentialKindLabel(c.kind)}
                       </div>
                     ))}
-                    <div className="menu-sep" />
+                    <div className="menu-sep" role="separator" />
                     <div
                       className="menu-item"
                       role="menuitem"

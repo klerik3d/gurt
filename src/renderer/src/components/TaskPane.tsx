@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, type JSX } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
 import type { Tree } from '../../../shared/types'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { alertDialog, confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
-import { useOutsideClose } from '../hooks'
+import { keepFocus, useOutsideClose } from '../hooks'
 import { containerDot } from '../status'
 import { Icon, Dot } from './icons'
+import { MenuPopup } from './RowContextMenu'
 import { AgentTag, EnvTag, RepoTag } from './tags'
 import { run } from '../async'
 import { DeliverySection } from '../../../dpm/ui'
@@ -216,42 +217,61 @@ function ContainerActionsMenu({
 }): JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
-  useOutsideClose(open, ref, () => setOpen(false))
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const buttonId = useId()
+  const close = useCallback(() => setOpen(false), [])
+  useOutsideClose(open, ref, close)
 
   return (
     <div className="session-menu" ref={ref}>
       <button
+        ref={buttonRef}
+        id={buttonId}
+        type="button"
         className={`icon-sq ${open ? 'active' : ''}`}
         title="Container actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <Icon name="dots" size={14} />
       </button>
       {open && (
-        <div className="menu session-menu-pop">
+        <MenuPopup
+          className="menu session-menu-pop"
+          labelledBy={buttonId}
+          onClose={close}
+          returnTo={() => buttonRef.current}
+        >
           {canStop && (
-            <div
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 setOpen(false)
                 onStop()
               }}
             >
               <span>Stop</span>
-            </div>
+            </button>
           )}
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item danger"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               setOpen(false)
               onDelete()
             }}
           >
             <span>Delete</span>
-          </div>
-        </div>
+          </button>
+        </MenuPopup>
       )}
     </div>
   )

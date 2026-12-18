@@ -40,9 +40,13 @@ await bundle({
 })
 const { createKernel } = await import(pathToFileURL(outfile).href)
 
-after(() => {
+after(async () => {
   fs.rmSync(outfile, { force: true })
-  fs.rmSync(GURT_ROOT, { recursive: true, force: true })
+  // The kernel still has session writes buffered when the last test ends; a
+  // tree removed under them fails with ENOTEMPTY. Let them land first, and
+  // retry asynchronously so a late debounced write can finish in between.
+  await kernel.sessions.flushForRestart().catch(() => {})
+  await fs.promises.rm(GURT_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 const ws = 'w'

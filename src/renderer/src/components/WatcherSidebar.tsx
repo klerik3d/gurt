@@ -8,6 +8,7 @@ import { RenameInput, scopeNamesOf } from './Sidebar'
 import { scopeNameInput } from '../../../shared/scopeName'
 import { alertDialog, confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 import { run } from '../async'
 
@@ -160,10 +161,13 @@ export function WatcherSidebar({
       {ctx && (
         <RowContextMenu x={ctx.x} y={ctx.y} onClose={() => setCtx(null)}>
           {!ctx.active && (
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const { name, active } = ctx
               setCtx(null)
               if (!active) setRenaming({ name, draft: name })
@@ -171,12 +175,15 @@ export function WatcherSidebar({
           >
             <Icon name="edit" size={13} className="faint" />
             <span>Rename</span>
-          </div>
+          </button>
           )}
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const { name } = ctx
               setCtx(null)
               run(duplicate)(name)
@@ -184,12 +191,15 @@ export function WatcherSidebar({
           >
             <Icon name="copy" size={13} className="faint" />
             <span>Clone</span>
-          </div>
-          <div className="menu-sep" />
-          <div
+          </button>
+          <div className="menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item danger"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const { name } = ctx
               setCtx(null)
               run(del)(name)
@@ -197,7 +207,7 @@ export function WatcherSidebar({
           >
             <Icon name="trash" size={13} className="faint" />
             <span>Delete</span>
-          </div>
+          </button>
         </RowContextMenu>
       )}
     </aside>

@@ -8,6 +8,7 @@ import { RenameInput, scopeNamesOf } from './Sidebar'
 import { scopeNameInput } from '../../../shared/scopeName'
 import { alertDialog, confirmDialog } from '../dialog'
 import { errorText } from '../errorText'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 import { run } from '../async'
 
@@ -234,10 +235,13 @@ export function ProactiveSidebar({
       {ctx && (
         <RowContextMenu x={ctx.x} y={ctx.y} onClose={() => setCtx(null)}>
           {!ctx.agent.activeRun && (
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const a = ctx.agent
               setCtx(null)
               startRename(a)
@@ -245,12 +249,15 @@ export function ProactiveSidebar({
           >
             <Icon name="edit" size={13} className="faint" />
             <span>Rename</span>
-          </div>
+          </button>
           )}
-          <div
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const a = ctx.agent
               setCtx(null)
               run(duplicate)(a)
@@ -258,12 +265,15 @@ export function ProactiveSidebar({
           >
             <Icon name="copy" size={13} className="faint" />
             <span>Clone</span>
-          </div>
-          <div className="menu-sep" />
-          <div
+          </button>
+          <div className="menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
             className="menu-item danger"
-            onMouseDown={(e) => {
-              e.preventDefault()
+            onMouseDown={keepFocus}
+            onClick={() => {
               const a = ctx.agent
               setCtx(null)
               run(del)(a)
@@ -271,7 +281,7 @@ export function ProactiveSidebar({
           >
             <Icon name="trash" size={13} className="faint" />
             <span>Delete</span>
-          </div>
+          </button>
         </RowContextMenu>
       )}
     </aside>
