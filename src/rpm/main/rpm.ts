@@ -158,8 +158,9 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         const { live, status } = engine.decorate(view(fold(rec.entries), rec.entries))
         return [{ executor, enabled, live, status }]
       }),
-    async setConfig(executor, patch) {
+    async setConfig(executor, { replaceOptions, ...patch }) {
       checkPatch(patch)
+      if (replaceOptions !== undefined && typeof replaceOptions !== 'boolean') throw new Error('replaceOptions must be true or false.')
       await journals.serial(executor, async () => {
         const cur = journals.config(executor)
         // The same client: the patch's options land on the stored ones, so a pick that
@@ -168,7 +169,10 @@ export function createRpmImpl(ports: RpmPorts, opts?: { clock?: Clock; warn?: (m
         // from the patch's options alone.
         const reviewer = patch.reviewer && {
           agent: patch.reviewer.agent,
-          options: patch.reviewer.agent === cur.reviewer.agent ? { ...cur.reviewer.options, ...patch.reviewer.options } : { ...patch.reviewer.options }
+          options:
+            patch.reviewer.agent === cur.reviewer.agent && !replaceOptions
+              ? { ...cur.reviewer.options, ...patch.reviewer.options }
+              : { ...patch.reviewer.options }
         }
         const next: RpmConfig = { ...cur, ...patch, ...(reviewer && { reviewer }) }
         await journals.writeConfig(executor, next)

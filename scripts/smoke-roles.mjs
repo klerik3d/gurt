@@ -132,9 +132,16 @@ const pickEnv = async (name) => {
   await page.waitForSelector('.ns-body .pick-menu', { state: 'detached', timeout: 5000 })
 }
 /** Open the draft's Config tab — a session's pane lands on Chat. */
+/** The Config tab folds its settings under the presets while one of them
+ *  matches (PresetPanel.tsx): open them to reach the fields inside. */
+const unfoldSettings = async () => {
+  const fold = page.locator('.ns-body .preset-fold .subfold[aria-expanded="false"]')
+  if (await fold.count()) await fold.first().click()
+}
 const openConfig = async () => {
   await page.click('.tab-btn:has-text("Config")')
   await page.waitForSelector('.ns-body', { timeout: 5000 })
+  await unfoldSettings()
 }
 const sessionsFile = path.join(GURT_ROOT, ws, task, 'sessions.json')
 const sessions = () => JSON.parse(fs.readFileSync(sessionsFile, 'utf8'))

@@ -228,6 +228,9 @@ try {
   console.log('proactive: seeded agent, runs, raised scopes, phrase settings OK')
 
   // The template's Config: role locked to proactive, env the base image.
+  // The role sits under the folded settings while a preset matches (PresetPanel.tsx).
+  const fold = page.locator('.ns-body .preset-fold .subfold[aria-expanded="false"]')
+  if (await fold.count()) await fold.first().click()
   const roleRow = '.ns-body .seclabel-row:has(.seclabel:text-is("ROLE")) + .pick-row'
   await page.waitForSelector(`${roleRow}[disabled]:has-text("proactive")`, { timeout: 5000 })
   const envRow = '.ns-body .seclabel-row:has(.seclabel:text-is("ENVIRONMENT")) + .pick-wrap .pick-value'

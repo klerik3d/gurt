@@ -538,6 +538,21 @@ test('default title follows role', () => {
   )
 })
 
+test('the same role again keeps the title as it is numbered', async () => {
+  const task4 = 'renaming'
+  fs.mkdirSync(path.join(GURT_ROOT, ws, task4), { recursive: true })
+  fs.writeFileSync(path.join(GURT_ROOT, ws, task4, 'task.json'), JSON.stringify({}))
+  const ref4 = { workspace: ws, task: task4, env: 'dev' }
+  const draft = () => kernel.sessions.createSession(ref4, ['alpha'], 'a1', '', 'draft', [], true, {}, 'executor')
+  const first = draft()
+  assert.equal(draft().title, 'executor 2')
+  // A preset naming the role the draft already has: no new role, no new title.
+  await kernel.editDraft(first.id, { role: 'executor', autoAllow: false })
+  assert.equal(kernel.sessions.snapshot(first.id).info.title, 'executor')
+  await kernel.editDraft(first.id, { role: 'researcher' })
+  assert.equal(kernel.sessions.snapshot(first.id).info.title, 'researcher', 'a real change still carries the title along')
+})
+
 // --- migration: a pre-roles record gets an explicit role, written back once --
 test('pre-roles migration', async () => {
   const task2 = 'legacy'

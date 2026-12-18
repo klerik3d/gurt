@@ -1,6 +1,6 @@
 // RPM's public interface for the app (t3v2 §3.1, §4.3).
 import type { SessionRole } from '../../shared/types'
-import type { EntryChoice, ReviewMark, RpmBrief, RpmCommand, RpmConfig, RpmState, RpmToolDef, RunSummary, Severity, VerdictTo } from '../core'
+import type { EntryChoice, ReviewMark, RpmBrief, RpmCommand, RpmConfig, RpmConfigPatch, RpmState, RpmToolDef, RunSummary, Severity, VerdictTo } from '../core'
 import type { RpmPorts } from './ports'
 import { createRpmImpl } from './rpm'
 
@@ -42,7 +42,7 @@ export interface Rpm {
   /** Every executor's switch and last-run status at once — the scope rows'
    *  review slot, without a `state` read per executor. */
   overview(): RpmBrief[]
-  setConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
+  setConfig(executor: string, patch: RpmConfigPatch): Promise<void>
   /** A draft executor's entry choice (requirements-rpm-review-entry §6.4); undefined = 'fix'. */
   entry(executor: string): EntryChoice | undefined
   /** Choose how the draft's review starts. Refused for anything but a draft executor. */

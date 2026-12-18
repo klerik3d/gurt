@@ -4,7 +4,7 @@
 // dpm/ui may not import), and (task 14) the Delivery views: the task pane's
 // section and the `delivery` work mode; the session's Delivery tab with the
 // plan of its deliveries; and the tone of the scope row's delivery slot.
-export { DpmHostProvider, useDpmHost, type DpmApi, type DpmHost, type DpmSession } from './host'
+export { DpmHostProvider, useDpmHost, type DpmApi, type DpmHost, type DpmPresetsProps, type DpmSession } from './host'
 export { DeliverySettings } from './Settings'
 export { ApproveRow, ExecutorApprove, ScopeApprovals, type ActiveFile } from './Approve'
 export { DpmChatLine } from './ChatLine'
