@@ -34,6 +34,8 @@ import type { AdminHooks, GurtHooks, ProactiveHooks, WatcherToolHooks } from '..
 import type { AcpProtocol, BackgroundWork, PermissionAnswer } from '../acpProtocol'
 import type { AcpClient } from '../acpClient'
 import type { SettledTurn } from '../../rpm/main'
+import type { AimEvent } from '../../shared/aim/events'
+import type { InvocationTag, InvocationTurn, OpenInvocation } from '../../shared/aim/types'
 import type { RpmChatLine } from '../../rpm/core'
 import type { DpmChatLine } from '../../dpm/core'
 
@@ -91,6 +93,9 @@ export interface PendingPrompt {
    *  carries that turn on (`Session.carry`); first in the queue, kept when the
    *  user types. */
   continues?: true | undefined
+  /** The invocation this prompt starts or continues (AIM, docs/requirements-
+   *  invocations.md): who asked, in the name of what. Absent = queued before step 1. */
+  inv?: InvocationTag | undefined
 }
 
 /** Where a logical turn came from, for its `SettledTurn`. */
@@ -220,6 +225,13 @@ export interface Session {
   /** Logical turns started, for `SettledTurn.turnId` (`<sessionId>:<n>`);
    *  only grows, persisted. */
   turnSeq: number
+  /** Invocations minted for this session (`inv:<id>:<n>`); only grows, persisted. */
+  invSeq: number
+  /** The invocation in flight, or cut by a limit and waiting for its continue; persisted
+   *  beside `interrupted`. Opened and closed by `runPrompt` (invocations.ts). */
+  openInv?: OpenInvocation | undefined
+  /** The round-trip in flight inside `openInv` (memory only). */
+  invTurn?: InvocationTurn | undefined
   /** The last classified turn; persisted. */
   lastSettled?: SettledTurn | undefined
   /** The last settled turn with `changes` not of RPM's (catch-up's change); persisted. */
@@ -417,6 +429,8 @@ export interface SessionEvents {
    *  the container is actually gone: the delete path waits for that before
    *  removing the directories it was mounted on. Never rejects. */
   releaseContainer: (sessionId: string, reason: ContainerStatusReason) => Promise<void>
+  /** The AIM journal (docs/requirements-invocations.md). Never rejects. Absent = nothing is journaled. */
+  ledger?: { write: (e: AimEvent) => Promise<void> }
   persist: (ws: string, task: string, records: PersistedSession[]) => void | Promise<void>
   /** Persist the refreshed config surface for an agent instance (cache). */
   saveAgentConfig: (agentId: string, cfg: AgentConfig) => void

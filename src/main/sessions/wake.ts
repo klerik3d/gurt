@@ -1,3 +1,4 @@
+import { watcherActor, watcherCause } from '../../shared/aim/cause'
 import { LIMIT_DEFAULT_PERCENT, formatResetAt, type PlanHold } from '../../shared/planUsage'
 import { sessionRole, type ChatEntry, type ChatEntryBase, type EnvRef } from '../../shared/types'
 import {
@@ -14,6 +15,7 @@ import {
 } from '../../shared/watchers'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
+import { drop, queueContinuation, submit, type QueueingCtx } from './invocations'
 import { LIMIT_CONTINUE_PROMPT, limitBackoffMs } from './pure'
 import type { PendingPrompt, Session, SessionEvents, WatcherHooks } from './types'
 
@@ -25,7 +27,7 @@ const log = createLogger('sessions')
 
 /** What wake.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
-export interface WakeCtx {
+export interface WakeCtx extends QueueingCtx {
   readonly agentAccounts: Map<string, string>
   /** Each client's plan-hold threshold (`holdThreshold`). */
   readonly agentThresholds: Map<string, number>
@@ -218,9 +220,16 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
     const wasWatch = w.watch
     s.info.wake = undefined
     if (wasWatch) s.info.watcher = withoutWatch(w)
-    const prompt: PendingPrompt = { id: `p${++mgr.pendingSeq}`, queuedAt: new Date(now).toISOString(), text, auto: true, origin }
+    const prompt: PendingPrompt = submit(mgr, s, {
+      actor: watcherActor(s.ref.workspace, s.ref.task),
+      cause: watcherCause(s.ref.workspace, s.ref.task, `wake:${origin.wake}`),
+      via: 'wake',
+      text,
+      auto: true,
+      origin,
+      queuedAt: new Date(now).toISOString()
+    }, 'back')
     s.wakeWriting = prompt
-    s.pending.push(prompt)
     mgr.push(s, { kind: 'system', text })
     mgr.bus.emit('session.changed', { sessionId: s.info.id })
     // One write for the queued message and the cleared wakeup (§5.1); the
@@ -239,7 +248,7 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
         // Only a transfer that still owns its prompt restores the wakeup: a
         // Cancel / Esc during the write already withdrew both (§5.3).
         const owned = s.pending.includes(prompt)
-        s.pending = s.pending.filter((p) => p !== prompt)
+        drop(mgr, s, (p) => p === prompt, 'write-failed')
         if (owned && !s.info.wake && !deadlineDue) s.info.wake = wasWake
         const cur = s.info.watcher
         if (owned && wasWatch && !deadlineDue && watcherActive(cur) && !cur.watch && !s.info.wake)
@@ -288,17 +297,13 @@ export function isWakeWork(p: PendingPrompt): boolean {
 export function holdWakes(mgr: WakeCtx, sessionId: string): void {
   const s = mgr.sessions.get(sessionId)
   if (!s) return
-  const kept: PendingPrompt[] = []
   for (const p of s.pending) {
-    if (!isWakeOrigin(p.origin)) {
-      kept.push(p)
-      continue
-    }
+    if (!isWakeOrigin(p.origin)) continue
     if (p.origin.final === 'deadline') continue
     if (!s.info.wake && p.origin.at)
       s.info.wake = { at: p.origin.at, note: p.origin.note ?? '', setAt: p.origin.wake }
   }
-  s.pending = kept
+  drop(mgr, s, (p) => isWakeOrigin(p.origin), 'paused')
   mgr.schedulePersist(s.ref)
   mgr.bus.emit('session.changed', { sessionId })
   mgr.schedule()
@@ -347,7 +352,7 @@ export function endWatcher(mgr: WakeCtx, sessionId: string, end: NonNullable<Wat
   if (!s || !w || w.end) return
   s.info.watcher = { ...withoutWatch(w), end }
   s.info.wake = undefined
-  s.pending = s.pending.filter((p) => !mgr.isWakeWork(p))
+  drop(mgr, s, (p) => mgr.isWakeWork(p), 'watcher-ended')
   s.info.limitedUntil = s.pending.some((p) => p.auto) ? s.info.limitedUntil : undefined
   mgr.push(s, { kind: 'system', text: `watcher finished · ${end.outcome} — ${end.summary}` })
   mgr.schedulePersist(s.ref)
@@ -463,16 +468,13 @@ export function onLimited(mgr: WakeCtx, s: Session, limit: { resetAt?: string | 
   // only it carries the cut turn on (`Session.carry`).
   if (s.turn) {
     if (!s.pending.some((p) => p.continues))
-      s.pending.unshift({
-        id: `p${++mgr.pendingSeq}`,
-        queuedAt: new Date().toISOString(),
+      queueContinuation(mgr, s, 'continue', 'limit-continue', {
         text: LIMIT_CONTINUE_PROMPT,
         auto: true,
         continues: true
-      })
+      }, 'front')
   } else if (!s.pending.length)
-    s.pending.push({
-      id: `p${++mgr.pendingSeq}`,
+    queueContinuation(mgr, s, 'continue', 'limit-continue', {
       // The continuation is the interrupted turn's own work: it keeps the place
       // the turn had in the queue (when it started), not the moment the limit hit
       // — otherwise a session queued behind it while it ran overtakes it.
@@ -482,7 +484,7 @@ export function onLimited(mgr: WakeCtx, s: Session, limit: { resetAt?: string | 
       // A watcher's continuation remembers whether the turn it continues was
       // its own wake (approved work) or a person's (§10).
       ...(s.info.role === 'watcher' ? { origin: { limit: true as const, of: s.ranOrigin === 'wake' ? ('wake' as const) : ('user' as const) } } : {})
-    })
+    }, 'back')
   mgr.push(s, {
     kind: 'system',
     text: `limit reached — continues on its own after the reset (${formatResetAt(until, now)})`

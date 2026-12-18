@@ -1,4 +1,5 @@
 import type { AgentManifest } from '../../shared/agentPlugin'
+import type { InvocationTag } from '../../shared/aim/types'
 import type { Vocabulary } from '../../shared/agentVocabulary'
 import type { SessionStateReason } from '../../shared/events'
 import {
@@ -24,6 +25,7 @@ import type { PiiMask } from '../pii'
 import { servePiiRewrite, stopPiiRewrite } from '../piiRewrite'
 import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
+import { sessionStarted, submitStart, type InvocationsCtx } from './invocations'
 import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
 import { assertNotTemplate, noteConnection } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
@@ -35,7 +37,7 @@ export type McpLaunchContext = Pick<LaunchContext, 'remoteWorkspaceFolder' | 'pr
 
 /** What start.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
-export interface StartCtx {
+export interface StartCtx extends InvocationsCtx {
   readonly agentKinds: Map<string, string>
   applyAutoAllow(s: Session, conn: Connection): Promise<void>
   applyStartConfig(s: Session, conn: Connection): Promise<void>
@@ -60,7 +62,7 @@ export interface StartCtx {
   repoConflict(s: Session): { holder: { info: Pick<SessionInfo, 'id' | 'title'> }; repo: string } | undefined
   /** RPM's entry id when this executor is a review entry (requirements-rpm-review-entry §6.2), else undefined. */
   rpmEntryOf(sessionId: string): string | undefined
-  runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin): Promise<void>
+  runPrompt(s: Session, text: string, context?: PromptContext[], images?: PromptImage[], origin?: TurnOrigin, tag?: InvocationTag): Promise<void>
   schedule(): void
   schedulePersist(ref: EnvRef): void
   readonly sessions: Map<string, Session>
@@ -335,6 +337,7 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     mgr.bus.emit('tree.changed', undefined)
     mgr.emitState(s, by)
     mgr.schedulePersist(s.ref)
+    sessionStarted(mgr, s)
     const startImages = s.startImages
     s.startImages = undefined
     if (s.info.role === 'watcher') {
@@ -362,7 +365,8 @@ export async function startSession(mgr: StartCtx, sessionId: string, by: 'user' 
     // a turn from here on.
     s.startInFlight = undefined
     await mgr.runPrompt(s, s.info.startPrompt, undefined, startImages,
-      rev ? { origin: 'rpm', key: rev.key, ...(line ? { line } : {}) } : undefined)
+      rev ? { origin: 'rpm', key: rev.key, ...(line ? { line } : {}) } : undefined,
+      submitStart(mgr, s))
   } catch (e) {
     // Deleted while the start was in flight (the user saw the misconfigured
     // session go up and pulled it). The delete already took down everything

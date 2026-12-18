@@ -43,6 +43,7 @@ import { cleanHoldPercent, cleanSessionCap } from '../shared/planUsage'
 import type { PiiPatternCache, PiiSettings } from '../shared/pii'
 import { normalizeRemoteSettings, type RemoteSettings } from '../shared/remote'
 import type { TurnRecord } from '../shared/usage'
+import type { AimEvent } from '../shared/aim/events'
 import { NOTIFICATION_DEFAULTS, type NotificationPrefs } from '../shared/notifications'
 import { HOTKEY_DEFAULTS, sanitizeHotkeys, type HotkeyMap } from '../shared/hotkeys'
 import { sanitizeAppearance, type Appearance } from '../shared/appearance'
@@ -168,7 +169,8 @@ export async function ensureSessionHistory(
  *  named `sessions` would collide with the task's session-log dir, etc.
  *  Compared case-insensitively (macOS default FS is case-insensitive). */
 const RESERVED_NAMES: Record<string, string[]> = {
-  workspace: ['agents.json', 'credentials.json', 'agent-config-cache.json', '.archives', 'archive-settings.json'],
+  // `ledger` is the AIM journal's directory under the data root (docs/requirements-invocations.md §4).
+  workspace: ['agents.json', 'credentials.json', 'agent-config-cache.json', '.archives', 'archive-settings.json', 'ledger'],
   // `dpm-queue.json` is DPM's merge queues of the workspace (docs/requirements-delivery.md §12).
   task: ['workspace.json', 'skills', 'repos', 'dpm-queue.json'],
   // `artifacts` is the scope's shared scratch dir (shared/files.ts ARTIFACTS).
@@ -1455,6 +1457,8 @@ export async function removeTaskDir(ws: string, task: string): Promise<void> {
  *  with it. Same append-drain reasoning as `removeTaskDir`, scaled to the
  *  workspace root (which is every task's parent, so one drain covers them all). */
 export async function removeWorkspaceDir(ws: string): Promise<void> {
+  // A workspace made before `ledger` was reserved shares its directory with the journal: never take that down.
+  if (ws.trim().toLowerCase() === 'ledger') throw new Error('"ledger" holds the invocation journal — it cannot be removed as a workspace')
   const dir = wsDir(ws)
   await drainAppends(dir)
   await rmTree(dir)
@@ -1634,14 +1638,32 @@ async function drainAppends(dir: string): Promise<void> {
   }
 }
 
+/** Is the file empty, missing, or ended by a newline? */
+async function endsCleanly(file: string): Promise<boolean> {
+  const fh = await fs.open(file, 'r').catch(() => undefined)
+  if (!fh) return true
+  try {
+    const { size } = await fh.stat()
+    if (!size) return true
+    const buf = Buffer.alloc(1)
+    await fh.read(buf, 0, 1, size - 1)
+    return buf[0] === 0x0a
+  } finally {
+    await fh.close()
+  }
+}
+
 /** Append records as JSONL lines, serialized per file so overlapping flushes
  *  never interleave. The file is only ever appended to — a rewrite (the usage
  *  ledger's prune) has to go through `rewriteJsonl`, which takes the same chain. */
-function appendJsonl(file: string, records: unknown[]): Promise<void> {
+function appendJsonl(file: string, records: unknown[], opts: { healTail?: boolean } = {}): Promise<void> {
   const prev = appendChains.get(file) ?? Promise.resolve()
   const next = prev.then(async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.appendFile(file, records.map((r) => JSON.stringify(r) + '\n').join(''))
+    // A crash mid-append leaves a last line with no newline: start on a fresh line, or the first new
+    // record is glued to the torn one and read as one broken line.
+    const lead = opts.healTail && !(await endsCleanly(file)) ? '\n' : ''
+    await fs.appendFile(file, lead + records.map((r) => JSON.stringify(r) + '\n').join(''))
   })
   // Keep the chain alive past a failed link; the caller sees the rejection.
   appendChains.set(
@@ -1755,6 +1777,78 @@ export async function readUsage(): Promise<TurnRecord[]> {
 /** Rewrite the ledger with exactly `records` — the prune's only writer. */
 export function writeUsage(records: TurnRecord[]): Promise<void> {
   return rewriteJsonl(usageFile(), records)
+}
+
+// --- AIM journal: ~/.gurt/ledger/<YYYY-MM>.jsonl -----------------------------
+// One line per invocation / turn event (docs/requirements-invocations.md),
+// one file per UTC month so retention drops whole files.
+
+const ledgerDir = () => path.join(gurtRoot, 'ledger')
+const ledgerMonth = (ts: string): string => ts.slice(0, 7)
+const LEDGER_FILE = /^(\d{4})-(\d{2})\.jsonl$/
+/** The first instant after the month `YYYY-MM` (UTC), ms. */
+const monthEnd = (y: number, m: number): number => Date.UTC(y, m, 1)
+
+/** Append events, grouped into their month's file. */
+export async function appendLedger(events: AimEvent[]): Promise<void> {
+  const byMonth = new Map<string, AimEvent[]>()
+  for (const e of events) {
+    const month = ledgerMonth(e.ts)
+    byMonth.set(month, [...(byMonth.get(month) ?? []), e])
+  }
+  for (const [month, list] of byMonth) await appendJsonl(path.join(ledgerDir(), `${month}.jsonl`), list, { healTail: true })
+}
+
+/** Events at or after `sinceMs`, oldest first, optionally of one session. A
+ *  missing directory is an empty journal; a torn line is skipped, as in `readUsage`. */
+export async function readLedger(q: { sinceMs?: number; session?: string } = {}): Promise<AimEvent[]> {
+  const names = (await fs.readdir(ledgerDir()).catch(() => [] as string[])).filter((n) => LEDGER_FILE.test(n)).sort()
+  const out: AimEvent[] = []
+  for (const name of names) {
+    const m = LEDGER_FILE.exec(name)!
+    if (q.sinceMs !== undefined && monthEnd(Number(m[1]), Number(m[2])) <= q.sinceMs) continue
+    const raw = await fs.readFile(path.join(ledgerDir(), name), 'utf8').catch(() => '')
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const e = JSON.parse(line) as AimEvent
+        if (typeof e?.ts !== 'string' || typeof e?.type !== 'string') continue
+        if (q.sinceMs !== undefined && Date.parse(e.ts) < q.sinceMs) continue
+        if (q.session !== undefined && e.subject?.session !== q.session) continue
+        out.push(e)
+      } catch {
+        // torn line — drop it
+      }
+    }
+  }
+  // Oldest first by the stamp (a clock set back mid-month); equal stamps keep their file order.
+  return out.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+}
+
+/** The highest invocation number the journal holds for each session — a restart's floor for `invSeq`,
+ *  so an id written to the journal is never handed out again even when the record that counted it
+ *  did not reach the disk. */
+export async function ledgerInvocationFloor(): Promise<Map<string, number>> {
+  const floor = new Map<string, number>()
+  for (const e of await readLedger({})) {
+    const inv = e.subject?.invocation
+    const n = inv ? Number(inv.slice(inv.lastIndexOf(':') + 1)) : NaN
+    if (Number.isInteger(n) && n > (floor.get(e.subject.session) ?? 0)) floor.set(e.subject.session, n)
+  }
+  return floor
+}
+
+/** Delete the months that lie wholly before `now - retentionMs`. */
+export async function pruneLedger(retentionMs: number, now: number): Promise<void> {
+  const cutoff = now - retentionMs
+  for (const name of await fs.readdir(ledgerDir()).catch(() => [] as string[])) {
+    const m = LEDGER_FILE.exec(name)
+    if (!m || monthEnd(Number(m[1]), Number(m[2])) > cutoff) continue
+    const file = path.join(ledgerDir(), name)
+    await appendChains.get(file)
+    appendChains.delete(file)
+    await fs.rm(file, { force: true })
+  }
 }
 
 /** Tree without sessions; the session manager overlays those. */

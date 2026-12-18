@@ -6,6 +6,8 @@
 // The *state* (the wakeup, the counters, the deadline) lives on the session's
 // record in `sessions.json`, and the timed automatic prompt that sends the wake
 // is the session manager's — one mechanism with the plan-limit resume (§5.1).
+import { USER, watcherCause } from '../shared/aim/cause'
+import type { StartBy } from '../shared/aim/types'
 import { defaultEnvName, repoMode, type EnvRef, type Tree } from '../shared/types'
 import {
   WATCHER_DEFAULTS,
@@ -32,6 +34,9 @@ import { createWatchPoller, type PollerClock } from './watchPoller'
 import type { ExecChild } from './reviewCheck'
 
 const log = createLogger('watchers')
+
+/** A person pressed Start / Re-arm: the watcher's own cause, the user's act. */
+const startedBy = (ws: string, name: string): StartBy => ({ actor: USER, cause: watcherCause(ws, name) })
 
 /** A new watcher's instructions — a starting point the user rewrites. */
 const DEFAULT_WATCHER_INSTRUCTIONS =
@@ -450,7 +455,7 @@ export function createWatchers(deps: WatcherDeps): WatcherManager {
           await persistConfig(e, on)
           e.config = on
         }
-        sessions.enqueue(info.id)
+        sessions.enqueue(info.id, startedBy(ws, name))
         log.info('watcher.start', { ws, watcher: name, s: info.id })
         bus.emit('tree.changed', undefined)
       }),
@@ -487,7 +492,7 @@ export function createWatchers(deps: WatcherDeps): WatcherManager {
         const { end: _end, final: _final, attention: _att, ...rest } = w
         sessions.patchWatcher(info.id, { watcher: { ...rest, deadlineAt } })
         // Stopped before it ever came up: Re-arm starts it, like Start.
-        if (info.state === 'draft') sessions.enqueue(info.id)
+        if (info.state === 'draft') sessions.enqueue(info.id, startedBy(ws, name))
         log.info('watcher.rearm', { ws, watcher: name, s: info.id })
         bus.emit('tree.changed', undefined)
       }),

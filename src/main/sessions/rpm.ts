@@ -1,3 +1,5 @@
+import { rpmActor, rpmCause } from '../../shared/aim/cause'
+import type { StartBy } from '../../shared/aim/types'
 import { MCP_DEFS } from '../../shared/mcp'
 import {
   sanitizeSessionNetwork,
@@ -18,6 +20,7 @@ import { modelAndEffort } from '../../shared/agentConfig'
 import type { SessionFacts } from '../../rpm/main'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
+import { onUnparsed, submit, type QueueingCtx } from './invocations'
 import { turnSeqOf } from './pure'
 import type { CreateAction, DraftInheritance, Session } from './types'
 
@@ -28,7 +31,7 @@ const log = createLogger('sessions')
 // reads back. The adapter is src/main/rpmPorts/sessions.ts.
 
 /** What rpm.ts needs of the session manager. */
-export interface RpmCtx {
+export interface RpmCtx extends QueueingCtx {
   readonly bus: Bus
   /** The kind of an agent instance (agents.json), for its option view. */
   agentKind(agentId: string): string | undefined
@@ -40,7 +43,7 @@ export interface RpmCtx {
   persistNow(s: Session): Promise<void>
   push(s: Session, entry: ChatEntryBase): ChatEntry
   readonly sessions: Map<string, Session>
-  startNowOrQueue(sessionId: string): void
+  startNowOrQueue(sessionId: string, by: StartBy): void
 }
 
 /** Where RPM's message with this key is (t3v2 §4.1 `sent`). */
@@ -63,8 +66,14 @@ export async function send(mgr: RpmCtx, sessionId: string, m: { key: string; tex
   if (!s) throw new Error('unknown session')
   if (sent(mgr, sessionId, m.key) !== 'unknown') return
   if (s.info.state !== 'started') throw new Error('session is not started')
-  const id = `p${++mgr.pendingSeq}`
-  s.pending.push({ id, queuedAt: new Date().toISOString(), text: m.text, auto: true, origin: { rpm: m.key, line: m.line } })
+  const { id } = submit(mgr, s, {
+    actor: rpmActor(m.key, onUnparsed),
+    cause: rpmCause(m.key, onUnparsed),
+    via: 'rpm',
+    text: m.text,
+    auto: true,
+    origin: { rpm: m.key, line: m.line }
+  }, 'back')
   await mgr.persistNow(s)
   void mgr.drainPending(s)
   // Same as a typed prompt: a message still waiting is announced now, and the
@@ -150,7 +159,7 @@ export async function createReviewer(mgr: RpmCtx, r: {
   await mgr.persistNow(s)
   mgr.bus.emit('tree.changed', undefined)
   log.info('session.reviewer', { s: info.id, executor: r.executor, key: r.key })
-  mgr.startNowOrQueue(info.id)
+  mgr.startNowOrQueue(info.id, { actor: rpmActor(r.key, onUnparsed), cause: rpmCause(r.key, onUnparsed) })
   return info.id
 }
 

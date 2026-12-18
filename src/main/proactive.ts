@@ -5,6 +5,8 @@
 // Everything that decides identity — which ref belongs to which scope — runs
 // under one per-workspace lock. Gurt is a single instance (index.ts takes the
 // single-instance lock), so an in-process chain is the whole of the locking.
+import { USER, proactiveActor, proactiveCause } from '../shared/aim/cause'
+import type { StartBy } from '../shared/aim/types'
 import { defaultEnvName, type EnvRef, type SessionInfo, type Tree } from '../shared/types'
 import {
   PROACTIVE_DEFAULTS,
@@ -170,14 +172,14 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
 
   // --- runs -----------------------------------------------------------------
 
-  function startRun(a: Agent): string {
+  function startRun(a: Agent, by: StartBy): string {
     if (a.active) throw new Error(`"${a.name}" is already running`)
     if (renaming.has(key(a.ws, a.name))) throw new Error(`"${a.name}" is being renamed`)
     const t = template(a)
     if (!t) throw new Error(`"${a.name}" has no template session`)
     const startedAt = now()
     const title = `run ${startedAt.slice(0, 16).replace('T', ' ')}`
-    const info = sessions.spawnRun(t.id, title)
+    const info = sessions.spawnRun(t.id, title, by)
     a.active = { id: info.id, finished: false }
     a.state.lastRunAt = startedAt
     a.state.runs.unshift({ id: info.id, startedAt, outcome: 'running', proposed: [], attached: [] })
@@ -298,7 +300,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
         continue
       }
       try {
-        startRun(a)
+        startRun(a, { actor: proactiveActor(a.ws, a.name), cause: proactiveCause(a.ws, a.name) })
       } catch (e) {
         recordSlot(a, 'failed', e instanceof Error ? e.message : String(e))
       }
@@ -321,10 +323,12 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
 
   /** Auto run (EXPERIMENTAL, §1): start the sessions of a scope the agent just
    *  raised. A session that cannot be enqueued stays a draft for the user. */
-  function autoRun(ws: string, scope: string, ids: string[]): void {
+  function autoRun(a: Agent, scope: string, ids: string[]): void {
+    const { ws } = a
+    const by: StartBy = { actor: proactiveActor(ws, a.name), cause: proactiveCause(ws, a.name) }
     for (const id of ids) {
       try {
-        sessions.enqueue(id)
+        sessions.enqueue(id, by)
       } catch (e) {
         log.error('internal.fail', { site: 'proactive-autorun', ws, scope, s: id, err: e })
       }
@@ -454,7 +458,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       if (!existing.length && origin?.agent === a.name) {
         const prepared = await prepare()
         const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, bound, p, inherit))
-        if (a.config.autoRun) autoRun(ws, bound, drafted.map((d) => d.id))
+        if (a.config.autoRun) autoRun(a, bound, drafted.map((d) => d.id))
         bus.emit('tree.changed', undefined)
         return { scope: bound, created: false, drafted: drafted.map((d) => ({ id: d.id, title: d.title })) }
       }
@@ -498,7 +502,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     await store.createTask(ws, scope, { origin })
     indexOrigin(ws, scope, origin)
     const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, scope, p, inherit))
-    if (a.config.autoRun) autoRun(ws, scope, drafted.map((d) => d.id))
+    if (a.config.autoRun) autoRun(a, scope, drafted.map((d) => d.id))
     runRecord(a, active.id)?.proposed.push(scope)
     await persistState(a)
     log.info('proactive.scope', { ws, agent: a.name, scope, s: active.id, sessions: drafted.length })
@@ -663,7 +667,10 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
         tick()
       }),
 
-    runNow: async (ws, name) => startRun(agentOf(ws, name)),
+    runNow: async (ws, name) => {
+      const a = agentOf(ws, name)
+      return startRun(a, { actor: USER, cause: proactiveCause(a.ws, a.name) })
+    },
 
     hooksFor,
 

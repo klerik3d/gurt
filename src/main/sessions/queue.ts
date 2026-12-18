@@ -1,9 +1,11 @@
+import type { StartBy } from '../../shared/aim/types'
 import { taskKey } from '../../shared/keys'
 import type { PlanHold } from '../../shared/planUsage'
 import {
   missingRepoReason,
   repoMode,
   sessionRole,
+  type EnvRef,
   type SessionInfo
 } from '../../shared/types'
 import type { Bus } from '../bus'
@@ -53,7 +55,8 @@ export interface QueueCtx {
   claims(s: Session): Claim[]
   drainPending(s: Session): Promise<void>
   earlierQueueItem(s: Session): Session | undefined
-  enqueue(sessionId: string): void
+  enqueue(sessionId: string, by: StartBy): void
+  schedulePersist(ref: EnvRef): void
   readonly frozenTasks: Set<string>
   holdsClone(s: Session): boolean
   holdText(h: PlanHold): string
@@ -515,18 +518,20 @@ export function holdersBlockingQueue(mgr: QueueCtx): string[] {
  * exists to protect, so it falls back to the queue exactly like a session the
  * scheduler itself held back.
  */
-export function startNowOrQueue(mgr: QueueCtx, sessionId: string): void {
+export function startNowOrQueue(mgr: QueueCtx, sessionId: string, by: StartBy): void {
   const s = mgr.sessions.get(sessionId)
   if (!s) return
+  s.info.started = structuredClone(by)
+  mgr.schedulePersist(s.ref)
   if (capWait(mgr, s)) {
-    mgr.enqueue(sessionId)
+    mgr.enqueue(sessionId, by)
     return
   }
   // Same for an account at its limit: the start would only be refused, so it
   // waits in the queue for the reset like everything else on that account.
   // And for a clone DPM holds: it lets go within seconds (§9).
   if (mgr.limitHold(s) || dpmHoldConflict(mgr, s)) {
-    mgr.enqueue(sessionId)
+    mgr.enqueue(sessionId, by)
     return
   }
   void mgr.startSession(sessionId, 'user')

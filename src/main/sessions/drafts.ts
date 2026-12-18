@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentManifest } from '../../shared/agentPlugin'
+import { userStartBy } from '../../shared/aim/cause'
+import type { StartBy } from '../../shared/aim/types'
 import type { SessionDraftPatch } from '../../shared/api'
 import type { SessionStateReason } from '../../shared/events'
 import { sanitizeSkillSelection } from '../../shared/skills'
@@ -32,6 +34,7 @@ import type { Bus } from '../bus'
 import type { LaunchContext } from '../containers'
 import { createLogger } from '../log'
 import type { PiiMask } from '../pii'
+import { onUnparsed } from './invocations'
 import { normalizeConfigOptions, normalizeModes } from './modes'
 import {
   agentWorking,
@@ -77,7 +80,7 @@ export interface DraftsCtx {
   copyProblem(sessionId: string): string | undefined
   draftFrom(source: SessionInfo): SessionInfo
   emitState(s: Session, reason?: SessionStateReason, err?: unknown): void
-  enqueue(sessionId: string): void
+  enqueue(sessionId: string, by: StartBy): void
   readonly events: SessionEvents
   inheritanceOf(info: SessionInfo): DraftInheritance
   isActive(s: Session): boolean
@@ -92,7 +95,7 @@ export interface DraftsCtx {
   schedulePersist(ref: EnvRef): void
   sessions: Map<string, Session>
   startMeta(agent: AgentManifest, configValues: Record<string, string | boolean> | undefined): Record<string, unknown> | undefined
-  startNowOrQueue(sessionId: string): void
+  startNowOrQueue(sessionId: string, by: StartBy): void
 }
 
 /**
@@ -183,6 +186,7 @@ export function createSession(mgr: DraftsCtx, ref: EnvRef,
     draining: false,
     turnComplete: false,
     turnSeq: 0,
+    invSeq: 0,
     turns: 0,
     attached: false,
     loading: false,
@@ -193,8 +197,8 @@ export function createSession(mgr: DraftsCtx, ref: EnvRef,
   mgr.bus.emit('tree.changed', undefined)
   mgr.emitState(mgr.sessions.get(info.id)!, 'created')
   mgr.schedulePersist(ref)
-  if (action === 'queue') mgr.enqueue(info.id)
-  else if (action === 'run') mgr.startNowOrQueue(info.id)
+  if (action === 'queue') mgr.enqueue(info.id, userStartBy(info, onUnparsed))
+  else if (action === 'run') mgr.startNowOrQueue(info.id, userStartBy(info, onUnparsed))
   return info
 }
 
@@ -618,12 +622,12 @@ export function markTemplate(mgr: DraftsCtx, sessionId: string): void {
 /** Start one run of a proactive agent: a copy of its template, in the
  *  template's own scope, titled `title`, straight into the queue — enabling
  *  the agent was the approval for its runs (§1). */
-export function spawnRun(mgr: DraftsCtx, templateId: string, title: string): SessionInfo {
+export function spawnRun(mgr: DraftsCtx, templateId: string, title: string, by: StartBy): SessionInfo {
   const t = mgr.sessions.get(templateId)
   if (!t?.info.template) throw new Error('the proactive agent has no template')
   const info = mgr.draftFrom(t.info)
   mgr.renameSession(info.id, title)
-  mgr.enqueue(info.id)
+  mgr.enqueue(info.id, by)
   return info
 }
 

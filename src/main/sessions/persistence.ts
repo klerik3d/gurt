@@ -6,6 +6,7 @@ import {
   type PersistedSession
 } from '../../shared/types'
 import { createLogger } from '../log'
+import { queueContinuation, restoreQueue, type QueueingCtx } from './invocations'
 import { LIMIT_CONTINUE_PROMPT, isChange, turnSeqOf } from './pure'
 import type { NewLogRecord, RestoredSession, Session, SessionEvents } from './types'
 
@@ -17,7 +18,7 @@ const log = createLogger('sessions')
 
 /** What persistence.ts needs of the session manager: its state and the manager's own
  *  operations it calls back into. */
-export interface PersistenceCtx {
+export interface PersistenceCtx extends QueueingCtx {
   append(s: Session, record: NewLogRecord): void
   drainPending(s: Session): Promise<void>
   readonly events: SessionEvents
@@ -44,6 +45,7 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
     if (r.info.role === 'proactive') {
       r.interrupted = false
       r.pending = []
+      r.openInv = undefined
       r.info.limitedUntil = undefined
     }
     const entries = applyLog([], r.log)
@@ -91,6 +93,8 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       // Written before this field existed: the last settled turn is the best guess.
       lastChanged: r.lastChanged ?? (r.lastSettled && isChange(r.lastSettled) ? r.lastSettled : undefined),
       turnSeq: Math.max(r.turnSeq ?? 0, turnSeqOf(r.lastSettled?.turnId)),
+      invSeq: r.invSeq ?? 0,
+      ...(r.openInv ? { openInv: structuredClone(r.openInv) } : {}),
       carry: r.carry,
       rpmTaken: r.rpmTaken,
       dpmTaken,
@@ -104,6 +108,10 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
     })
     // Legacy records did not persist queued automatic continuations.
     const restored = mgr.sessions.get(r.info.id)!
+    // An invocation nothing is going to continue (not interrupted, nothing queued for it, no limit
+    // hold waiting) is over: a DPM fix forgotten above, a proactive run cut by the restart.
+    if (restored.openInv && !restored.interrupted && !r.info.limitedUntil && !restored.pending.some((p) => p.inv?.invocation === restored.openInv?.invocation))
+      restored.openInv = undefined
     if (unsent) {
       // Its entry, if the log has it, opens no turn: the resend brings its own.
       const e = unsent.entry === undefined ? undefined : entries.find((x) => x.id === unsent.entry)
@@ -111,7 +119,7 @@ export function restore(mgr: PersistenceCtx, records: RestoredSession[]): void {
       mgr.schedulePersist(restored.ref)
     }
     if (r.info.state === 'started' && r.info.limitedUntil && !restored.pending.length) {
-      restored.pending.push({ id: `p${++mgr.pendingSeq}`, queuedAt: r.info.lastActivityAt ?? '', text: LIMIT_CONTINUE_PROMPT, auto: true, ...(r.carry ? { continues: true as const } : {}), ...(r.info.role === 'watcher' ? { origin: { limit: true as const, of: r.ranOrigin === 'wake' ? 'wake' as const : 'user' as const } } : {}) })
+      queueContinuation(mgr, restored, 'continue', 'restore-continue', { queuedAt: r.info.lastActivityAt ?? '', text: LIMIT_CONTINUE_PROMPT, auto: true, ...(r.carry ? { continues: true as const } : {}), ...(r.info.role === 'watcher' ? { origin: { limit: true as const, of: r.ranOrigin === 'wake' ? 'wake' as const : 'user' as const } } : {}) }, 'back')
     }
   }
 }
@@ -138,6 +146,8 @@ export function recordsFor(mgr: PersistenceCtx, ws: string, task: string): Persi
       ...(s.lastSettled ? { lastSettled: structuredClone(s.lastSettled) } : {}),
       ...(s.lastChanged ? { lastChanged: structuredClone(s.lastChanged) } : {}),
       ...(s.turnSeq ? { turnSeq: s.turnSeq } : {}),
+      ...(s.invSeq ? { invSeq: s.invSeq } : {}),
+      ...(s.openInv ? { openInv: structuredClone(s.openInv) } : {}),
       ...(s.carry ? { carry: structuredClone(s.carry) } : {}),
       ...(s.rpmTaken?.length ? { rpmTaken: [...s.rpmTaken] } : {}),
       ...(s.dpmTaken?.length ? { dpmTaken: [...s.dpmTaken] } : {}),
@@ -256,21 +266,20 @@ export async function resumeInterrupted(mgr: PersistenceCtx, id: string): Promis
       // restart may have cut the request), and it is what the turn is for.
       const message = fix && fix.entry !== undefined ? s.entries.find((e) => e.id === fix.entry) : undefined
       const restart = 'The application restarted during your previous turn. Resume the unfinished task using the existing conversation. First inspect the current state: actions may already have completed. Do not repeat completed actions. Request any necessary permissions again.'
-      s.pending.unshift({
-        id: `p${++mgr.pendingSeq}`,
+      queueContinuation(mgr, s, 'resume', 'restart-resume', {
         auto: true,
         ...(fix ? { continues: true as const } : {}),
         ...(keepsWake ? { origin: { limit: true as const, of: 'wake' as const } } : {}),
         queuedAt: s.pending[0]?.queuedAt ?? new Date().toISOString(),
         text: message && 'text' in message ? `${restart}\n\nThe message that started that turn:\n\n${message.text}` : restart
-      })
+      }, 'front')
     }
     s.interrupted = false
     await mgr.persistNow(s)
     s.recovering = false
     void mgr.drainPending(s)
   } catch (e) {
-    s.pending = previous
+    restoreQueue(mgr, s, previous)
     s.interrupted = wasInterrupted
     s.carry = wasCarry
     s.dpmInFlight = wasInFlight
