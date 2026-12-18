@@ -41,6 +41,21 @@ export interface ReviewerFieldsProps {
   onChange: (value: RpmConfig['reviewer']) => void
 }
 
+/** What the app's presets slot gets (`RpmHost.Presets`): the settings as they
+ *  stand, a way to apply a preset's values, and the settings form itself as
+ *  `children`, which the slot folds under its presets. */
+export interface RpmPresetsProps {
+  executor: string
+  config: RpmConfig
+  /** The folded settings in one line (`settingsSummary`). */
+  summary: string
+  /** Something in the settings needs a look (the reviewer cannot review): start unfolded. */
+  attention: boolean
+  /** Rejects with the reason when the settings refuse the values. */
+  onApply: (values: Partial<RpmConfig>) => Promise<void>
+  children: ReactNode
+}
+
 export interface RpmHost {
   api: RpmApi
   /** `<repo>/<path>` of the executor's scope, opened in the File view. */
@@ -73,6 +88,10 @@ export interface RpmHost {
   /** A slot at the top of the Review tab: the app's Run bar for a review switched on after the executor's change
    *  settled (`Rpm.catchUp`). It shows itself only when there is something to run; none = nothing shown. */
   CatchUp?: ComponentType<{ executor: string }> | undefined
+  /** Named presets over the review settings: the app's, stored per workspace. It
+   *  renders its presets, then the settings it is given, folded; none = the
+   *  settings as they are (folded where the tab folds them). */
+  Presets?: ComponentType<RpmPresetsProps> | undefined
 }
 
 const HostContext = createContext<RpmHost | null>(null)

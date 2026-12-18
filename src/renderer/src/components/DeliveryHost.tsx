@@ -2,12 +2,39 @@
 // scope's sessions from the tree, the link into the Diff view and the app
 // components the Delivery block uses but may not import. One host for the
 // whole window: what it answers depends on the tree, not on a pane.
-import { useMemo, type ReactNode } from 'react'
-import { DpmHostProvider, type DpmHost, type DpmSession } from '../../../dpm/ui'
+import { createContext, useContext, useMemo, type ReactNode } from 'react'
+import { DpmHostProvider, type DpmHost, type DpmPresetsProps, type DpmSession } from '../../../dpm/ui'
+import { DEFAULT_DPM_CONFIG } from '../../../dpm/core'
 import { sessionRole, writeRepos, type DiffTarget, type SessionInfo, type Tree } from '../../../shared/types'
 import { InfoDot } from './icons'
 import { confirmDialog } from '../dialog'
 import { CatchUpBar } from './CatchUpBar'
+import { PresetPanel } from './PresetPanel'
+
+/** The tree for the presets slot: a context, so the slot stays one component
+ *  (a new one per tree would remount the panel and fold it on every save). */
+const TreeOf = createContext<Tree | null>(null)
+
+/** A session's delivery settings under the workspace's delivery presets (`DpmHost.Presets`). */
+function DeliveryPresets({ session, config, summary, attention, onApply, children }: DpmPresetsProps) {
+  const tree = useContext(TreeOf)
+  const ws = tree?.workspaces.find((w) => w.tasks.some((t) => t.sessions.some((s) => s.id === session)))
+  if (!ws) return <>{children}</>
+  return (
+    <PresetPanel
+      ws={ws.name}
+      kind="delivery"
+      presets={ws.presets?.delivery ?? []}
+      builtin={DEFAULT_DPM_CONFIG}
+      current={config}
+      onApply={onApply}
+      summary={summary}
+      attention={attention}
+    >
+      {children}
+    </PresetPanel>
+  )
+}
 
 const asSession = (ws: string, task: string, s: SessionInfo): DpmSession => ({
   id: s.id,
@@ -54,8 +81,13 @@ export function DeliveryHost({
       confirm: (text, opts) => confirmDialog(text, opts),
       InfoDot,
       // Delivery switched on after the change: Run, once the settings are done.
-      CatchUp: CatchUpBar
+      CatchUp: CatchUpBar,
+      Presets: DeliveryPresets
     }
   }, [tree, openDiff, openScope])
-  return <DpmHostProvider host={host}>{children}</DpmHostProvider>
+  return (
+    <TreeOf.Provider value={tree}>
+      <DpmHostProvider host={host}>{children}</DpmHostProvider>
+    </TreeOf.Provider>
+  )
 }

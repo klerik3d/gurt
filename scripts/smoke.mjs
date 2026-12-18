@@ -56,6 +56,12 @@ const openWork = () => page.click('.activitybar .ab-item[title^="Agents"]')
  *  gaining or losing that dot (smoke-roles.mjs uses the same shape). */
 const cfgRow = (label) =>
   `.ns-body .seclabel-row:has(.seclabel:text-is("${label}")) + .pick-wrap .pick-row`
+/** The Config tab folds its settings under the presets while one of them
+ *  matches (PresetPanel.tsx): open them to reach the fields inside. */
+const unfoldSettings = async () => {
+  const fold = page.locator('.ns-body .preset-fold .subfold[aria-expanded="false"]')
+  if (await fold.count()) await fold.first().click()
+}
 
 await page.waitForSelector('.sidebar', { timeout: 15000 })
 await page.screenshot({ path: path.join(SHOT_DIR, '01-initial.png') })
@@ -149,6 +155,7 @@ await page.waitForSelector('.ns-body .repo-mode-row:has(.repo-mode-name:text-is(
 // (docs/requirements-repo-mounts.md §2).
 await page.click('.ns-body .repo-mode-row:has(.repo-mode-name:text-is("demo")) .chip-btn[data-mode="write"]')
 await page.waitForSelector('.ns-body .repo-mode-row .chip-btn.on[data-mode="write"]', { timeout: 5000 })
+await unfoldSettings()
 await page.click(cfgRow('AGENT'))
 await page.click('.ns-body .pick-menu .menu-item:has-text("claude smoke")')
 await page.waitForSelector('.ns-body .pick-menu', { state: 'detached', timeout: 5000 })

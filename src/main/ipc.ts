@@ -7,7 +7,7 @@ import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName } fr
 import { MCP_DEFS, isLocalMcpEntry, mcpEntryKind } from '../shared/mcp'
 import { USER, userCause, userStartBy } from '../shared/aim/cause'
 import type { StartBy } from '../shared/aim/types'
-import { onUnparsed } from './sessions/invocations'
+import { onUnparsed } from './sessions'
 import { broadcast } from './broadcast'
 import { assertRepoModes, createKernel, type Kernel } from './kernel'
 import { saveBeforeQuit } from './shutdown'
@@ -69,6 +69,9 @@ const OPAQUE_ARGS = new Set<keyof GurtApi>([
   'terminalWrite',
   'terminalRename',
   'createSession',
+  // A settings preset carries a config payload (network policy, option picks)
+  // under a name the user typed.
+  'savePreset',
   // A SKILL.md is a whole document the user wrote — prose, like a prompt.
   'addSkill',
   'updateSkill',
@@ -191,6 +194,7 @@ export function registerIpc(): void {
     terminalSnapshot: async (id) => kernel.terminals.snapshot(id),
     terminalWrite: async (id, data) => kernel.terminals.write(id, data),
     terminalResize: async (id, cols, rows) => kernel.terminals.resize(id, cols, rows),
+    terminalBusy: async (id) => kernel.terminals.busy(id),
     terminalClose: async (id) => kernel.terminals.close(id),
     terminalRename: async (id, title) => kernel.terminals.rename(id, title),
     // Selection pruning treats a missing session as deletion. Never expose a
@@ -327,6 +331,18 @@ export function registerIpc(): void {
     },
     setDefaultEnv: async (ws, env) => {
       await store.setDefaultEnv(ws, env)
+      kernel.bus.emit('tree.changed', undefined)
+    },
+    savePreset: async (ws, kind, name, values) => {
+      await store.savePreset(ws, kind, name, values)
+      kernel.bus.emit('tree.changed', undefined)
+    },
+    renamePreset: async (ws, kind, from, to) => {
+      await store.renamePreset(ws, kind, from, to)
+      kernel.bus.emit('tree.changed', undefined)
+    },
+    deletePreset: async (ws, kind, name) => {
+      await store.deletePreset(ws, kind, name)
       kernel.bus.emit('tree.changed', undefined)
     },
     getBaseImage: () => store.getBaseImage(),

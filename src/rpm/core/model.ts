@@ -77,6 +77,12 @@ export interface RpmConfig {
   afterReview: 'continue' | 'hold'
 }
 
+/** A change to the settings (`setConfig`). A reviewer of the same client lays
+ *  its options over the stored ones — a pick sends only its own option — unless
+ *  `replaceOptions`: then its options are the whole set (a preset's, where `{}`
+ *  is the client's own defaults). The flag is not part of the settings. */
+export type RpmConfigPatch = Partial<RpmConfig> & { replaceOptions?: boolean }
+
 /** The defaults of every new session — nothing is inherited (t3v2 §6.1). */
 export const DEFAULT_CONFIG: RpmConfig = {
   enabled: false,

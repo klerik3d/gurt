@@ -35,7 +35,7 @@ export function DeliveryTab({ session }: { session: string }) {
 }
 
 function DeliveryTabOf({ me }: { me: DpmSession }) {
-  const { api, CatchUp } = useDpmHost()
+  const { api, CatchUp, Presets } = useDpmHost()
   const { loaded, config, error: cfgError, reload } = useDpmConfig(me.id)
   const deliveries = useDeliveries(me.ws, me.task, me.writeRepos)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -75,6 +75,8 @@ function DeliveryTabOf({ me }: { me: DpmSession }) {
         </>
       ) : (
         <>
+          {/* The app's presets stay on top, over the deliveries; without them the settings fold under them as before. */}
+          {config && Presets && <DeliverySettings session={me.id} />}
           {off && (
             <div className="rpm-off">
               <span className="dim">Delivery is off for this session: the open delivery waits for changes of it.</span>
@@ -84,7 +86,7 @@ function DeliveryTabOf({ me }: { me: DpmSession }) {
             </div>
           )}
           {repos}
-          {config && (
+          {config && !Presets && (
             <Fold label="Settings" meta={configSummary(config)} open={settingsOpen} onToggle={() => setSettingsOpen(!settingsOpen)}>
               <DeliverySettings session={me.id} />
             </Fold>

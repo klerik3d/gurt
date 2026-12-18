@@ -65,6 +65,7 @@ const SAFE_ARGS = new Set([
   'terminalCreate',
   'terminalSnapshot',
   'terminalResize',
+  'terminalBusy',
   'terminalClose',
   // Reads. No arguments at all, or a workspace/task/repo/session key.
   'getTree',
@@ -167,6 +168,10 @@ const SAFE_ARGS = new Set([
   'setDefaultSkills',
   // A workspace and an env name, or an image reference — pointers, not config bodies.
   'setDefaultEnv',
+  // A workspace, a preset kind and preset names — the values ride only in
+  // `savePreset`, which is opaque.
+  'renamePreset',
+  'deletePreset',
   'getBaseImage',
   'setBaseImage',
   // A workspace and an entry id — the package it reinstalls is read from the

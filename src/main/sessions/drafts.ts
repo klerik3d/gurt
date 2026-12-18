@@ -286,8 +286,9 @@ export function editDraft(mgr: DraftsCtx, sessionId: string, patch: SessionDraft
     if (patch.role !== prevRole) void mgr.events.releaseContainer(s.info.id, 'user')
     // The title still reads as the auto-generated default (e.g. "executor",
     // untouched by the user) — carry it along to the new role instead of
-    // leaving it stuck reading like the old one.
-    if (isDefaultSessionTitle(s.info.title, prevRole))
+    // leaving it stuck reading like the old one. The same role again (a preset
+    // naming it) is no new role: the title stays, numbered as it is.
+    if (patch.role !== prevRole && isDefaultSessionTitle(s.info.title, prevRole))
       s.info.title = mgr.defaultTitleForRole(s.ref, patch.role, s.info.id)
     s.info.role = patch.role
   }

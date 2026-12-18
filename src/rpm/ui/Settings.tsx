@@ -116,6 +116,37 @@ export function Settings({
   )
 }
 
+/** The settings where the tab shows them: under the app's presets when it has
+ *  them (`RpmHost.Presets`), else as they are — or in `fold`, where the tab
+ *  folds them under its runs. */
+export function SettingsBlock({
+  executor,
+  config,
+  onPatch,
+  fold
+}: {
+  executor: string
+  config: RpmConfig
+  onPatch: (patch: Partial<RpmConfig>) => void
+  fold?: (settings: ReactNode) => ReactNode
+}) {
+  const { api, Presets, reviewerProblem } = useRpmHost()
+  const settings = <Settings executor={executor} config={config} onPatch={onPatch} />
+  if (!Presets) return <>{fold ? fold(settings) : settings}</>
+  return (
+    <Presets
+      executor={executor}
+      config={config}
+      summary={settingsSummary(config)}
+      attention={config.enabled && !!reviewerProblem(config.reviewer.agent)}
+      // A preset's reviewer options are the whole set, not a pick laid over the stored ones.
+      onApply={(values) => api.rpmSetConfig(executor, values.reviewer ? { ...values, replaceOptions: true } : values)}
+    >
+      {settings}
+    </Presets>
+  )
+}
+
 /** "sol-6.1 · major · 2 · 3" — the folded Settings line (t2v3 B); "· hold" when it holds after reviews. */
 export function settingsSummary(c: RpmConfig): string {
   const model = Object.values(c.reviewer.options).find((v): v is string => typeof v === 'string')

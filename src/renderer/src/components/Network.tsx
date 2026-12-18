@@ -1,10 +1,11 @@
-import { useId, useState, type JSX } from 'react'
+import { useEffect, useId, useRef, useState, type JSX } from 'react'
 import type { SessionNetwork } from '../../../shared/types'
 import {
   BUILTIN_DENY_ENTRIES,
   BUILTIN_DENY_REASON,
   BUILTIN_DENY_SUMMARY,
   explicitAllows,
+  sanitizeDomainPolicy,
   type SessionTraffic,
   type TrafficHost
 } from '../../../shared/proxy'
@@ -347,6 +348,10 @@ export function NetworkPicker({
  * it on every keystroke could not be typed into at all. Main sanitizes what
  * lands (lowercase, dedupe, cap) — this only has to stay editable.
  */
+const parseHosts = (text: string): string[] => text.split('\n').map((d) => d.trim()).filter(Boolean)
+/** A list as main stores it (lowercased, deduped, capped): what an echo of it looks like. */
+const stored = (hosts: readonly string[]): string => sanitizeDomainPolicy({ allow: hosts }).allow.join('\n')
+
 function HostList({
   hosts,
   labelledBy,
@@ -359,6 +364,26 @@ function HostList({
   onChange: (hosts: string[]) => void
 }): JSX.Element {
   const [text, setText] = useState(hosts.join('\n'))
+  // The list can change from outside the field (a preset, Reset): show it then.
+  // What the field sent itself comes back later — maybe behind the typing, one
+  // keystroke at a time — so a list it sent is an echo and leaves the text as
+  // typed (a half-written line, a trailing newline).
+  // Compared as main stores them, so its lowercasing and dedupe of what was
+  // typed is an echo too. In order: an echo takes itself and every older one
+  // off, so a list typed once and later brought by a preset is not mistaken for one.
+  const sent = useRef<string[]>([])
+  const given = stored(hosts)
+  useEffect(() => {
+    const echo = sent.current.indexOf(given)
+    if (echo >= 0) {
+      sent.current = sent.current.slice(echo + 1)
+      return
+    }
+    sent.current = []
+    if (stored(parseHosts(text)) !== given) setText(hosts.join('\n'))
+    // Only a change of the list; the text follows typing itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [given])
   return (
     <textarea
       aria-labelledby={labelledBy}
@@ -369,7 +394,9 @@ function HostList({
       value={text}
       onChange={(e) => {
         setText(e.target.value)
-        onChange(e.target.value.split('\n').map((d) => d.trim()).filter(Boolean))
+        const next = parseHosts(e.target.value)
+        sent.current.push(stored(next))
+        onChange(next)
       }}
     />
   )

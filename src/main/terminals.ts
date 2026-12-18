@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
+import { basename } from 'node:path'
 import type { IPty, spawn } from 'node-pty'
 import type { TerminalInfo, TerminalOutput, TerminalSnapshot } from '../shared/terminal'
 import { scopeDirName } from '../shared/scopeName'
 import { taskDir, taskExists } from './store'
 
-type Pty = Pick<IPty, 'onData' | 'onExit' | 'write' | 'resize' | 'kill'>
+type Pty = Pick<IPty, 'onData' | 'onExit' | 'write' | 'resize' | 'kill' | 'process'>
 type Spawn = (...args: Parameters<typeof spawn>) => Pty
 interface Entry {
   info: TerminalInfo
   pty: Pty
+  shell: string
   sequence: number
   output: string[]
   size: number
@@ -39,6 +41,10 @@ function checkName(name: string, scope = false): void {
 function dimensions(cols: number, rows: number): void {
   if (![cols, rows].every((n) => Number.isInteger(n) && n >= 2 && n <= 1000))
     throw new Error('Invalid terminal size')
+}
+
+function processName(file: string): string {
+  return basename(file).replace(/^-/, '').replace(/\.exe$/i, '')
 }
 
 export class TerminalManager {
@@ -113,7 +119,9 @@ export class TerminalManager {
       id: randomUUID(), workspace: ws, task, title: `Terminal ${number}`,
       cols: 80, rows: 24, exitCode: null
     }
-    const entry: Entry = { info, pty, sequence: 0, output: [], size: 0, subscriptions: [] }
+    const entry: Entry = {
+      info, pty, shell: processName(shell), sequence: 0, output: [], size: 0, subscriptions: []
+    }
     this.entries.set(info.id, entry)
     entry.subscriptions.push(pty.onData((data) => {
       if (!this.entries.has(info.id)) return
@@ -168,6 +176,17 @@ export class TerminalManager {
     entry.pty.resize(cols, rows)
     entry.info.cols = cols
     entry.info.rows = rows
+  }
+
+  busy(id: string): string | null {
+    const entry = this.entries.get(id)
+    if (!entry || entry.info.exitCode !== null) return null
+    try {
+      const name = processName(entry.pty.process)
+      return name && name.toLowerCase() !== entry.shell.toLowerCase() ? name : null
+    } catch {
+      return null
+    }
   }
 
   close(id: string): void {

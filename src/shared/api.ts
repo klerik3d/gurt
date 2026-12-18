@@ -35,6 +35,7 @@ import type { DomainEvents } from './events'
 import type { McpDef, McpProbeResult, McpRegistryEntry } from './mcp'
 import type { PiiAnalyzerStatus, PiiSettings, PiiStatus, PiiTable, PiiTestResult } from './pii'
 import type { SkillEntry } from './skills'
+import type { PresetKind, PresetValuesOf } from './presets'
 import type { TurnRecord } from './usage'
 import type { PlanUsage } from './planUsage'
 import type { NotificationPrefs, NotificationRecord } from './notifications'
@@ -49,7 +50,7 @@ import type { TerminalInfo, TerminalSnapshot } from './terminal'
 import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigationResult } from './files'
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
-import type { EntryChoice, RpmBrief, RpmCommand, RpmConfig, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
+import type { EntryChoice, RpmBrief, RpmCommand, RpmConfig, RpmConfigPatch, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
 import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../dpm/core'
 
 export type CreateAction = 'run' | 'queue' | 'draft'
@@ -160,6 +161,7 @@ export interface GurtApi {
   terminalSnapshot(id: string): Promise<TerminalSnapshot>
   terminalWrite(id: string, data: string): Promise<void>
   terminalResize(id: string, cols: number, rows: number): Promise<void>
+  terminalBusy(id: string): Promise<string | null>
   terminalClose(id: string): Promise<void>
   terminalRename(id: string, title: string): Promise<void>
   getTree(): Promise<Tree>
@@ -268,6 +270,14 @@ export interface GurtApi {
    *  to the base image (`undefined`). Rejects an env the registry does not
    *  hold. */
   setDefaultEnv(ws: string, env: string | undefined): Promise<void>
+  /** Save a settings preset of this workspace (`shared/presets.ts`): a taken
+   *  name (any case) is replaced in place. Values are cut to the fields the
+   *  kind knows. */
+  savePreset<K extends PresetKind>(ws: string, kind: K, name: string, values: PresetValuesOf[K]): Promise<void>
+  /** Rename a saved preset; rejects a name another one already has. */
+  renamePreset(ws: string, kind: PresetKind, from: string, to: string): Promise<void>
+  /** Delete a saved preset (nothing when there is none by that name). */
+  deletePreset(ws: string, kind: PresetKind, name: string): Promise<void>
   /** The effective base image: the app-level setting, else `DEFAULT_BASE_IMAGE`. */
   getBaseImage(): Promise<string>
   /** Replace the base image; `undefined` restores the default. */
@@ -596,7 +606,7 @@ export interface GurtApi {
   /** Every executor's RPM switch and last-run status in one read — the scope
    *  rows' review slot. Re-read on the `rpm` event. */
   rpmOverview(): Promise<RpmBrief[]>
-  rpmSetConfig(executor: string, patch: Partial<RpmConfig>): Promise<void>
+  rpmSetConfig(executor: string, patch: RpmConfigPatch): Promise<void>
   /** A draft executor's entry choice — fix or review (requirements-rpm-review-entry §6.4); undefined = fix. */
   rpmEntry(executor: string): Promise<EntryChoice | undefined>
   /** Choose how the draft's review starts; refused for anything but a draft executor. */
@@ -691,6 +701,7 @@ const METHODS = {
   terminalSnapshot: 'none',
   terminalWrite: 'none',
   terminalResize: 'none',
+  terminalBusy: 'none',
   terminalClose: 'none',
   terminalRename: 'none',
   getTree: 'read', //           scoped host-side to the operator's workspace
@@ -732,6 +743,9 @@ const METHODS = {
   skillUsedBy: 'read',
   setDefaultSkills: 'write',
   setDefaultEnv: 'write', //    configuring gurt is the point
+  savePreset: 'none', //        the user's shortcuts for their own forms
+  renamePreset: 'none',
+  deletePreset: 'none',
   getBaseImage: 'read',
   setBaseImage: 'none', //      host-wide policy: a user gesture
   reinstallMcpServer: 'write',
