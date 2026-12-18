@@ -10,7 +10,7 @@ import {
   type CredentialKind,
   type CredentialKindDef
 } from '../../../../shared/credentials'
-import { useCarriedFocus, useOutsideClose } from '../../hooks'
+import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { run } from '../../async'
@@ -59,6 +59,10 @@ export function CredentialsSection() {
   const [draftHosts, setDraftHosts] = useState('')
   const [plaintext, setPlaintext] = useState(false)
   const [error, setError] = useState('')
+  // A save or delete of the open card is in flight. The card stays as it is
+  // until it settles: Save, Delete and Cancel are disabled, and nothing else
+  // opens or closes it.
+  const [busy, during] = useBusy<'save' | 'delete'>()
   // A browser sign-in round-trip is pending for the open card (§4 of
   // docs/requirements-oauth-credentials.md). One attempt at most: the button
   // becomes Cancel, and main cancels-and-restarts if asked again anyway.
@@ -94,6 +98,7 @@ export function CredentialsSection() {
   }, [entries])
 
   const expand = (c: CredentialEntry) => {
+    if (busy) return
     setOpen(c.id)
     // Secret fields open empty — the served value is only ever a mask, and an
     // empty field on save means "keep what's stored" (main's sentinel
@@ -119,6 +124,7 @@ export function CredentialsSection() {
   }
 
   const add = () => {
+    if (busy) return
     const e: CredentialEntry = {
       id: crypto.randomUUID(),
       label: '',
@@ -139,7 +145,7 @@ export function CredentialsSection() {
     setPlaintext(!!f.plaintext)
   }
 
-  const save = async () => {
+  const saveDraft = async () => {
     if (!entries || !draft) return
     if (!draft.label.trim()) {
       setError('name must not be empty')
@@ -176,6 +182,8 @@ export function CredentialsSection() {
       setError(errorText(e))
     }
   }
+
+  const save = () => during('save', saveDraft)
 
   /**
    * Run the browser sign-in for the open `oauth` draft
@@ -222,6 +230,7 @@ export function CredentialsSection() {
   }
 
   const remove = async (c: CredentialEntry) => {
+    if (busy) return
     setError('')
     // Block deleting an entry a repo, client or MCP server still links to (§9).
     const used = await window.gurt.credentialUsedBy(c.id).catch(() => [])
@@ -238,16 +247,18 @@ export function CredentialsSection() {
     )
       return
     const out = (entries ?? []).filter((e) => e.id !== c.id && e.label.trim())
-    try {
-      await persist(out)
-      if (open === c.id) {
-        focus.carry(ADD_FOCUS, cardRef.current)
-        setOpen(null)
-        setDraft(null)
+    await during('delete', async () => {
+      try {
+        await persist(out)
+        if (open === c.id) {
+          focus.carry(ADD_FOCUS, cardRef.current)
+          setOpen(null)
+          setDraft(null)
+        }
+      } catch (e) {
+        setError(errorText(e))
       }
-    } catch (e) {
-      setError(errorText(e))
-    }
+    })
   }
 
   const visible = (entries ?? []).filter((c) => c.id === open || (
@@ -324,7 +335,9 @@ export function CredentialsSection() {
                 ref={focus.target(c.id)}
                 className="set-card-head"
                 aria-expanded={true}
-                onClick={collapse}
+                onClick={() => {
+                  if (!busy) collapse()
+                }}
               >
                 <Icon name="key" size={13} className="icon-warn" />
                 <span className="cred-name mono">{draft?.label || c.label || 'new credential'}</span>
@@ -336,7 +349,7 @@ export function CredentialsSection() {
                 <Icon name="chevron" size={12} className="faint" />
               </button>
               {draft && (
-                <div className="set-card-body">
+                <div className="set-card-body" aria-busy={!!busy}>
                   <div className="cred-grid">
                     <label className="fld">
                       <span className="seclabel">NAME</span>
@@ -442,15 +455,19 @@ export function CredentialsSection() {
                   )}
                   {error && <div className="error">{error}</div>}
                   <div className="set-card-foot">
-                    <button className="btn-danger-text" onClick={run(() => remove(c))}>
-                      Delete
+                    <button
+                      className="btn-danger-text"
+                      disabled={!!busy}
+                      onClick={run(() => remove(c))}
+                    >
+                      {busy === 'delete' ? 'Deleting…' : 'Delete'}
                     </button>
                     <span className="spacer" />
-                    <button className="btn" onClick={collapse}>
+                    <button className="btn" disabled={!!busy} onClick={collapse}>
                       Cancel
                     </button>
-                    <button className="btn btn-primary" onClick={run(save)}>
-                      Save
+                    <button className="btn btn-primary" disabled={!!busy} onClick={run(save)}>
+                      {busy === 'save' ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </div>

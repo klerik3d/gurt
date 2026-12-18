@@ -226,6 +226,15 @@ test('a released clone lets the queue move again', async () => {
     undefined,
     'freeing the repo takes the prompt out of the queue and runs it'
   )
+  // Leaving the queue is only where B's turn begins: it goes on to attach, fail
+  // and settle. Wait for the drain that runs it to finish, so none of that lands
+  // in a later test — the nudge tests below swap `attach` and `persistNow` on
+  // this same manager, and a turn of B's reaching those stubs on a slow machine
+  // moves their counters.
+  const sb = kernel.sessions.sessions.get('sb')
+  for (let i = 0; i < 200 && (sb.draining || sb.busy || sb.promptRunning); i++)
+    await new Promise((r) => setTimeout(r, 25))
+  assert.equal(sb.draining || sb.busy || !!sb.promptRunning, false, "B's turn has finished")
 })
 
 // The queue only ever moves when a container comes down, and the holder's own
@@ -284,7 +293,10 @@ for (const completes of [false, true]) {
     let calls = 0
     let release
     let held
-    sess.attach = async () => ({
+    // Both stubs act for C alone: any other session's call goes to the real
+    // method, so it can neither count as one of C's requests nor be the
+    // persist that is held.
+    sess.attach = async (s) => s !== c ? origAttach.call(sess, s) : ({
       protocol: {
         prompt: async () => {
           calls++
@@ -295,7 +307,8 @@ for (const completes of [false, true]) {
         }
       }
     })
-    sess.persistNow = async () => {
+    sess.persistNow = async (s) => {
+      if (s !== c) return origPersist.call(sess, s)
       if (calls === 1 && !held) {
         held = new Promise((r) => (release = r))
         await held // first turn's finally: busy already false here
@@ -335,7 +348,7 @@ test('a prompt cancelled before the agent took it in keeps the rewind preface', 
   const origAttach = sess.attach
   const sent = []
   const ends = [{ stopReason: 'cancelled', inserted: false }, { stopReason: 'end_turn' }]
-  sess.attach = async () => ({
+  sess.attach = async (s) => s !== c ? origAttach.call(sess, s) : ({
     protocol: {
       prompt: async (_id, blocks, submission) => {
         sent.push({ blocks, submission })

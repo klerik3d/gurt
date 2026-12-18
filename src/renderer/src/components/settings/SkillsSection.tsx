@@ -9,6 +9,7 @@ import {
 import { confirmDialog } from '../../dialog'
 import { Modal } from '../Modal'
 import { run } from '../../async'
+import { useBusy } from '../../hooks'
 import { errorText } from '../../errorText'
 
 /**
@@ -159,6 +160,7 @@ function SkillModal({
   const [doc, setDoc] = useState('')
   const [loaded, setLoaded] = useState(!editing)
   const [error, setError] = useState('')
+  const [busy, during] = useBusy<'save' | 'delete'>()
 
   // An existing skill's body is fetched on open rather than carried in the
   // list: `getSkills` is read on every tree.changed by two other surfaces, and
@@ -189,19 +191,21 @@ function SkillModal({
   const docProblem = loaded && !nameProblem ? validateSkillDoc(clean, doc).error : undefined
   const invalid = nameProblem ?? docProblem
 
-  const save = async () => {
-    setError('')
-    try {
-      await (editing
-        ? window.gurt.updateSkill(ws, clean, doc)
-        : window.gurt.addSkill(ws, clean, doc))
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
-  }
+  const save = () =>
+    during('save', async () => {
+      setError('')
+      try {
+        await (editing
+          ? window.gurt.updateSkill(ws, clean, doc)
+          : window.gurt.addSkill(ws, clean, doc))
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
 
   const del = async () => {
+    if (busy) return
     setError('')
     // Asked before the confirm, not after: the store refuses this delete, so a
     // dialog offering to go ahead anyway would be offering something that
@@ -220,17 +224,19 @@ function SkillModal({
       ))
     )
       return
-    try {
-      await window.gurt.removeSkill(ws, initial!.name)
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
+    await during('delete', async () => {
+      try {
+        await window.gurt.removeSkill(ws, initial!.name)
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
   }
 
   return (
-    <Modal title={editing ? 'Edit skill' : 'New skill'} width={620} onClose={onClose}>
-      <div className="modal-body env-modal">
+    <Modal title={editing ? 'Edit skill' : 'New skill'} width={620} onClose={onClose} dismissible={!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy}>
         <label className="fld">
           <span className="seclabel">NAME</span>
           <input
@@ -287,16 +293,20 @@ function SkillModal({
       </div>
       <div className="modal-foot">
         {editing && (
-          <button className="btn btn-danger-text" onClick={run(del)}>
-            Delete
+          <button className="btn btn-danger-text" disabled={!!busy} onClick={run(del)}>
+            {busy === 'delete' ? 'Deleting…' : 'Delete'}
           </button>
         )}
         <span className="spacer" />
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={!!invalid || !loaded} onClick={run(save)}>
-          Save
+        <button
+          className="btn btn-primary"
+          disabled={!!invalid || !loaded || !!busy}
+          onClick={run(save)}
+        >
+          {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>
     </Modal>

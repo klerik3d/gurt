@@ -8,7 +8,7 @@ import {
 } from '../../../../shared/types'
 import type { EnvImageStatus } from '../../../../shared/api'
 import { formatEnvLines, parseEnvLines, validateEnvConfig } from '../../../../shared/envConfig'
-import { useOutsideClose } from '../../hooks'
+import { useBusy, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { Modal } from '../Modal'
@@ -285,6 +285,7 @@ function EnvModal({
   const [repo, setRepo] = useState<string | null>(initial?.repo ?? null)
   const [repoMenu, setRepoMenu] = useState(false)
   const [error, setError] = useState('')
+  const [busy, during] = useBusy<'save' | 'delete'>()
   const repoRef = useRef<HTMLDivElement>(null)
   useOutsideClose(repoMenu, repoRef, () => setRepoMenu(false))
 
@@ -369,17 +370,19 @@ function EnvModal({
     }
   }
 
-  const save = async () => {
-    setError('')
-    try {
-      await (editing ? window.gurt.updateEnv(ws, draft) : window.gurt.addEnv(ws, draft))
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
-  }
+  const save = () =>
+    during('save', async () => {
+      setError('')
+      try {
+        await (editing ? window.gurt.updateEnv(ws, draft) : window.gurt.addEnv(ws, draft))
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
 
   const del = async () => {
+    if (busy) return
     if (
       !(await confirmDialog(`Delete environment "${initial!.name}"?`, {
         title: 'Delete environment',
@@ -388,17 +391,24 @@ function EnvModal({
       }))
     )
       return
-    try {
-      await window.gurt.removeEnv(ws, initial!.name)
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
+    await during('delete', async () => {
+      try {
+        await window.gurt.removeEnv(ws, initial!.name)
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
   }
 
   return (
-    <Modal title={editing ? 'Edit environment' : 'New environment'} width={500} onClose={onClose}>
-      <div className="modal-body env-modal">
+    <Modal
+      title={editing ? 'Edit environment' : 'New environment'}
+      width={500}
+      onClose={onClose}
+      dismissible={!busy}
+    >
+      <div className="modal-body env-modal" aria-busy={!!busy}>
         <label className="fld">
           <span className="seclabel">NAME</span>
           <input
@@ -638,16 +648,16 @@ function EnvModal({
       </div>
       <div className="modal-foot">
         {editing && (
-          <button className="btn btn-danger-text" onClick={run(del)}>
-            Delete
+          <button className="btn btn-danger-text" disabled={!!busy} onClick={run(del)}>
+            {busy === 'delete' ? 'Deleting…' : 'Delete'}
           </button>
         )}
         <span className="spacer" />
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={!valid} onClick={run(save)}>
-          Save
+        <button className="btn btn-primary" disabled={!valid || !!busy} onClick={run(save)}>
+          {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>
     </Modal>
