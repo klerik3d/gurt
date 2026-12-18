@@ -161,6 +161,7 @@ export interface GurtApi {
   terminalSnapshot(id: string): Promise<TerminalSnapshot>
   terminalWrite(id: string, data: string): Promise<void>
   terminalResize(id: string, cols: number, rows: number): Promise<void>
+  terminalBusy(id: string): Promise<string | null>
   terminalClose(id: string): Promise<void>
   terminalRename(id: string, title: string): Promise<void>
   getTree(): Promise<Tree>
@@ -700,6 +701,7 @@ const METHODS = {
   terminalSnapshot: 'none',
   terminalWrite: 'none',
   terminalResize: 'none',
+  terminalBusy: 'none',
   terminalClose: 'none',
   terminalRename: 'none',
   getTree: 'read', //           scoped host-side to the operator's workspace

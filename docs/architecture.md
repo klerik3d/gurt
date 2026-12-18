@@ -238,6 +238,8 @@ activity bar's **Agents** and **Diff** views). Its terminal
 button (default **⌘/Ctrl+4**, configurable in Settings → Hotkeys) toggles a
 resizable terminal panel. Opening it creates the first shell for the selected
 scope if needed; **+** adds another terminal and each tab's **×** closes it.
+The **×** asks first when a program other than the shell is still running,
+while idle and exited shells close at once.
 Tabs sit in the panel header, start as **Terminal 1**, **Terminal 2**, and can be
 renamed with a double-click or **F2**. **Enter** saves and **Escape** cancels.
 Shells start on the host in `~/.gurt/<workspace>/<scope>/`.
