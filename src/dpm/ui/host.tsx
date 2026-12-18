@@ -7,7 +7,7 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react'
 import type { GurtApi, GurtEvents } from '../../shared/api'
 import type { DiffTarget } from '../../shared/types'
-import type { Method } from '../core'
+import type { DpmConfig, Method } from '../core'
 
 /** The `window.gurt.dpm*` methods, the `dpm` event, and what the Delivery block
  *  and Approve read beside them: the review switch (§3, `requires.review` with
@@ -35,6 +35,21 @@ export interface DpmSession {
   writeRepos: string[]
 }
 
+/** What the app's presets slot gets (`DpmHost.Presets`): the session's settings,
+ *  a way to apply a preset's values, and the settings block itself as
+ *  `children`, which the slot folds under its presets. */
+export interface DpmPresetsProps {
+  session: string
+  config: DpmConfig
+  /** The folded settings in one line (`configSummary`). */
+  summary: string
+  /** The settings have problems to read: start unfolded. */
+  attention: boolean
+  /** Rejects with the reason when the settings refuse the values. */
+  onApply: (values: Partial<DpmConfig>) => Promise<void>
+  children: ReactNode
+}
+
 export interface DpmHost {
   api: DpmApi
   /** A session of the app, or undefined when it does not know it (gone, another window's). */
@@ -56,6 +71,10 @@ export interface DpmHost {
   /** A slot at the top of the Delivery tab: the app's Run bar for a delivery switched on after the session's change
    *  (`Dpm.catchUp`). It shows itself only when there is something to run; none = nothing shown. */
   CatchUp?: ComponentType<{ session: string }> | undefined
+  /** Named presets over a session's delivery settings: the app's, stored per
+   *  workspace. It renders its presets, then the settings it is given, folded;
+   *  none = the settings as they are (folded where the tab folds them). */
+  Presets?: ComponentType<DpmPresetsProps> | undefined
 }
 
 const HostContext = createContext<DpmHost | null>(null)

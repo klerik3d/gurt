@@ -34,6 +34,8 @@ import { useSkillEntries } from '../useSkills'
 import { usePiiStatus } from '../usePii'
 import { NetworkPicker } from './Network'
 import { PickerField } from './PickerField'
+import { PresetPanel } from './PresetPanel'
+import type { ChatPresetValues } from '../../../shared/presets'
 import { useOutsideClose } from '../hooks'
 import { alertDialog } from '../dialog'
 import { errorText } from '../errorText'
@@ -505,404 +507,478 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
     />
   )
 
+  // --- presets (shared/presets.ts): everything but env and repos ---
+  const roleFixed = !USER_SESSION_ROLES.includes(role)
+  const chatCurrent: ChatPresetValues = {
+    role,
+    ...(info.agent ? { agent: info.agent } : {}),
+    configValues,
+    autoAllow,
+    network,
+    mcp,
+    skills,
+    acpVersion: acpV2 ? 2 : 1
+  }
+  // A new draft's own values: what App.tsx creates it with, the workspace's
+  // default client and skills, the Reset button's tool and network settings.
+  const defaultAgent =
+    wsData?.defaultAgent && !deniedAgents.includes(wsData.defaultAgent) ? wsData.defaultAgent : undefined
+  const chatDefault: ChatPresetValues = {
+    role: 'executor',
+    ...(defaultAgent ? { agent: defaultAgent } : {}),
+    configValues: {},
+    autoAllow: true,
+    network: { internal: true },
+    mcp: [],
+    skills: (wsData?.defaultSkills ?? []).map((name) => ({ name })),
+    acpVersion: 1
+  }
+  const chatBlocked = (v: ChatPresetValues): string | undefined => {
+    if (!v.agent || !Object.keys(agents).length) return undefined
+    if (!agents[v.agent]) return `Its client "${v.agent}" is no longer configured`
+    if (deniedAgents.includes(v.agent)) return `Its client ${agentName(agents, v.agent)} is denied in this workspace`
+    return undefined
+  }
+  // The effects above fill in the workspace's default client and skills right
+  // after a new draft first renders: compared before that, nothing would match.
+  const chatReady = (!!info.agent || !defaultAgent) && (info.skills !== undefined || !wsData?.defaultSkills?.length)
+  // Only what changes: the role it already has is not sent again.
+  const applyChat = ({ role: next, ...v }: ChatPresetValues): Promise<void> =>
+    window.gurt.sessionEditDraft(info.id, next === undefined || next === role ? v : { ...v, role: next })
+  const draftKind = agentKind(agents, info.agent)
+  const optionText = (opt: SessionConfigOption): string => {
+    const value = agentOptionView(draftKind).activeValue({ ...opt, currentValue: pickerValue(opt, configValues) })
+    if (typeof value === 'boolean') return `${opt.name.toLowerCase()} ${value ? 'on' : 'off'}`
+    return opt.options?.find((o) => o.value === value)?.name ?? value
+  }
+  const chatSummary = [
+    role,
+    info.agent ? agentName(agents, info.agent) : 'no client',
+    ...behaviorOptions.map(optionText),
+    autoAllow ? 'auto' : 'manual',
+    network.internal ? 'internal' : 'open',
+    mcp.length ? `${mcp.length} MCP` : null,
+    skills.length ? `${skills.length} ${skills.length === 1 ? 'skill' : 'skills'}` : null
+  ]
+    .filter((x): x is string => !!x)
+    .join(' · ')
+
   return (
     <div className="ns-body">
-      {/* role + agent, env + repo — packed two-up instead of four full-width
-          rows. Role still leads (it governs the repository picker,
-          docs/requirements-session-roles.md), and each field's explanation
-          lives behind the label's info dot rather than a note row. */}
-      <div className="cfg-grid">
-        <div className="cfg-cell">
-          <div className="seclabel-row">
-            <span className="seclabel">ROLE</span>
-            <InfoDot text={ROLE_INFO[role].hint} />
-          </div>
-          {!USER_SESSION_ROLES.includes(role) ? (
-            // A proactive agent's template is that role for good: the agent
-            // exists to copy it into runs (docs/design-proactive-agents.md §2).
-            <button type="button" className="pick-row" disabled aria-disabled="true">
-              <Icon name={ROLE_INFO[role].icon} size={14} className="dim icon-fixed" />
-              <span className="pick-value strong">{ROLE_INFO[role].label}</span>
-              <span className="spacer" />
-            </button>
-          ) : (
-          <PickRow
-            open={picker === 'role'}
-            onToggle={() => setPicker(picker === 'role' ? null : 'role')}
-            onClose={() => setPicker(null)}
-            menu={USER_SESSION_ROLES.map((r) => (
-              <div
-                key={r}
-                className={`menu-item ${r === role ? 'active' : ''}`}
-                title={ROLE_INFO[r].hint}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  pickRole(r)
-                }}
-              >
-                <Icon name={ROLE_INFO[r].icon} size={12} className="faint" />
-                {ROLE_INFO[r].label}
+      {/* Presets on top (shared/presets.ts); env and repos stay out of the
+          fold — they are the task's, never a preset's. Under the fold the
+          fields packed three-up, each explained behind its label's info dot
+          rather than a note row. */}
+      <PresetPanel
+        ws={info.workspace}
+        kind="chat"
+        presets={wsData?.presets?.chat ?? []}
+        builtin={chatDefault}
+        current={chatCurrent}
+        skip={roleFixed ? ['role'] : []}
+        blocked={chatBlocked}
+        onApply={applyChat}
+        summary={chatSummary}
+        ready={chatReady}
+        between={
+          <div className="cfg-grid">
+            <div className="cfg-cell">
+              <div className="seclabel-row">
+                <span className="seclabel">ENVIRONMENT</span>
               </div>
-            ))}
-          >
-            <Icon name={ROLE_INFO[role].icon} size={14} className="dim icon-fixed" />
-            <span className="pick-value strong">{ROLE_INFO[role].label}</span>
-            <span className="spacer" />
-          </PickRow>
-          )}
-        </div>
-
-        {/* agent — which client/harness runs the session */}
-        <div className="cfg-cell">
-          <div className="seclabel-row">
-            <span className="seclabel">AGENT</span>
-          </div>
-          <PickRow
-            open={picker === 'client'}
-            onToggle={() => setPicker(picker === 'client' ? null : 'client')}
-            onClose={() => setPicker(null)}
-            menu={
-              agentList.length ? (
-                agentList.map((a) => (
-                  <div
-                    key={a.id}
-                    className={`menu-item ${a.id === info.agent ? 'active' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      patch({ agent: a.id })
-                      setPicker(null)
-                    }}
-                  >
-                    <Dot tone="green" size={7} />
-                    <AgentIcon kind={a.kind} size={12} className="faint" />
-                    {a.label}
-                  </div>
-                ))
-              ) : (
-                <div className="menu-empty">No clients — add one in Settings → Clients</div>
-              )
-            }
-          >
-            {info.agent ? (
-              <>
-                <Dot tone="green" size={7} />
-                <span className="pick-value strong">
-                  <AgentMark kind={agentKind(agents, info.agent)} name={agentName(agents, info.agent)} />
-                </span>
-              </>
-            ) : (
-              <span className="pick-value faint">pick a client</span>
-            )}
-            <span className="spacer" />
-          </PickRow>
-        </div>
-
-        <div className="cfg-cell">
-          <div className="seclabel-row">
-            <span className="seclabel">ENVIRONMENT</span>
-          </div>
-          <PickRow
-            open={picker === 'env'}
-            onToggle={() => setPicker(picker === 'env' ? null : 'env')}
-            onClose={() => setPicker(null)}
-            menu={
-              <>
-                {/* The base image: always startable, runs any repo — a new one
-                    with no env of its own included. */}
-                <div
-                  className={`menu-item ${info.env === BASE_ENV_NAME ? 'active' : ''}`}
-                  title="The base image (Settings → Environments)"
-                  onMouseDown={(ev) => {
-                    ev.preventDefault()
-                    pickEnv(BASE_ENV_NAME)
-                  }}
-                >
-                  <Icon name="box" size={13} className="dim icon-fixed" />
-                  {BASE_ENV_NAME}
-                  <span className="menu-meta mono">base image</span>
-                </div>
-                {envs.length ? (
-                  envs.map((e) => (
+              <PickRow
+                open={picker === 'env'}
+                onToggle={() => setPicker(picker === 'env' ? null : 'env')}
+                onClose={() => setPicker(null)}
+                menu={
+                  <>
+                    {/* The base image: always startable, runs any repo — a new one
+                        with no env of its own included. */}
                     <div
-                      key={e.name}
-                      className={`menu-item ${e.name === info.env ? 'active' : ''}`}
+                      className={`menu-item ${info.env === BASE_ENV_NAME ? 'active' : ''}`}
+                      title="The base image (Settings → Environments)"
                       onMouseDown={(ev) => {
                         ev.preventDefault()
-                        pickEnv(e.name)
+                        pickEnv(BASE_ENV_NAME)
                       }}
                     >
                       <Icon name="box" size={13} className="dim icon-fixed" />
-                      {e.name}
-                      {e.repo && <span className="menu-meta mono">{e.repo}</span>}
+                      {BASE_ENV_NAME}
+                      <span className="menu-meta mono">base image</span>
                     </div>
-                  ))
-                ) : null}
-              </>
-            }
-          >
-            <Icon name="box" size={14} className="dim icon-fixed" />
-            <span className="pick-value strong">{info.env || 'pick an environment'}</span>
-            <span className="spacer" />
-          </PickRow>
-        </div>
-
-        {/* session repositories — seeded from the env's default, changeable
-            here, any number of them, each with its own mount mode
-            (docs/requirements-repo-mounts.md §6). A repo goes by its name
-            alone; its url is the tooltip. What blocks Run/Queue is said first
-            behind the info dot, which turns yellow — not as a line under the
-            field. Same field as MCP and skills — only what an item is differs. */}
-        <PickerField
-          label="REPOSITORIES"
-          info="each repository is mounted the way its row says: write — read-write, holds the clone exclusively; read with a lock — read-only, the tree does not move while this session runs; read — read-only, blocks nobody"
-          note={
-            repoGap
-              ? {
-                  text: repos.length
-                    ? 'no repository mounted for write — an executor cannot Run/Queue until one is'
-                    : 'no repository — Run/Queue disabled until you pick one',
-                  tone: 'warn'
-                }
-              : role === 'proactive'
-                ? { text: 'optional — repos are read-only context for each run' }
-                : undefined
-          }
-          icon="branch"
-          placeholder={repos.length ? 'add another repository' : 'pick a repository'}
-          items={allRepos.map((r) => ({
-            id: r.name,
-            label: r.name
-          }))}
-          selected={repos}
-          onPick={(name) => setRepoPicked(name, true)}
-          emptyText="No repositories yet — type a name to create a local one"
-          create={{
-            label: (name) => `new local repository "${name}"`,
-            title:
-              'A repository kept by gurt on this machine — no forge needed; publish it later from Settings → Repos',
-            onCreate: createRepo
-          }}
-          // One row per picked repo: its name, its mode, its remove. A
-          // proactive run's repos are always read — the control says so
-          // instead of offering a choice.
-          renderSelected={(name) => {
-            const cfg = allRepos.find((r) => r.name === name)
-            const mode = repoMode(info, name)
-            return (
-              <div className="repo-mode-row" key={name}>
-                <div className="repo-mode-head">
-                  <Icon name="branch" size={11} className="faint icon-fixed" />
-                  <span
-                    className="repo-mode-name"
-                    title={cfg ? (cfg.local ? 'Local repository' : shortRepoUrl(cfg.url)) : undefined}
-                  >
-                    {name}
-                  </span>
-                  <span className="spacer" />
-                  <button
-          type="button"
-          className="chip-x"
-          title="Remove"
-          aria-label={`Remove ${name}`}
-          onClick={() => setRepoPicked(name, false)}
-        >
-          ×
-        </button>
-                </div>
-                <div className="repo-mode-seg" role="radiogroup" aria-label={`${name} mount mode`}>
-                  {REPO_MODES.map((m) => (
-                    <button
-                      type="button"
-                      key={m}
-                      role="radio"
-                      data-mode={m}
-                      aria-checked={mode === m}
-                      className={`chip-btn ${mode === m ? 'on' : ''}`}
-                      title={REPO_MODE_INFO[m].hint}
-                      disabled={roleForcesRead(role)}
-                      onClick={() => mode !== m && setMode(name, m)}
-                    >
-                      {REPO_MODE_INFO[m].locked && <Icon name="lock" size={10} className="icon-fixed" />}
-                      {REPO_MODE_INFO[m].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )
-          }}
-        />
-
-        <PickerField
-          label="MCP"
-          info="servers the agent may call. Picked means on, not picked means off. A built-in can be limited to read-only; a registry entry is all or nothing — gurt cannot tell which of an upstream's tools write."
-          icon="plug"
-          placeholder={mcp.length ? 'add another server' : 'pick an MCP server'}
-          items={mcpOffered.map((e) => ({
-            id: e.id,
-            label: e.label
-          }))}
-          selected={mcp.map((m) => m.id)}
-          onPick={(id) => setMcpMode(id, 'full')}
-          emptyText="No MCP servers in this workspace — add one in Settings → MCP"
-          renderSelected={(id) => {
-            const entry = mcpOffered.find((e) => e.id === id)
-            return (
-              <McpSelectedRow
-                key={id}
-                id={id}
-                entry={entry}
-                mode={mcpMode(id)}
-                onChange={(mode) => setMcpMode(id, mode)}
-              />
-            )
-          }}
-        />
-
-        <PickerField
-          label="SKILLS"
-          info="skill directories mounted for the agent. Picked means on, not picked means off. A skill in the repository's own .claude/skills is the repo's and is not listed here."
-          icon="sliders"
-          placeholder={
-            skillsUnsupported
-              ? 'not supported by this agent'
-              : skills.length
-                ? 'add another skill'
-                : 'pick a skill'
-          }
-          items={skillsOffered.map((e) => ({
-            id: e.name,
-            label: e.name
-          }))}
-          selected={skills.map((k) => k.name)}
-          onPick={(name) => setSkill(name, true)}
-          emptyText="No skills in this workspace — add one in Settings → Skills"
-          disabled={skillsUnsupported}
-          renderSelected={(name) => (
-            <SkillSelectedRow
-              key={name}
-              name={name}
-              entry={skillsOffered.find((e) => e.name === name)}
-              onRemove={() => setSkill(name, false)}
-            />
-          )}
-          footer={
-            skillsUnsupported ? (
-              <div className="hc-note">
-                {draftAgentDef?.label} does not support skills — nothing would be mounted.
-                {skills.length ? ' Your selection is kept and applies if you pick an agent that does.' : ''}
-              </div>
-            ) : null
-          }
-        />
-      </div>
-
-      {/* behavior — the fields changed most often (model/effort) plus the
-          auto/manual safety toggle, always visible rather than a click away.
-          No "BEHAVIOR" umbrella label: it rendered identically to the block
-          labels under it and read as noise, and MODEL/EFFORT/MODE say enough
-          on their own. */}
-      <div className="ns-section">
-        {behaviorOptions.map(configBlock)}
-        <div className="hc-block">
-          <div className="seclabel-row">
-            <span className="seclabel">MODE</span>
-            <InfoDot text="auto lets the agent's tool calls run without asking; manual stops to confirm each one." />
-          </div>
-          <div className="chip-row">
-            <button
-              className={`chip-btn ${autoAllow ? 'on' : ''}`}
-              onClick={() => patch({ autoAllow: true })}
-              title="Allow tool calls automatically"
-            >
-              auto
-            </button>
-            <button
-              className={`chip-btn ${!autoAllow ? 'on' : ''}`}
-              onClick={() => patch({ autoAllow: false })}
-              title="Confirm each tool call"
-            >
-              manual
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* network — a capability boundary like MODE, not tuning, so it stays
-          out of the collapsed panel. (Same umbrella-label removal as above:
-          "PERMISSIONS" duplicated the block labels' style for no information.) */}
-      <div className="ns-section">
-        <NetworkPicker network={network} onChange={(next) => patch({ network: next })} />
-      </div>
-
-
-      {/* advanced — everything left: rare agent-reported options and
-          reset. Same fold shape as the network
-          section above — an inline subfold label, not a full-width button —
-          and the opened content sits flat in the section, no card around it. */}
-      <div className="ns-section">
-        <div className="hc-block">
-          <div className="seclabel-row">
-            <button type="button" className="subfold" onClick={() => setAdvancedOpen((o) => !o)}>
-              <Icon
-                name="chevron"
-                size={11}
-                className={`icon-fixed ${advancedOpen ? '' : 'chev-closed'}`}
-              />
-              advanced
-            </button>
-          </div>
-        </div>
-        {advancedOpen && (
-          <>
-            {advancedOptions.map(configBlock)}
-            <div className="hc-block">
-              <div className="seclabel-row">
-                <span className="seclabel">ACP V2 (PREVIEW)</span>
-                <InfoDot text="speak the preview version 2 of the Agent Client Protocol with this session's agent. Fixed once the session starts." />
-              </div>
-              <div className="chip-row">
-                <button
-                  type="button"
-                  className={`chip-btn ${acpV2 ? 'on' : ''}`}
-                  disabled={!acpV2Supported}
-                  onClick={() => patch({ acpVersion: 2 })}
-                >
-                  on
-                </button>
-                <button
-                  type="button"
-                  className={`chip-btn ${!acpV2 ? 'on' : ''}`}
-                  disabled={!acpV2Supported}
-                  onClick={() => patch({ acpVersion: 1 })}
-                >
-                  off
-                </button>
-              </div>
-              {!acpV2Supported && (
-                <div className="hc-note">
-                  {draftAgentDef
-                    ? `${draftAgentDef.label}'s adapter does not support ACP v2 yet.`
-                    : 'Pick an agent first.'}
-                </div>
-              )}
-              {acpV2Supported && acpV2 && maskingOn && (
-                <div className="hc-note">{V2_MASKING_NOTE}</div>
-              )}
-            </div>
-            <div className="hc-foot">
-              <span className="spacer" />
-              <button
-                className="btn btn-sm"
-                onClick={() =>
-                  patch({ autoAllow: true, mcp: [], skills: [], network: { internal: true } })
+                    {envs.length ? (
+                      envs.map((e) => (
+                        <div
+                          key={e.name}
+                          className={`menu-item ${e.name === info.env ? 'active' : ''}`}
+                          onMouseDown={(ev) => {
+                            ev.preventDefault()
+                            pickEnv(e.name)
+                          }}
+                        >
+                          <Icon name="box" size={13} className="dim icon-fixed" />
+                          {e.name}
+                          {e.repo && <span className="menu-meta mono">{e.repo}</span>}
+                        </div>
+                      ))
+                    ) : null}
+                  </>
                 }
               >
-                Reset
+                <Icon name="box" size={14} className="dim icon-fixed" />
+                <span className="pick-value strong">{info.env || 'pick an environment'}</span>
+                <span className="spacer" />
+              </PickRow>
+            </div>
+
+            {/* session repositories — seeded from the env's default, changeable
+                here, any number of them, each with its own mount mode
+                (docs/requirements-repo-mounts.md §6). A repo goes by its name
+                alone; its url is the tooltip. What blocks Run/Queue is said first
+                behind the info dot, which turns yellow — not as a line under the
+                field. Same field as MCP and skills — only what an item is differs. */}
+            <PickerField
+              label="REPOSITORIES"
+              info="each repository is mounted the way its row says: write — read-write, holds the clone exclusively; read with a lock — read-only, the tree does not move while this session runs; read — read-only, blocks nobody"
+              note={
+                repoGap
+                  ? {
+                      text: repos.length
+                        ? 'no repository mounted for write — an executor cannot Run/Queue until one is'
+                        : 'no repository — Run/Queue disabled until you pick one',
+                      tone: 'warn'
+                    }
+                  : role === 'proactive'
+                    ? { text: 'optional — repos are read-only context for each run' }
+                    : undefined
+              }
+              icon="branch"
+              placeholder={repos.length ? 'add another repository' : 'pick a repository'}
+              items={allRepos.map((r) => ({
+                id: r.name,
+                label: r.name
+              }))}
+              selected={repos}
+              onPick={(name) => setRepoPicked(name, true)}
+              emptyText="No repositories yet — type a name to create a local one"
+              create={{
+                label: (name) => `new local repository "${name}"`,
+                title:
+                  'A repository kept by gurt on this machine — no forge needed; publish it later from Settings → Repos',
+                onCreate: createRepo
+              }}
+              // One row per picked repo: its name, its mode, its remove. A
+              // proactive run's repos are always read — the control says so
+              // instead of offering a choice.
+              renderSelected={(name) => {
+                const cfg = allRepos.find((r) => r.name === name)
+                const mode = repoMode(info, name)
+                return (
+                  <div className="repo-mode-row" key={name}>
+                    <div className="repo-mode-head">
+                      <Icon name="branch" size={11} className="faint icon-fixed" />
+                      <span
+                        className="repo-mode-name"
+                        title={cfg ? (cfg.local ? 'Local repository' : shortRepoUrl(cfg.url)) : undefined}
+                      >
+                        {name}
+                      </span>
+                      <span className="spacer" />
+                      <button
+              type="button"
+              className="chip-x"
+              title="Remove"
+              aria-label={`Remove ${name}`}
+              onClick={() => setRepoPicked(name, false)}
+            >
+              ×
+            </button>
+                    </div>
+                    <div className="repo-mode-seg" role="radiogroup" aria-label={`${name} mount mode`}>
+                      {REPO_MODES.map((m) => (
+                        <button
+                          type="button"
+                          key={m}
+                          role="radio"
+                          data-mode={m}
+                          aria-checked={mode === m}
+                          className={`chip-btn ${mode === m ? 'on' : ''}`}
+                          title={REPO_MODE_INFO[m].hint}
+                          disabled={roleForcesRead(role)}
+                          onClick={() => mode !== m && setMode(name, m)}
+                        >
+                          {REPO_MODE_INFO[m].locked && <Icon name="lock" size={10} className="icon-fixed" />}
+                          {REPO_MODE_INFO[m].label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              }}
+            />
+
+          </div>
+        }
+      >
+        <div className="cfg-grid">
+          <div className="cfg-cell">
+            <div className="seclabel-row">
+              <span className="seclabel">ROLE</span>
+              <InfoDot text={ROLE_INFO[role].hint} />
+            </div>
+            {!USER_SESSION_ROLES.includes(role) ? (
+              // A proactive agent's template is that role for good: the agent
+              // exists to copy it into runs (docs/design-proactive-agents.md §2).
+              <button type="button" className="pick-row" disabled aria-disabled="true">
+                <Icon name={ROLE_INFO[role].icon} size={14} className="dim icon-fixed" />
+                <span className="pick-value strong">{ROLE_INFO[role].label}</span>
+                <span className="spacer" />
+              </button>
+            ) : (
+            <PickRow
+              open={picker === 'role'}
+              onToggle={() => setPicker(picker === 'role' ? null : 'role')}
+              onClose={() => setPicker(null)}
+              menu={USER_SESSION_ROLES.map((r) => (
+                <div
+                  key={r}
+                  className={`menu-item ${r === role ? 'active' : ''}`}
+                  title={ROLE_INFO[r].hint}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    pickRole(r)
+                  }}
+                >
+                  <Icon name={ROLE_INFO[r].icon} size={12} className="faint" />
+                  {ROLE_INFO[r].label}
+                </div>
+              ))}
+            >
+              <Icon name={ROLE_INFO[role].icon} size={14} className="dim icon-fixed" />
+              <span className="pick-value strong">{ROLE_INFO[role].label}</span>
+              <span className="spacer" />
+            </PickRow>
+            )}
+          </div>
+
+          {/* agent — which client/harness runs the session */}
+          <div className="cfg-cell">
+            <div className="seclabel-row">
+              <span className="seclabel">AGENT</span>
+            </div>
+            <PickRow
+              open={picker === 'client'}
+              onToggle={() => setPicker(picker === 'client' ? null : 'client')}
+              onClose={() => setPicker(null)}
+              menu={
+                agentList.length ? (
+                  agentList.map((a) => (
+                    <div
+                      key={a.id}
+                      className={`menu-item ${a.id === info.agent ? 'active' : ''}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        patch({ agent: a.id })
+                        setPicker(null)
+                      }}
+                    >
+                      <Dot tone="green" size={7} />
+                      <AgentIcon kind={a.kind} size={12} className="faint" />
+                      {a.label}
+                    </div>
+                  ))
+                ) : (
+                  <div className="menu-empty">No clients — add one in Settings → Clients</div>
+                )
+              }
+            >
+              {info.agent ? (
+                <>
+                  <Dot tone="green" size={7} />
+                  <span className="pick-value strong">
+                    <AgentMark kind={agentKind(agents, info.agent)} name={agentName(agents, info.agent)} />
+                  </span>
+                </>
+              ) : (
+                <span className="pick-value faint">pick a client</span>
+              )}
+              <span className="spacer" />
+            </PickRow>
+          </div>
+
+          <PickerField
+            label="MCP"
+            info="servers the agent may call. Picked means on, not picked means off. A built-in can be limited to read-only; a registry entry is all or nothing — gurt cannot tell which of an upstream's tools write."
+            icon="plug"
+            placeholder={mcp.length ? 'add another server' : 'pick an MCP server'}
+            items={mcpOffered.map((e) => ({
+              id: e.id,
+              label: e.label
+            }))}
+            selected={mcp.map((m) => m.id)}
+            onPick={(id) => setMcpMode(id, 'full')}
+            emptyText="No MCP servers in this workspace — add one in Settings → MCP"
+            renderSelected={(id) => {
+              const entry = mcpOffered.find((e) => e.id === id)
+              return (
+                <McpSelectedRow
+                  key={id}
+                  id={id}
+                  entry={entry}
+                  mode={mcpMode(id)}
+                  onChange={(mode) => setMcpMode(id, mode)}
+                />
+              )
+            }}
+          />
+
+          <PickerField
+            label="SKILLS"
+            info="skill directories mounted for the agent. Picked means on, not picked means off. A skill in the repository's own .claude/skills is the repo's and is not listed here."
+            icon="sliders"
+            placeholder={
+              skillsUnsupported
+                ? 'not supported by this agent'
+                : skills.length
+                  ? 'add another skill'
+                  : 'pick a skill'
+            }
+            items={skillsOffered.map((e) => ({
+              id: e.name,
+              label: e.name
+            }))}
+            selected={skills.map((k) => k.name)}
+            onPick={(name) => setSkill(name, true)}
+            emptyText="No skills in this workspace — add one in Settings → Skills"
+            disabled={skillsUnsupported}
+            renderSelected={(name) => (
+              <SkillSelectedRow
+                key={name}
+                name={name}
+                entry={skillsOffered.find((e) => e.name === name)}
+                onRemove={() => setSkill(name, false)}
+              />
+            )}
+            footer={
+              skillsUnsupported ? (
+                <div className="hc-note">
+                  {draftAgentDef?.label} does not support skills — nothing would be mounted.
+                  {skills.length ? ' Your selection is kept and applies if you pick an agent that does.' : ''}
+                </div>
+              ) : null
+            }
+          />
+        </div>
+
+        {/* behavior — the fields changed most often (model/effort) plus the
+            auto/manual safety toggle, always visible rather than a click away.
+            No "BEHAVIOR" umbrella label: it rendered identically to the block
+            labels under it and read as noise, and MODEL/EFFORT/MODE say enough
+            on their own. */}
+        <div className="ns-section">
+          {behaviorOptions.map(configBlock)}
+          <div className="hc-block">
+            <div className="seclabel-row">
+              <span className="seclabel">MODE</span>
+              <InfoDot text="auto lets the agent's tool calls run without asking; manual stops to confirm each one." />
+            </div>
+            <div className="chip-row">
+              <button
+                className={`chip-btn ${autoAllow ? 'on' : ''}`}
+                onClick={() => patch({ autoAllow: true })}
+                title="Allow tool calls automatically"
+              >
+                auto
+              </button>
+              <button
+                className={`chip-btn ${!autoAllow ? 'on' : ''}`}
+                onClick={() => patch({ autoAllow: false })}
+                title="Confirm each tool call"
+              >
+                manual
               </button>
             </div>
-          </>
-        )}
-      </div>
+          </div>
+        </div>
+
+        {/* network — a capability boundary like MODE, not tuning, so it stays
+            out of the collapsed panel. (Same umbrella-label removal as above:
+            "PERMISSIONS" duplicated the block labels' style for no information.) */}
+        <div className="ns-section">
+          <NetworkPicker network={network} onChange={(next) => patch({ network: next })} />
+        </div>
+
+
+        {/* advanced — everything left: rare agent-reported options and
+            reset. Same fold shape as the network
+            section above — an inline subfold label, not a full-width button —
+            and the opened content sits flat in the section, no card around it. */}
+        <div className="ns-section">
+          <div className="hc-block">
+            <div className="seclabel-row">
+              <button type="button" className="subfold" onClick={() => setAdvancedOpen((o) => !o)}>
+                <Icon
+                  name="chevron"
+                  size={11}
+                  className={`icon-fixed ${advancedOpen ? '' : 'chev-closed'}`}
+                />
+                advanced
+              </button>
+            </div>
+          </div>
+          {advancedOpen && (
+            <>
+              {advancedOptions.map(configBlock)}
+              <div className="hc-block">
+                <div className="seclabel-row">
+                  <span className="seclabel">ACP V2 (PREVIEW)</span>
+                  <InfoDot text="speak the preview version 2 of the Agent Client Protocol with this session's agent. Fixed once the session starts." />
+                </div>
+                <div className="chip-row">
+                  <button
+                    type="button"
+                    className={`chip-btn ${acpV2 ? 'on' : ''}`}
+                    disabled={!acpV2Supported}
+                    onClick={() => patch({ acpVersion: 2 })}
+                  >
+                    on
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip-btn ${!acpV2 ? 'on' : ''}`}
+                    disabled={!acpV2Supported}
+                    onClick={() => patch({ acpVersion: 1 })}
+                  >
+                    off
+                  </button>
+                </div>
+                {!acpV2Supported && (
+                  <div className="hc-note">
+                    {draftAgentDef
+                      ? `${draftAgentDef.label}'s adapter does not support ACP v2 yet.`
+                      : 'Pick an agent first.'}
+                  </div>
+                )}
+                {acpV2Supported && acpV2 && maskingOn && (
+                  <div className="hc-note">{V2_MASKING_NOTE}</div>
+                )}
+              </div>
+              <div className="hc-foot">
+                <span className="spacer" />
+                <button
+                  className="btn btn-sm"
+                  onClick={() =>
+                    patch({ autoAllow: true, mcp: [], skills: [], network: { internal: true } })
+                  }
+                >
+                  Reset
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+      </PresetPanel>
 
       {error && <div className="error">{error}</div>}
     </div>

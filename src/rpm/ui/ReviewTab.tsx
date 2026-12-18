@@ -29,7 +29,7 @@ import {
   type Filter,
   type SortKey
 } from './labels'
-import { Settings, settingsSummary } from './Settings'
+import { SettingsBlock, settingsSummary } from './Settings'
 import { useRpm, type RpmData } from './useRpm'
 
 /** `focus` (set by `RpmHost.openReview` through the app): the run, row and
@@ -99,7 +99,7 @@ export function ReviewTabView({
   focus?: ReviewFocus | undefined
   onFocused?: (() => void) | undefined
 }) {
-  const { api, CatchUp } = useRpmHost()
+  const { api, CatchUp, Presets } = useRpmHost()
   const [error, setError] = useState('')
 
   const act = (p: Promise<unknown>): Promise<boolean> =>
@@ -128,7 +128,7 @@ export function ReviewTabView({
                 switch, and the reviewer when it is what refuses "on" — and the
                 runs below are history: shown, dimmed, taking no clicks until
                 the review is on again. */}
-            <Settings executor={executor} config={data.config} onPatch={patch} />
+            <SettingsBlock executor={executor} config={data.config} onPatch={patch} />
             <div className="rpm-run-off" inert>
               <RunView executor={executor} state={data.state} runs={data.runs} config={undefined} onRun={onRun} act={act} onPatch={patch} />
             </div>
@@ -138,11 +138,14 @@ export function ReviewTabView({
             {/* Off while a run is still live: it finishes its step first, so
                 its buttons (Stop) and its Settings fold stay. */}
             {data.config && !data.config.enabled && <OffBar config={data.config} onPatch={patch} />}
+            {/* The app's presets stay on top, over the runs; without them the
+                settings fold under the run as before. */}
+            {Presets && data.config && <SettingsBlock executor={executor} config={data.config} onPatch={patch} />}
             <RunView
               executor={executor}
               state={data.state}
               runs={data.runs}
-              config={data.config}
+              config={Presets ? undefined : data.config}
               onRun={onRun}
               act={act}
               onPatch={patch}
@@ -154,7 +157,7 @@ export function ReviewTabView({
       ) : (
         data.config && (
           <>
-            <Settings executor={executor} config={data.config} onPatch={patch} />
+            <SettingsBlock executor={executor} config={data.config} onPatch={patch} />
             {data.config.enabled && (
               <div className="rpm-hint faint">The review starts after the executor's next turn that changes code.</div>
             )}
@@ -315,16 +318,23 @@ function RunView({
       <Fold label="History" meta={`${state.journal.length} entries`} open={historyOpen} onToggle={() => setHistoryOpen(!historyOpen)}>
         <History executor={executor} run={state.run} journal={state.journal} />
       </Fold>
-      {/* No config = the settings are shown elsewhere (above the runs while the review is off). */}
+      {/* No config = the settings are shown elsewhere (above the runs: while the review is off, or under the app's presets). */}
       {config && (
-        <Fold
-          label="Settings"
-          meta={settingsSummary(config)}
-          open={settingsOpen}
-          onToggle={() => setSettingsOpen(!settingsOpen)}
-        >
-          <Settings executor={executor} config={config} onPatch={onPatch} />
-        </Fold>
+        <SettingsBlock
+          executor={executor}
+          config={config}
+          onPatch={onPatch}
+          fold={(settings) => (
+            <Fold
+              label="Settings"
+              meta={settingsSummary(config)}
+              open={settingsOpen}
+              onToggle={() => setSettingsOpen(!settingsOpen)}
+            >
+              {settings}
+            </Fold>
+          )}
+        />
       )}
     </>
   )

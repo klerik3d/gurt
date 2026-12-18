@@ -2,7 +2,9 @@
 // components the Review tab uses but may not import (the reviewer's client
 // picker with the session's own OptionBlock, t2v3 A).
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { RpmHostProvider, type ReviewerFieldsProps, type RpmHost } from '../../../rpm/ui'
+import { RpmHostProvider, type ReviewerFieldsProps, type RpmHost, type RpmPresetsProps } from '../../../rpm/ui'
+import { DEFAULT_CONFIG } from '../../../rpm/core'
+import type { ReviewPresetValues } from '../../../shared/presets'
 import { ExecutorApprove } from '../../../dpm/ui'
 import type { AgentsFile, SessionConfigOption, SessionInfo, Tree } from '../../../shared/types'
 import { agentDef } from '../../../shared/agents'
@@ -15,6 +17,7 @@ import { AgentIcon, InfoDot } from './icons'
 import { AgentMark } from './tags'
 import { OptionBlock, PickRow } from './ConfigTab'
 import { CatchUpBar } from './CatchUpBar'
+import { PresetPanel } from './PresetPanel'
 
 function ReviewCatchUp({ executor }: { executor: string }) {
   return <CatchUpBar session={executor} />
@@ -101,7 +104,8 @@ export function ReviewHost({
       // Under a passed review: DPM's Approve of the executor's undelivered diff (docs/requirements-delivery.md §12).
       Passed: ExecutorApprove,
       // Review switched on after the change settled: Run, once the settings are done.
-      CatchUp: ReviewCatchUp
+      CatchUp: ReviewCatchUp,
+      Presets: ReviewPresets
     }),
     [openScopeFile, openScopeDiff, tree, ws, task, onSelect, agents, deniedKey, info.id, info.reviewerOf?.executor]
   )
@@ -110,6 +114,36 @@ export function ReviewHost({
     <SessionOf.Provider value={scope}>
       <RpmHostProvider host={host}>{children}</RpmHostProvider>
     </SessionOf.Provider>
+  )
+}
+
+/** A new session's review settings, the reviewer aside: Default leaves the
+ *  client picked as it is (a reviewer is chosen per executor, t2v3 A). */
+const { reviewer: _reviewer, ...REVIEW_DEFAULT } = DEFAULT_CONFIG
+const reviewDefault: ReviewPresetValues = REVIEW_DEFAULT
+
+/** The review settings under the workspace's review presets (`RpmHost.Presets`). */
+function ReviewPresets({ config, summary, attention, onApply, children }: RpmPresetsProps) {
+  const session = useContext(SessionOf)
+  const agents = useAgents()
+  if (!session) return <>{children}</>
+  const ws = session.info.workspace
+  const denied = deniedIn(session.info, session.tree)
+  return (
+    <PresetPanel
+      ws={ws}
+      kind="review"
+      presets={session.tree?.workspaces.find((w) => w.name === ws)?.presets?.review ?? []}
+      builtin={reviewDefault}
+      current={config}
+      // Turning the review on needs a client that can submit one: the preset's, else the one picked.
+      blocked={(v) => (v.enabled ? reviewerProblem(agents, denied, v.reviewer?.agent ?? config.reviewer.agent) : undefined)}
+      onApply={onApply}
+      summary={summary}
+      attention={attention}
+    >
+      {children}
+    </PresetPanel>
   )
 }
 

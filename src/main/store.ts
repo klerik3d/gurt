@@ -53,6 +53,15 @@ import {
   type ProactiveState
 } from '../shared/proactive'
 import { sanitizeWatcherConfig } from '../shared/watchers'
+import {
+  PRESET_KINDS,
+  presetNameProblem,
+  sameName,
+  sanitizePresetValues,
+  sanitizeWorkspacePresets,
+  type Preset,
+  type PresetKind
+} from '../shared/presets'
 import { createLogger } from './log'
 import { gurtRoot } from './paths'
 import { writeFileDurable, writeJsonDurable } from './durableWrite'
@@ -802,6 +811,7 @@ export async function getWorkspace(ws: string): Promise<WorkspaceFile> {
     ? raw.defaultSkills.filter((n): n is string => typeof n === 'string')
     : undefined
   const defaultEnv = typeof raw.defaultEnv === 'string' ? raw.defaultEnv : undefined
+  const presets = sanitizeWorkspacePresets(raw.presets)
   const data: WorkspaceFile = {
     repos,
     envs,
@@ -809,7 +819,8 @@ export async function getWorkspace(ws: string): Promise<WorkspaceFile> {
     ...(defaultAgent ? { defaultAgent } : {}),
     ...(deniedAgents?.length ? { deniedAgents } : {}),
     ...(defaultSkills?.length ? { defaultSkills } : {}),
-    ...(defaultEnv ? { defaultEnv } : {})
+    ...(defaultEnv ? { defaultEnv } : {}),
+    ...(presets ? { presets } : {})
   }
   if (migrated) await saveWorkspace(ws, data)
   return data
@@ -1043,6 +1054,76 @@ export function setDefaultEnv(ws: string, env: string | undefined): Promise<void
       'setDefaultEnv',
       ws
     )
+  })
+}
+
+// --- settings presets (shared/presets.ts) -----------------------------------------
+
+function checkPresetKind(kind: PresetKind): void {
+  if (!PRESET_KINDS.includes(kind)) throw new Error(`unknown preset kind "${String(kind)}"`)
+}
+
+function presetList(data: WorkspaceFile, kind: PresetKind): Preset<unknown>[] {
+  return [...((data.presets?.[kind] ?? []) as Preset<unknown>[])]
+}
+
+function putPresetList(data: WorkspaceFile, kind: PresetKind, list: Preset<unknown>[]): void {
+  const next: Record<string, unknown> = { ...data.presets }
+  if (list.length) next[kind] = list
+  else delete next[kind]
+  if (Object.keys(next).length) data.presets = next
+  else delete data.presets
+}
+
+/** Save a preset under a name: a new name goes last, a taken one (any case) is
+ *  replaced in place and takes the spelling given. The values are sanitized to
+ *  the fields that kind knows. */
+export async function savePreset(ws: string, kind: PresetKind, name: string, values: unknown): Promise<void> {
+  checkPresetKind(kind)
+  const problem = presetNameProblem(name)
+  if (problem) throw new Error(problem)
+  const clean = name.trim()
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    const list = presetList(data, kind)
+    const entry = { name: clean, values: sanitizePresetValues(kind, values) }
+    const at = list.findIndex((p) => sameName(p.name, clean))
+    if (at < 0) list.push(entry)
+    else list[at] = entry
+    putPresetList(data, kind, list)
+    await saveWorkspace(ws, data)
+    await journal(`workspace "${ws}": ${kind} preset "${clean}" saved`, 'savePreset', ws)
+  })
+}
+
+export async function renamePreset(ws: string, kind: PresetKind, from: string, to: string): Promise<void> {
+  checkPresetKind(kind)
+  const problem = presetNameProblem(to)
+  if (problem) throw new Error(problem)
+  const clean = to.trim()
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    const list = presetList(data, kind)
+    const at = list.findIndex((p) => sameName(p.name, from))
+    if (at < 0) throw new Error(`no preset "${from}"`)
+    if (list.some((p, i) => i !== at && sameName(p.name, clean))) throw new Error(`a preset "${clean}" already exists`)
+    list[at] = { ...list[at]!, name: clean }
+    putPresetList(data, kind, list)
+    await saveWorkspace(ws, data)
+    await journal(`workspace "${ws}": ${kind} preset "${from}" renamed to "${clean}"`, 'renamePreset', ws)
+  })
+}
+
+export async function deletePreset(ws: string, kind: PresetKind, name: string): Promise<void> {
+  checkPresetKind(kind)
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    const list = presetList(data, kind)
+    const next = list.filter((p) => !sameName(p.name, name))
+    if (next.length === list.length) return
+    putPresetList(data, kind, next)
+    await saveWorkspace(ws, data)
+    await journal(`workspace "${ws}": ${kind} preset "${name}" deleted`, 'deletePreset', ws)
   })
 }
 
@@ -1900,6 +1981,7 @@ export async function buildTree(): Promise<Tree> {
       ...(wsData.deniedAgents?.length ? { deniedAgents: wsData.deniedAgents } : {}),
       ...(wsData.defaultSkills?.length ? { defaultSkills: wsData.defaultSkills } : {}),
       ...(wsData.defaultEnv ? { defaultEnv: wsData.defaultEnv } : {}),
+      ...(wsData.presets ? { presets: wsData.presets } : {}),
       tasks,
       proactive,
       watchers

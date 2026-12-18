@@ -12,6 +12,7 @@ import {
   OFF_HINT,
   autoMergeRefusal,
   configProblems,
+  configSummary,
   effectiveHints,
   requireRefusal,
   type PeerConfig
@@ -27,7 +28,7 @@ export function DeliverySettings({ session }: { session: string }) {
 }
 
 function DeliverySettingsOf({ me }: { me: DpmSession }) {
-  const { api, scopeSessions } = useDpmHost()
+  const { api, scopeSessions, Presets } = useDpmHost()
   const { config, rpmEnabled, error: readError, reload } = useDpmConfig(me.id)
   const [error, setError] = useState('')
   const peers = scopeSessions(me.ws, me.task).filter(
@@ -49,10 +50,11 @@ function DeliverySettingsOf({ me }: { me: DpmSession }) {
     )
   }
   if (!config) return readError ? <div className="error">{readError}</div> : null
-  return (
+  const problems = configProblems({ config, rpmEnabled, writeRepos: me.writeRepos, blockedIn })
+  const view = (
     <DeliverySettingsView
       config={config}
-      problems={configProblems({ config, rpmEnabled, writeRepos: me.writeRepos, blockedIn })}
+      problems={problems}
       repos={me.writeRepos}
       peers={peers.flatMap((p): PeerConfig[] => {
         const c = peerConfigs[p.id]
@@ -61,6 +63,22 @@ function DeliverySettingsOf({ me }: { me: DpmSession }) {
       error={error || readError}
       onPatch={patch}
     />
+  )
+  if (!Presets) return view
+  return (
+    <Presets
+      session={me.id}
+      config={config}
+      summary={configSummary(config)}
+      attention={problems.length > 0}
+      onApply={async (values) => {
+        await api.dpmSetConfig(me.id, values)
+        setError('')
+        reload()
+      }}
+    >
+      {view}
+    </Presets>
   )
 }
 

@@ -2596,6 +2596,57 @@ textarea.input {
 .subfold:hover {
   color: var(--dim);
 }
+/* Settings presets (PresetPanel.tsx): chips on top, the form folded under
+   them with its one-line summary, save/update/rename/delete under the form. */
+.preset-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* The panel's own gap spaces its rows: a grid at the top of one takes no more. */
+.preset-panel > .cfg-grid,
+.preset-body > .cfg-grid:first-child,
+.preset-body > .rpm-col > .ns-section:first-child {
+  margin-top: 0;
+}
+.preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.preset-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--yellow);
+}
+.preset-fold {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.preset-summary {
+  font-size: var(--fs-12);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preset-foot,
+.preset-name-form {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.preset-name-form {
+  flex: 1;
+}
+.preset-name {
+  width: 220px;
+  height: 30px;
+}
 /* Side-by-side blocks in the advanced panel (MCP | skills). */
 .hc-cols {
   display: grid;

@@ -2,6 +2,7 @@
 import type { McpRegistryEntry } from './mcp'
 import type { ProactiveAgentView, ProactiveConfig, ProactiveOrigin } from './proactive'
 import type { PendingWake, WakeOrigin, WatcherConfig, WatcherState, WatcherView } from './watchers'
+import type { WorkspacePresets } from './presets'
 import { sanitizeDomainPolicy, type DomainPolicy } from './proxy'
 import type { RpmChatLine, SettledTurn } from '../rpm/core'
 import type { DpmChatLine } from '../dpm/core'
@@ -262,6 +263,9 @@ export interface WorkspaceFile {
   /** Env definition name new sessions of this workspace default to; absent =
    *  the base image (`BASE_ENV_NAME`). Set from the env's row in Settings. */
   defaultEnv?: string
+  /** Named settings presets for the chat config, the review and the delivery
+   *  (`shared/presets.ts`). Absent = none saved. */
+  presets?: WorkspacePresets
 }
 
 /**
@@ -876,6 +880,8 @@ export interface Tree {
     defaultSkills?: string[]
     /** Env new sessions default to — see `WorkspaceFile.defaultEnv`. */
     defaultEnv?: string
+    /** Saved settings presets — see `WorkspaceFile.presets`. */
+    presets?: WorkspacePresets
     tasks: {
       name: string
       /** ISO timestamp the task was created — see {@link TaskFile.createdAt}.

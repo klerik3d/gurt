@@ -81,9 +81,16 @@ const pickRole = async (role) => {
   await page.waitForSelector('.ns-body .pick-menu', { state: 'detached', timeout: 5000 })
   await untilRole(role)
 }
+/** The Config tab folds its settings under the presets while one of them
+ *  matches (PresetPanel.tsx): open them to reach the fields inside. */
+const unfoldSettings = async () => {
+  const fold = page.locator('.ns-body .preset-fold .subfold[aria-expanded="false"]')
+  if (await fold.count()) await fold.first().click()
+}
 const openConfig = async () => {
   await page.click('.tab-btn:has-text("Config")')
   await page.waitForSelector('.ns-body', { timeout: 5000 })
+  await unfoldSettings()
 }
 const envValue = async () =>
   (await page.locator(`${row('ENVIRONMENT')} .pick-value`).innerText()).trim()

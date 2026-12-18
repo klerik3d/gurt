@@ -174,11 +174,21 @@ test('config: a reviewer pick lands on the stored options of the same client; an
   await rpm.setConfig('d1', { reviewer: { agent: 'claude', options: {} } })
   assert.deepEqual(rpm.config('d1').reviewer, { agent: 'claude', options: {} })
 
+  // A preset's options are the whole set: `replaceOptions` drops the picks made since, and stays out of the settings.
+  await rpm.setConfig('d1', { reviewer: { agent: 'claude', options: { model: 'opus' } } })
+  await rpm.setConfig('d1', { reviewer: { agent: 'claude', options: {} }, threshold: 'minor', replaceOptions: true })
+  assert.deepEqual(rpm.config('d1').reviewer, { agent: 'claude', options: {} })
+  assert.equal('replaceOptions' in rpm.config('d1'), false)
+  await assert.rejects(rpm.setConfig('d1', { replaceOptions: 'yes' }), /replaceOptions/)
+
   // On a live run the journal carries the merged reviewer, so the run's config is the stored one.
   await rpm.setConfig('e1', { reviewer: { agent: 'codex', options: { model: 'gpt-x' } } })
   await rpm.setConfig('e1', { reviewer: { agent: 'codex', options: { effort: 'low' } } })
   assert.deepEqual(rpm.state('e1').config.reviewer, rpm.config('e1').reviewer)
   assert.deepEqual(rpm.state('e1').journal.at(-1).patch, { reviewer: rpm.config('e1').reviewer })
+  await rpm.setConfig('e1', { reviewer: { agent: 'codex', options: {} }, replaceOptions: true })
+  assert.deepEqual(rpm.state('e1').config.reviewer, { agent: 'codex', options: {} })
+  assert.deepEqual(rpm.state('e1').journal.at(-1).patch, { reviewer: { agent: 'codex', options: {} } }, 'the flag is not journaled')
 })
 
 test('owns, quiets, stepRunning, marks', async () => {
