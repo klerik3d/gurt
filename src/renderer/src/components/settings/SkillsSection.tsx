@@ -117,7 +117,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
           session&apos;s container. A repository&apos;s own .claude/skills is the repository&apos;s
           — gurt neither lists nor disables those.
         </div>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
       </div>
       {(editing || adding) && ws && (
         <SkillModal
@@ -141,7 +141,7 @@ export function SkillsSection({ tree, ws }: { tree: Tree | null; ws: string | nu
  *  verdict that decides — and the supporting files found beside it are listed
  *  read-only, so a skill whose body points at `references/x.md` shows whether
  *  that file actually travels with it. */
-function SkillModal({
+export function SkillModal({
   ws,
   taken,
   initial,
@@ -190,6 +190,13 @@ function SkillModal({
   // otherwise flash the template's mismatched name as an error.
   const docProblem = loaded && !nameProblem ? validateSkillDoc(clean, doc).error : undefined
   const invalid = nameProblem ?? docProblem
+  // The problem is shown only while no action error stands in its place, and
+  // the field it is about points at it only then.
+  const problemId = useId()
+  const problemFor = (problem: string | null | undefined) => ({
+    'aria-invalid': !!problem,
+    'aria-describedby': problem && !error ? problemId : undefined
+  })
 
   const save = () =>
     during('save', async () => {
@@ -242,6 +249,7 @@ function SkillModal({
           <input
             className="input mono"
             placeholder="review-checklist"
+            {...problemFor(nameProblem)}
             value={name}
             // Immutable once saved: the name is the directory, and it is what
             // every session's selection stores.
@@ -266,6 +274,7 @@ function SkillModal({
           <span className="seclabel" id={skillDocLabelId}>SKILL.md</span>
           <textarea
             aria-labelledby={skillDocLabelId}
+            {...problemFor(docProblem)}
             className="input mono snippet-input"
             rows={18}
             spellCheck={false}
@@ -289,7 +298,19 @@ function SkillModal({
           </div>
         )}
 
-        {(error || invalid) && <div className="error">{error || invalid}</div>}
+        {/* The action error is announced; the validation message changes as
+            the name or the document is typed, so its field points at it. */}
+        {error ? (
+          <div className="error" role="alert">
+            {error}
+          </div>
+        ) : (
+          invalid && (
+            <div className="error" id={problemId}>
+              {invalid}
+            </div>
+          )
+        )}
       </div>
       <div className="modal-foot">
         {editing && (

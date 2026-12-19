@@ -453,7 +453,7 @@ export function CredentialsSection() {
                       />
                     </label>
                   )}
-                  {error && <div className="error">{error}</div>}
+                  {error && <div className="error" role="alert">{error}</div>}
                   <div className="set-card-foot">
                     <button
                       className="btn-danger-text"

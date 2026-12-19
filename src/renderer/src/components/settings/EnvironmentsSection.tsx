@@ -269,7 +269,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
 
 // ---- Edit environment popup (#4b) — name, default repo, image or Dockerfile, scripts ----
 
-function EnvModal({
+export function EnvModal({
   ws,
   repos,
   initial,
@@ -345,6 +345,31 @@ function EnvModal({
     ('error' in argVars ? `build args: ${argVars.error}` : null) ??
     validateEnvConfig(draft)
   const valid = !!name.trim() && cfgError === null
+  // The field the config error is about, so that input carries aria-invalid and
+  // points at the message. Found by re-validating without the suspect part, not
+  // by reading the message, so a reworded error still lands on its field. The
+  // validator reports only its first problem, so a part is at fault when taking
+  // it out changes the error — it need not make the whole draft valid.
+  const cfgErrorId = useId()
+  const cfgField = ((): 'source' | 'context' | 'buildArgs' | 'env' | null => {
+    if ('error' in envVars) return 'env'
+    if ('error' in argVars) return 'buildArgs'
+    if (cfgError === null) return null
+    if (!(source === 'image' ? image : dockerfile).trim()) return 'source'
+    const { context: _context, ...withoutContext } = build
+    if (
+      draft.build?.context !== undefined &&
+      validateEnvConfig({ ...draft, build: withoutContext }) !== cfgError
+    )
+      return 'context'
+    const { env: _env, ...withoutEnv } = draft
+    if (validateEnvConfig(withoutEnv) !== cfgError) return 'env'
+    return null
+  })()
+  const cfgAria = (field: NonNullable<typeof cfgField>) => ({
+    invalid: cfgField === field,
+    describedBy: cfgField === field ? cfgErrorId : undefined
+  })
   const repoUrl = repo ? repos.find((r) => r.name === repo)?.url : undefined
 
   const detectDockerfiles = async () => {
@@ -496,6 +521,8 @@ function EnvModal({
             <input
               className="input mono"
               placeholder="node:22-trixie"
+              aria-invalid={cfgAria('source').invalid}
+              aria-describedby={cfgAria('source').describedBy}
               value={image}
               onChange={(e) => setImage(e.target.value)}
             />
@@ -563,6 +590,7 @@ function EnvModal({
             )}
             <CodeEditor
               labelledBy={dockerfileLabelId}
+              {...cfgAria('source')}
               value={dockerfile}
               onChange={setDockerfile}
               placeholder={'FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npm ci'}
@@ -580,6 +608,8 @@ function EnvModal({
                 <input
                   className="input mono"
                   placeholder=". (repo root)"
+                  aria-invalid={cfgAria('context').invalid}
+                  aria-describedby={cfgAria('context').describedBy}
                   value={buildContext}
                   onChange={(e) => setBuildContext(e.target.value)}
                 />
@@ -589,6 +619,7 @@ function EnvModal({
                 <span className="seclabel" id={buildArgsLabelId}>BUILD ARGS</span>
                 <CodeEditor
                   labelledBy={buildArgsLabelId}
+                  {...cfgAria('buildArgs')}
                   value={buildArgs}
                   onChange={setBuildArgs}
                   placeholder={'NODE_VERSION=22'}
@@ -611,6 +642,7 @@ function EnvModal({
           <span className="seclabel" id={envLabelId}>ENVIRONMENT</span>
           <CodeEditor
             labelledBy={envLabelId}
+            {...cfgAria('env')}
             value={envText}
             onChange={setEnvText}
             placeholder={'KEY=VALUE'}
@@ -643,8 +675,14 @@ function EnvModal({
           <span className="fld-hint">runs every time the container starts</span>
         </div>
 
-        {cfgError && <div className="fld-hint mono">⚠ {cfgError}</div>}
-        {error && <div className="error">{error}</div>}
+        {/* Recomputed on every keystroke, so not a live region: the field it is
+            about points at it instead. The save/delete error is announced. */}
+        {cfgError && (
+          <div className="error" id={cfgErrorId}>
+            {cfgError}
+          </div>
+        )}
+        {error && <div className="error" role="alert">{error}</div>}
       </div>
       <div className="modal-foot">
         {editing && (
@@ -671,13 +709,18 @@ function CodeEditor({
   onChange,
   highlight,
   labelledBy,
-  placeholder
+  placeholder,
+  invalid,
+  describedBy
 }: {
   value: string
   onChange: (v: string) => void
   highlight?: (src: string) => JSX.Element[]
   labelledBy: string
   placeholder?: string
+  /** Set with {@link describedBy} when a validation message is about this editor. */
+  invalid?: boolean
+  describedBy?: string | undefined
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLPreElement>(null)
@@ -709,6 +752,8 @@ function CodeEditor({
         </pre>
         <textarea
           aria-labelledby={labelledBy}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
           ref={taRef}
           className="jsoned-input mono"
           spellCheck={false}

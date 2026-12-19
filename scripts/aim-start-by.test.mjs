@@ -22,6 +22,8 @@ await bundle({
   stdin: {
     contents:
       `export { createKernel } from ${S('src/main/kernel.ts')}\n` +
+      `export { flushSync } from ${S('src/main/log.ts')}\n` +
+      `export { writeProactiveState } from ${S('src/main/store.ts')}\n` +
       `export * from ${S('src/shared/aim/index.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
@@ -45,11 +47,6 @@ fs.writeFileSync(
 fs.writeFileSync(path.join(GURT_ROOT, ws, task, 'task.json'), JSON.stringify({}))
 fs.writeFileSync(path.join(GURT_ROOT, 'agents.json'), JSON.stringify({}))
 
-after(() => {
-  fs.rmSync(outfile, { force: true })
-  fs.rmSync(GURT_ROOT, { recursive: true, force: true })
-})
-
 const kernel = m.createKernel()
 kernel.containers.reconcile = async () => {}
 kernel.containers.resolveLaunch = async () => {
@@ -58,6 +55,27 @@ kernel.containers.resolveLaunch = async () => {
 kernel.containers.stop = async () => {}
 await kernel.ready
 kernel.proactive.stop()
+
+// The kernel is still writing when the last test returns: session logs and
+// sessions.json behind their timers, the turn journal, gurt.log. A file landing
+// in a directory `rmSync` is taking down fails the whole file with ENOTEMPTY.
+// So, as in plan-limits.test.mjs: write out every session (test 5's runs live
+// in other tasks), drop the workspace's sessions (their timers go with them),
+// flush the logs, and only then remove the root, retrying, for the journal's
+// last append, which nothing here can wait on.
+//
+// Dropping a proactive agent's run session ends the run, and that writes the
+// agent's proactive-state.json without anyone awaiting it. Writes to one file
+// are chained, so writing the same state again and awaiting it waits that one
+// out.
+after(async () => {
+  await kernel.sessions.flushForRestart().catch(() => {})
+  kernel.sessions.dropWorkspaceSessions(ws)
+  for (const a of kernel.proactive.views(ws)) await m.writeProactiveState(ws, a.name, a.state).catch(() => {})
+  m.flushSync()
+  fs.rmSync(outfile, { force: true })
+  fs.rmSync(GURT_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
 
 const ref = { workspace: ws, task, env: 'dev' }
 const draft = (prompt = 'go') => kernel.sessions.createSession(ref, ['alpha'], 'a1', prompt, 'draft', [], true, {}, 'executor', undefined, undefined, { alpha: 'write' })

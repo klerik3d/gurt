@@ -412,7 +412,7 @@ export function ClientsSection() {
                       )}
                     </div>
                   )}
-                  {error && <div className="error">{error}</div>}
+                  {error && <div className="error" role="alert">{error}</div>}
                   <div className="set-card-foot">
                     <span className="spacer" />
                     <button className="btn" disabled={!!busy} onClick={collapse}>
