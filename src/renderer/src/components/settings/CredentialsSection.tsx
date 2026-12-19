@@ -1,5 +1,5 @@
 import { usePreference, z } from '../../persisted'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   CREDENTIAL_KINDS,
   OAUTH_PROVIDER_CHOICES,
@@ -10,9 +10,10 @@ import {
   type CredentialKind,
   type CredentialKindDef
 } from '../../../../shared/credentials'
-import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
+import { keepFocus, useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
+import { MenuPopup } from '../RowContextMenu'
 import { run } from '../../async'
 import { errorText } from '../../errorText'
 
@@ -487,11 +488,19 @@ export function CredentialsSection() {
 function ProviderPick({ value, onPick }: { value: string; onPick: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const buttonId = useId()
   useOutsideClose(open, ref, () => setOpen(false))
   const cur = OAUTH_PROVIDER_CHOICES.find((p) => p.id === value)
   return (
     <div className="pick-wrap" ref={ref}>
-      <button type="button" className="pick-row" onClick={() => setOpen((o) => !o)}>
+      <button
+        type="button"
+        id={buttonId}
+        className="pick-row"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
         <span className="pick-value">
           {cur?.label ?? (value === 'mcp' ? 'MCP server' : 'choose provider…')}
         </span>
@@ -499,21 +508,25 @@ function ProviderPick({ value, onPick }: { value: string; onPick: (id: string) =
         <Icon name="chevron" size={12} className="faint icon-fixed" />
       </button>
       {open && (
-        <div className="menu pick-menu">
+        <MenuPopup className="menu pick-menu" labelledBy={buttonId} onClose={() => setOpen(false)}>
           {OAUTH_PROVIDER_CHOICES.map((p) => (
-            <div
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={p.id === value}
+              tabIndex={-1}
               key={p.id}
               className={`menu-item ${p.id === value ? 'active' : ''}`}
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 onPick(p.id)
                 setOpen(false)
               }}
             >
               {p.label}
-            </div>
+            </button>
           ))}
-        </div>
+        </MenuPopup>
       )}
     </div>
   )
@@ -523,31 +536,43 @@ function ProviderPick({ value, onPick }: { value: string; onPick: (id: string) =
 function KindPick({ value, onPick }: { value: CredentialKind; onPick: (k: CredentialKind) => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const buttonId = useId()
   useOutsideClose(open, ref, () => setOpen(false))
   const cur = CREDENTIAL_KINDS.find((k) => k.kind === value)
   return (
     <div className="pick-wrap" ref={ref}>
-      <button type="button" className="pick-row" onClick={() => setOpen((o) => !o)}>
+      <button
+        type="button"
+        id={buttonId}
+        className="pick-row"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
         <span className="pick-value">{cur?.label ?? value}</span>
         <span className="spacer" />
         <Icon name="chevron" size={12} className="faint icon-fixed" />
       </button>
       {open && (
-        <div className="menu pick-menu">
+        <MenuPopup className="menu pick-menu" labelledBy={buttonId} onClose={() => setOpen(false)}>
           {CREDENTIAL_KINDS.map((k) => (
-            <div
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={k.kind === value}
+              tabIndex={-1}
               key={k.kind}
               className={`menu-item ${k.kind === value ? 'active' : ''}`}
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 onPick(k.kind)
                 setOpen(false)
               }}
             >
               {k.label}
-            </div>
+            </button>
           ))}
-        </div>
+        </MenuPopup>
       )}
     </div>
   )

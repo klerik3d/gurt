@@ -40,6 +40,8 @@ import { NetButton } from './Network'
 import { ConfigTab } from './ConfigTab'
 import { BackgroundTasks, LiveMcp } from './ChatSessionControls'
 import { SessionMenu } from './SessionActions'
+import { MenuPopup } from './RowContextMenu'
+import { keepFocus } from '../hooks'
 import { ToolStrip, type StripEntry } from './ToolStrip'
 import { TabBar, deliveryOf, reviewOf, reviewerRun, useSessionTab } from './SessionTabs'
 import { ReviewTab, RpmChatLine } from '../../../rpm/ui'
@@ -1157,7 +1159,12 @@ function Composer({
   const [cmdIdx, setCmdIdx] = useState(0)
   /** null → the add-context item list; 'file'/'folder' → an inline path input. */
   const [addKind, setAddKind] = useState<'file' | 'folder' | null>(null)
+  /** The path box Escape just left: its item takes focus back as the list
+   *  returns (WAI-ARIA APG: a submenu's Escape goes back to its parent item). */
+  const [addBack, setAddBack] = useState<'file' | 'folder' | null>(null)
   const addPathLabelId = useId()
+  const addHeadId = useId()
+  const addBtnRef = useRef<HTMLButtonElement>(null)
   const [addPath, setAddPath] = useState('')
   const [micOn, setMicOn] = useState(false)
   /** Last dictation failure, shown inline so the mic never fails silently (#audio). */
@@ -1316,6 +1323,7 @@ function Composer({
     setGearOpen(false)
     setNetOpen(false)
     setAddKind(null)
+    setAddBack(null)
     setAddPath('')
     setAddOpen(open)
   }
@@ -1568,86 +1576,108 @@ function Composer({
         <div className="composer-bar">
           <span className="pop-anchor" ref={addAnchorRef}>
             <button
+              ref={addBtnRef}
               className={`icon-sq ${addOpen ? 'active' : ''}`}
               title="Add context"
+              aria-haspopup="menu"
+              aria-expanded={addOpen}
               onClick={() => openAdd(!addOpen)}
             >
               <Icon name="plus" size={14} />
             </button>
-            {addOpen && (
-              <div className="cmp-menu add-menu">
-                {addKind === null ? (
-                  <>
-                    <div className="cmp-menu-head seclabel">ADD CONTEXT</div>
-                    <div
-                      className="menu-item"
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        setAddKind('file')
-                      }}
-                    >
-                      <Icon name="file" size={14} className="code" />
-                      <span>File…</span>
-                    </div>
-                    <div
-                      className="menu-item"
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        setAddKind('folder')
-                      }}
-                    >
-                      <Icon name="folder" size={14} className="code" />
-                      <span>Folder…</span>
-                    </div>
-                    <div
-                      className="menu-item"
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        addChip({ name: 'git diff', path: 'git:diff' })
-                      }}
-                    >
-                      <Icon name="branch" size={14} className="code" />
-                      <span>Git diff</span>
-                    </div>
-                    {imageOk && (
-                      <div
-                        className="menu-item"
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          imgRef.current?.click()
-                        }}
-                      >
-                        <Icon name="image" size={14} className="code" />
-                        <span>Image…</span>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div className="cmp-menu-head seclabel" id={addPathLabelId}>
-                      {addKind === 'file' ? 'ADD FILE' : 'ADD FOLDER'}
-                    </div>
-                    <input
-                      aria-labelledby={addPathLabelId}
-                      autoFocus
-                      className="cmp-input add-path-input"
-                      placeholder="path relative to repo root…"
-                      value={addPath}
-                      onChange={(e) => setAddPath(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          commitAddPath()
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault()
-                          setAddKind(null)
-                          setAddPath('')
-                        }
-                      }}
-                    />
-                    <div className="add-path-hint">Enter to add · Esc to cancel</div>
-                  </>
+            {addOpen && addKind === null && (
+              <MenuPopup
+                className="cmp-menu add-menu"
+                labelledBy={addHeadId}
+                onClose={() => openAdd(false)}
+                returnTo={() => addBtnRef.current}
+              >
+                <div className="cmp-menu-head seclabel" id={addHeadId}>
+                  ADD CONTEXT
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="menu-item"
+                  onMouseDown={keepFocus}
+                  autoFocus={addBack === 'file'}
+                  onClick={() => setAddKind('file')}
+                >
+                  <Icon name="file" size={14} className="code" />
+                  <span>File…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="menu-item"
+                  onMouseDown={keepFocus}
+                  autoFocus={addBack === 'folder'}
+                  onClick={() => setAddKind('folder')}
+                >
+                  <Icon name="folder" size={14} className="code" />
+                  <span>Folder…</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => addChip({ name: 'git diff', path: 'git:diff' })}
+                >
+                  <Icon name="branch" size={14} className="code" />
+                  <span>Git diff</span>
+                </button>
+                {imageOk && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    className="menu-item"
+                    onMouseDown={keepFocus}
+                    onClick={() => imgRef.current?.click()}
+                  >
+                    <Icon name="image" size={14} className="code" />
+                    <span>Image…</span>
+                  </button>
                 )}
+              </MenuPopup>
+            )}
+            {addOpen && addKind !== null && (
+              <div className="cmp-menu add-menu">
+                <div className="cmp-menu-head seclabel" id={addPathLabelId}>
+                  {addKind === 'file' ? 'ADD FILE' : 'ADD FOLDER'}
+                </div>
+                <input
+                  aria-labelledby={addPathLabelId}
+                  autoFocus
+                  className="cmp-input add-path-input"
+                  placeholder="path relative to repo root…"
+                  value={addPath}
+                  onChange={(e) => setAddPath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitAddPath()
+                    } else if (e.key === 'Escape') {
+                      // Back to the list, not closed: the composer's document
+                      // Escape listener must not see this one.
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setAddBack(addKind)
+                      setAddKind(null)
+                      setAddPath('')
+                    } else if (e.key === 'Tab') {
+                      // As from a menu item (useMenuKeys): the popup closes and
+                      // Tab moves on from +, not from a field that is gone.
+                      addBtnRef.current?.focus()
+                      openAdd(false)
+                    }
+                  }}
+                />
+                <div className="add-path-hint">Enter to add · Esc to cancel</div>
               </div>
             )}
           </span>

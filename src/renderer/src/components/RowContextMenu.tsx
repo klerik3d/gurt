@@ -2,12 +2,14 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, 
 import { useMenuKeys, useOutsideClose } from '../hooks'
 
 /** A `role="menu"` popup, mounted while it is open (WAI-ARIA APG Menu Button):
- *  focus goes to its first item, the arrows move, Enter/Space choose, and Tab
- *  or closing (Escape, an item chosen) hand focus back to `returnTo()` — by
- *  default whatever had it when the menu opened. An action that keeps the
- *  menu open keeps focus in it. Its items are
- *  `<button type="button" role="menuitem" tabIndex={-1}>`; Escape and outside
- *  clicks are the owner's `useOutsideClose`. */
+ *  focus goes to its first item (a picker's: the checked one), the arrows
+ *  move, Enter/Space choose, and Tab or closing (Escape, an item chosen) hand
+ *  focus back to `returnTo()` — by default whatever had it when the menu
+ *  opened. An action that keeps the menu open keeps focus in it. Its items are
+ *  `<button type="button" role="menuitem" tabIndex={-1}>` — a picker's choices
+ *  `role="menuitemradio"` with `aria-checked` — and act on `click`, with
+ *  `onMouseDown={keepFocus}`; Escape and outside clicks are the owner's
+ *  `useOutsideClose`. */
 export function MenuPopup({
   menuRef,
   className,

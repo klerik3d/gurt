@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   BASE_ENV_NAME,
   REPO_MODES,
@@ -36,7 +36,8 @@ import { NetworkPicker } from './Network'
 import { PickerField } from './PickerField'
 import { PresetPanel } from './PresetPanel'
 import type { ChatPresetValues } from '../../../shared/presets'
-import { useOutsideClose } from '../hooks'
+import { keepFocus, useOutsideClose } from '../hooks'
+import { MenuPopup } from './RowContextMenu'
 import { alertDialog } from '../dialog'
 import { errorText } from '../errorText'
 import { AgentIcon, Icon, Dot, InfoDot } from './icons'
@@ -61,48 +62,50 @@ import { run } from '../async'
 // there is no Save button — and read-only once it has queued or started, since
 // most of this is fixed at that point (see `SessionInfo`/`SessionDraftPatch`).
 
-/** Quiet select row: a field-styled button that opens a menu of options.
- *  `accessible` is for a menu of focusable buttons (not the mouse-only items
- *  of the older pickers): the row says it opens a popup and whether it is open,
- *  and focus comes back to it when the menu closes with focus still in it (a
- *  choice made, Escape) instead of vanishing with the item. */
+/** Quiet select row: a field-styled button that opens a menu of options
+ *  (WAI-ARIA APG Menu Button). The row says it opens a menu and whether it is
+ *  open; the menu is a {@link MenuPopup}, so it opens on the current choice,
+ *  the arrows move and Enter/Space pick, and focus comes back to the row when
+ *  it closes with focus still in it (a choice made, Escape, Tab). `menu` is
+ *  its items: `<button type="button" role="menuitemradio" aria-checked
+ *  tabIndex={-1} onMouseDown={keepFocus} onClick>` for a choice; a note
+ *  (`.menu-empty`) stays a plain, unfocusable div. */
 export function PickRow({
   open,
   onToggle,
   onClose,
   menu,
-  accessible,
   children
 }: {
   open: boolean
   onToggle: () => void
   onClose: () => void
   menu: ReactNode
-  accessible?: boolean
   children: ReactNode
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const row = useRef<HTMLButtonElement>(null)
+  const rowId = useId()
   useOutsideClose(open, ref, onClose)
-  const wasOpen = useRef(false)
-  useEffect(() => {
-    // Focus lost with the closed menu's item: it sits on <body> now.
-    if (accessible && wasOpen.current && !open && document.activeElement === document.body) row.current?.focus()
-    wasOpen.current = open
-  }, [open, accessible])
   return (
     <div className="pick-wrap" ref={ref}>
       <button
         type="button"
+        id={rowId}
         className="pick-row"
         ref={row}
+        aria-haspopup="menu"
+        aria-expanded={open}
         onClick={onToggle}
-        {...(accessible ? { 'aria-haspopup': true, 'aria-expanded': open } : {})}
       >
         {children}
         <Icon name="chevron" size={13} className="faint icon-fixed" />
       </button>
-      {open && <div className="menu pick-menu">{menu}</div>}
+      {open && (
+        <MenuPopup className="menu pick-menu" labelledBy={rowId} onClose={onClose} returnTo={() => row.current}>
+          {menu}
+        </MenuPopup>
+      )}
     </div>
   )
 }
@@ -594,32 +597,36 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                   <>
                     {/* The base image: always startable, runs any repo — a new one
                         with no env of its own included. */}
-                    <div
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={info.env === BASE_ENV_NAME}
+                      tabIndex={-1}
                       className={`menu-item ${info.env === BASE_ENV_NAME ? 'active' : ''}`}
                       title="The base image (Settings → Environments)"
-                      onMouseDown={(ev) => {
-                        ev.preventDefault()
-                        pickEnv(BASE_ENV_NAME)
-                      }}
+                      onMouseDown={keepFocus}
+                      onClick={() => pickEnv(BASE_ENV_NAME)}
                     >
                       <Icon name="box" size={13} className="dim icon-fixed" />
                       {BASE_ENV_NAME}
                       <span className="menu-meta mono">base image</span>
-                    </div>
+                    </button>
                     {envs.length ? (
                       envs.map((e) => (
-                        <div
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={e.name === info.env}
+                          tabIndex={-1}
                           key={e.name}
                           className={`menu-item ${e.name === info.env ? 'active' : ''}`}
-                          onMouseDown={(ev) => {
-                            ev.preventDefault()
-                            pickEnv(e.name)
-                          }}
+                          onMouseDown={keepFocus}
+                          onClick={() => pickEnv(e.name)}
                         >
                           <Icon name="box" size={13} className="dim icon-fixed" />
                           {e.name}
                           {e.repo && <span className="menu-meta mono">{e.repo}</span>}
-                        </div>
+                        </button>
                       ))
                     ) : null}
                   </>
@@ -740,18 +747,20 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
               onToggle={() => setPicker(picker === 'role' ? null : 'role')}
               onClose={() => setPicker(null)}
               menu={USER_SESSION_ROLES.map((r) => (
-                <div
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={r === role}
+                  tabIndex={-1}
                   key={r}
                   className={`menu-item ${r === role ? 'active' : ''}`}
                   title={ROLE_INFO[r].hint}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    pickRole(r)
-                  }}
+                  onMouseDown={keepFocus}
+                  onClick={() => pickRole(r)}
                 >
                   <Icon name={ROLE_INFO[r].icon} size={12} className="faint" />
                   {ROLE_INFO[r].label}
-                </div>
+                </button>
               ))}
             >
               <Icon name={ROLE_INFO[role].icon} size={14} className="dim icon-fixed" />
@@ -773,11 +782,15 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
               menu={
                 agentList.length ? (
                   agentList.map((a) => (
-                    <div
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={a.id === info.agent}
+                      tabIndex={-1}
                       key={a.id}
                       className={`menu-item ${a.id === info.agent ? 'active' : ''}`}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
+                      onMouseDown={keepFocus}
+                      onClick={() => {
                         patch({ agent: a.id })
                         setPicker(null)
                       }}
@@ -785,7 +798,7 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
                       <Dot tone="green" size={7} />
                       <AgentIcon kind={a.kind} size={12} className="faint" />
                       {a.label}
-                    </div>
+                    </button>
                   ))
                 ) : (
                   <div className="menu-empty">No clients — add one in Settings → Clients</div>
