@@ -321,6 +321,10 @@ button:disabled {
 .btn:hover:not(:disabled) {
   background: var(--hover);
 }
+/* Compact neutral buttons are muted. Filled variants own their text colour. */
+.btn:where(.btn-xs):not(:where(.btn-primary, .btn-danger)) {
+  color: var(--dim);
+}
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -350,7 +354,6 @@ button:disabled {
   padding: 3px 11px;
   font-size: var(--fs-12);
   border-radius: var(--r-sm);
-  color: var(--dim);
 }
 .btn-text {
   border-color: transparent;

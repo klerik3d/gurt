@@ -76,16 +76,6 @@ for (const [theme, p] of Object.entries(PALETTES)) {
   }
 }
 
-// Danger buttons: `--on-red` text on the `--red` fill and on its hover fill.
-for (const [theme, p] of Object.entries(PALETTES)) {
-  for (const fill of ['red', 'red-hover']) {
-    test(`${theme} --on-red on --${fill} ≥ ${AA_TEXT}:1`, () => {
-      const ratio = contrast(p['on-red'], p[fill])
-      assert.ok(ratio >= AA_TEXT, `${theme} ${p['on-red']} on ${p[fill]} is ${ratio.toFixed(2)}:1`)
-    })
-  }
-}
-
 test('the text hierarchy stays ordered on every surface: --text > --dim > --faint', () => {
   for (const [theme, p] of Object.entries(PALETTES)) {
     for (const s of SURFACES) {
@@ -107,6 +97,31 @@ const parseRules = (css) =>
     selectors: sel.split(',').map((x) => x.trim().replace(/\s+/g, ' ')),
     body
   }))
+
+test('button sizes leave foreground and fill to the variant', () => {
+  for (const { selectors, body } of parseRules(CSS)) {
+    if (selectors.some((s) => /^\.btn-(xs|sm)\b/.test(s))) {
+      assert.doesNotMatch(body, /(?:^|;)\s*(?:color|background(?:-color)?)\s*:/, selectors.join(', '))
+    }
+  }
+})
+
+for (const [theme, p] of Object.entries(PALETTES)) {
+  test(`${theme} filled buttons and badges meet AA, including hover`, () => {
+    const pairs = new Set(['on-red/red', 'on-red/red-hover', 'on-accent/accent', 'on-accent/accent-hover'])
+    // Include non-button elements declaring both colours in one rule.
+    for (const { body } of parseRules(CSS)) {
+      const fg = body.match(/(?:^|;)\s*color:\s*var\(--([\w-]+)\)/)?.[1]
+      const bg = body.match(/(?:^|;)\s*background(?:-color)?:\s*var\(--([\w-]+)\)/)?.[1]
+      if (fg && bg && p[fg] && p[bg]) pairs.add(`${fg}/${bg}`)
+    }
+    for (const pair of pairs) {
+      const [fg, bg] = pair.split('/')
+      const ratio = contrast(p[fg], p[bg])
+      assert.ok(ratio >= AA_TEXT, `${theme} ${pair} is ${ratio.toFixed(2)}:1`)
+    }
+  })
+}
 
 /** The `opacity` values of every rule whose selector list names `selector`
  *  exactly — a later override counts as much as the first rule. */
