@@ -214,7 +214,7 @@ try {
   assert.match(await editor().innerText(), /export function greet/)
   // Open the tab menu without moving the caret off the resolved symbol.
   await page.getByRole('tab', { name: 'lib.ts', exact: true }).click({ button: 'right' })
-  await page.getByRole('button', { name: 'Find references · Shift+F12', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Find references · Shift+F12', exact: true }).click()
   await page.waitForSelector('.file-location')
   assert.match(await page.locator('.file-navigation').innerText(), /src\/app.ts/)
   await page.locator('.file-location').filter({ hasText: 'src/app.ts:2' }).click()
@@ -237,7 +237,7 @@ try {
   await page.getByRole('alert').filter({ hasText: 'changed on disk' }).waitFor()
   assert.match(fs.readFileSync(path.join(repo, 'src', 'app.ts'), 'utf8'), /agent edit/)
   await editor().click({ button: 'right' })
-  await page.locator('.ctx-menu').getByRole('button', { name: /^Reload ·/ }).click()
+  await page.locator('.ctx-menu').getByRole('menuitem', { name: /^Reload ·/ }).click()
   await page.getByRole('button', { name: 'Reload', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.cm-content')?.textContent?.includes('agent edit'))
   assert.doesNotMatch(await editor().innerText(), /local edit/)

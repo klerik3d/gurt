@@ -9,6 +9,7 @@ import {
 } from '../../../shared/types'
 import { run } from '../async'
 import { Icon } from './icons'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 import { commitInputId, GitPushModal } from './GitActions'
 import { FileTreeRow } from './FileTreeRow'
@@ -223,11 +224,15 @@ function Repository({ ws, task, repo: r, layout, nav, activePath, activeTarget }
       )}
       {menu && (
         <RowContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-          <button className="menu-item diff-menu-action" disabled={busy} onClick={run(async () => {
+          <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item diff-menu-action" disabled={busy} onClick={run(async () => {
             setMenu(null)
             await act(() => window.gurt.changesOpenTerminal(ws, task, r.repo))
           })}><Icon name="terminal" size={13} /> Open in Terminal</button>
           <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onMouseDown={keepFocus}
             className="menu-item diff-menu-action"
             disabled={busy || r.conflicted}
             onClick={run(async () => {
@@ -238,6 +243,10 @@ function Repository({ ws, task, repo: r, layout, nav, activePath, activeTarget }
             <Icon name="history" size={13} /> Merge pull from {r.defaultBranch}
           </button>
           <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onMouseDown={keepFocus}
             className="menu-item diff-menu-action"
             disabled={busy || r.conflicted}
             onClick={run(async () => {
@@ -247,13 +256,17 @@ function Repository({ ws, task, repo: r, layout, nav, activePath, activeTarget }
           >
             <Icon name="branch" size={13} /> Rebase onto {r.defaultBranch}
           </button>
-          <button className="menu-item diff-menu-action" disabled={busy || !r.dirty} onClick={() => {
+          <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item diff-menu-action" disabled={busy || !r.dirty} onClick={() => {
             setMenu(null)
             document.getElementById(commitInputId(ws, task, r.repo))?.focus()
           }}>
             <Icon name="plus" size={13} /> Commit changes…
           </button>
           <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onMouseDown={keepFocus}
             className="menu-item diff-menu-action"
             disabled={busy || r.integrated || !r.commits.some((c) => !c.pushed)}
             onClick={() => { setMenu(null); setPushing(true) }}
@@ -262,6 +275,10 @@ function Repository({ ws, task, repo: r, layout, nav, activePath, activeTarget }
           </button>
           {!r.local && (
             <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onMouseDown={keepFocus}
               className="menu-item diff-menu-action"
               disabled={busy || r.integrated || r.commits.length === 0}
               title="Push the branch if needed, then open the pull request in the browser"
@@ -278,6 +295,10 @@ function Repository({ ws, task, repo: r, layout, nav, activePath, activeTarget }
           )}
           {r.local && (
             <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onMouseDown={keepFocus}
               className="menu-item diff-menu-action"
               disabled={busy || r.integrated || r.behind > 0 || r.commits.length === 0}
               onClick={run(async () => {
