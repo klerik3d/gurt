@@ -7,7 +7,7 @@ import {
   type CredentialEntry
 } from '../../../../shared/credentials'
 import { canonicalRepoId } from '../../../../shared/repoId'
-import { focusMenuItem, keepFocus, onMenuKeyDown, useCarriedFocus, useOutsideClose } from '../../hooks'
+import { focusMenuItem, keepFocus, onMenuKeyDown, useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { Modal } from '../Modal'
@@ -101,6 +101,7 @@ function RepoModal({
   // and stored, and linked to this repo without a trip to Credentials.
   const [creatingCred, setCreatingCred] = useState(false)
   const [error, setError] = useState('')
+  const [busy, during] = useBusy<'save' | 'delete'>()
   // The repo's check command — used by review. The user's alone to write: the
   // operator's repo writes are refused for it.
   const [check, setCheck] = useState(initial?.check ?? '')
@@ -162,15 +163,17 @@ function RepoModal({
             ? `auto → ${resolution.entry.label} · ${credentialKindLabel(resolution.entry.kind)} (${host})`
             : `host credentials (ambient) — ${host}`
 
-  const save = async () => {
-    setError('')
-    const result = await saveRepo(window.gurt, ws, draft, editing ? 'update' : local ? 'create-local' : 'add')
-    if (result.ok) return onClose()
-    if (result.created) setCreated(result.created)
-    setError(result.error)
-  }
+  const save = () =>
+    during('save', async () => {
+      setError('')
+      const result = await saveRepo(window.gurt, ws, draft, editing ? 'update' : local ? 'create-local' : 'add')
+      if (result.ok) return onClose()
+      if (result.created) setCreated(result.created)
+      setError(result.error)
+    })
 
   const del = async () => {
+    if (busy) return
     // A local repo's storage goes with it (store.removeRepo) — and it is the
     // only copy of whatever was merged into it, so the prompt says so.
     const message = current!.local
@@ -178,17 +181,19 @@ function RepoModal({
       : `Delete repo "${current!.name}"?`
     if (!(await confirmDialog(message, { title: 'Delete repo', confirmText: 'Delete', danger: true })))
       return
-    try {
-      await window.gurt.removeRepo(ws, current!.name)
-      onClose()
-    } catch (e) {
-      setError(errorText(e))
-    }
+    await during('delete', async () => {
+      try {
+        await window.gurt.removeRepo(ws, current!.name)
+        onClose()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    })
   }
 
   return (
-    <Modal title={editing ? 'Edit repo' : 'New repo'} width={500} onClose={onClose}>
-      <div className="modal-body env-modal">
+    <Modal title={editing ? 'Edit repo' : 'New repo'} width={500} onClose={onClose} dismissible={!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy}>
         {!editing && (
           <div className="fld">
             <span className="seclabel">SOURCE</span>
@@ -367,16 +372,16 @@ function RepoModal({
       </div>
       <div className="modal-foot">
         {editing && (
-          <button className="btn btn-danger-text" onClick={run(del)}>
-            Delete
+          <button className="btn btn-danger-text" disabled={!!busy} onClick={run(del)}>
+            {busy === 'delete' ? 'Deleting…' : 'Delete'}
           </button>
         )}
         <span className="spacer" />
-        <button className="btn" onClick={onClose}>
+        <button className="btn" disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={!valid} onClick={run(save)}>
-          Save
+        <button className="btn btn-primary" disabled={!valid || !!busy} onClick={run(save)}>
+          {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>
       {publishing && current && (

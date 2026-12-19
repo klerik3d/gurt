@@ -15,7 +15,7 @@ import {
   cleanSessionCap
 } from '../../../../shared/planUsage'
 import { refreshAgents } from '../../useAgents'
-import { useCarriedFocus, useOutsideClose } from '../../hooks'
+import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { AgentIcon, Icon } from '../icons'
 import { AgentTag } from '../tags'
@@ -69,6 +69,10 @@ export function ClientsSection() {
   const holdAtLabelId = useId()
   const [draftHoldAt, setDraftHoldAt] = useState('')
   const [error, setError] = useState('')
+  // A save or delete of the open card is in flight. The card stays as it is
+  // until it settles: Save, Delete and Cancel are disabled, and nothing else
+  // opens or closes it.
+  const [busy, during] = useBusy<'save' | 'delete'>()
   // Keyboard focus follows the open card's trigger as rows expand and collapse
   // (the row and the card are different elements), and lands on "+ New
   // client" when the row goes away.
@@ -85,6 +89,7 @@ export function ClientsSection() {
   const entries = Object.entries(agents ?? {})
 
   const expand = (id: string, inst: AgentInstance) => {
+    if (busy) return
     setOpen(id)
     setDraft({ ...inst })
     setDraftEnv(envToText(inst.env))
@@ -109,6 +114,7 @@ export function ClientsSection() {
   }
 
   const add = () => {
+    if (busy) return
     const key = `__new__:${crypto.randomUUID()}`
     const inst: AgentInstance = { kind: DEFAULT_AGENT_KIND, label: '' }
     setAgents((prev) => ({ ...(prev ?? {}), [key]: inst }))
@@ -121,7 +127,7 @@ export function ClientsSection() {
     setAgents(next)
   }
 
-  const save = async () => {
+  const saveDraft = async () => {
     if (!agents || !open || !draft) return
     if (!draft.label.trim()) {
       setError('label must not be empty')
@@ -176,7 +182,10 @@ export function ClientsSection() {
     }
   }
 
+  const save = () => during('save', saveDraft)
+
   const remove = async (id: string, label: string) => {
+    if (busy) return
     if (
       !(await confirmDialog(`Delete client "${label || id}"?`, {
         title: 'Delete client',
@@ -191,15 +200,17 @@ export function ClientsSection() {
     }
     const next = { ...(agents ?? {}) }
     delete next[id]
-    try {
-      await persist(next)
-      if (open === id) {
-        collapse()
-        focus.carry(ADD_FOCUS, cardRef.current)
+    await during('delete', async () => {
+      try {
+        await persist(next)
+        if (open === id) {
+          collapse()
+          focus.carry(ADD_FOCUS, cardRef.current)
+        }
+      } catch (e) {
+        setError(errorText(e))
       }
-    } catch (e) {
-      setError(errorText(e))
-    }
+    })
   }
 
   const count = entries.filter(([id]) => !isTemp(id)).length
@@ -243,7 +254,12 @@ export function ClientsSection() {
             )
           return (
             <div key={id} ref={cardRef} className="set-card">
-              <div className="set-card-head" onClick={collapse}>
+              <div
+                className="set-card-head"
+                onClick={() => {
+                  if (!busy) collapse()
+                }}
+              >
                 {/* The head holds the delete button, so it can't be a button
                     itself; the title part is the keyboard trigger. It has no
                     handler of its own — its click bubbles to the head's. */}
@@ -257,17 +273,18 @@ export function ClientsSection() {
                 </button>
                 <button
                   className="btn-danger-text sm"
+                  disabled={!!busy}
                   onClick={(e) => {
                     e.stopPropagation()
                     void remove(id, cfg.label)
                   }}
                 >
-                  delete
+                  {busy === 'delete' ? 'Deleting…' : 'delete'}
                 </button>
                 <Icon name="chevron" size={12} className="faint" />
               </div>
               {draft && (
-                <div className="set-card-body">
+                <div className="set-card-body" aria-busy={!!busy}>
                   <label className="fld narrow">
                     <span className="seclabel">LABEL</span>
                     <input
@@ -398,11 +415,11 @@ export function ClientsSection() {
                   {error && <div className="error">{error}</div>}
                   <div className="set-card-foot">
                     <span className="spacer" />
-                    <button className="btn" onClick={collapse}>
+                    <button className="btn" disabled={!!busy} onClick={collapse}>
                       Cancel
                     </button>
-                    <button className="btn btn-primary" onClick={run(save)}>
-                      Save
+                    <button className="btn btn-primary" disabled={!!busy} onClick={run(save)}>
+                      {busy === 'save' ? 'Saving…' : 'Save'}
                     </button>
                   </div>
                 </div>

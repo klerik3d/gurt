@@ -31,23 +31,16 @@ process.env.GURT_ROOT = GURT_ROOT
 const outfile = path.join(os.tmpdir(), `gurt-plan-limits-${process.pid}.mjs`)
 await bundle({
   stdin: {
-    contents: `export { createKernel } from ${S('src/main/kernel.ts')}`,
+    contents:
+      `export { createKernel } from ${S('src/main/kernel.ts')}\n` +
+      `export { flushSync } from ${S('src/main/log.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
     sourcefile: 'entry.ts'
   },
   outfile
 })
-const { createKernel } = await import(pathToFileURL(outfile).href)
-
-after(async () => {
-  fs.rmSync(outfile, { force: true })
-  // The kernel still has session writes buffered when the last test ends; a
-  // tree removed under them fails with ENOTEMPTY. Let them land first, and
-  // retry asynchronously so a late debounced write can finish in between.
-  await kernel.sessions.flushForRestart().catch(() => {})
-  await fs.promises.rm(GURT_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-})
+const { createKernel, flushSync } = await import(pathToFileURL(outfile).href)
 
 const ws = 'w'
 const task = 't'
@@ -109,6 +102,20 @@ await kernel.ready
 // Queueing a prompt asks the container manager to stop whatever holds the
 // clone; nothing here should reach a daemon for that.
 kernel.containers.stop = async () => {}
+
+// The kernel is still writing when the last test returns: session logs and
+// sessions.json behind their timers, the turn journal, gurt.log. A file landing
+// in a directory `rmSync` is taking down fails the whole file with ENOTEMPTY.
+// So: write out what is pending, drop the sessions (their timers go with
+// them), flush the logs, and only then remove the root — retrying, for the
+// journal's last append, which nothing here can wait on.
+after(async () => {
+  await kernel.sessions.flushTask(ws, task).catch(() => {})
+  kernel.sessions.dropTaskSessions(ws, task)
+  flushSync()
+  fs.rmSync(outfile, { force: true })
+  fs.rmSync(GURT_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
 
 const ref = { workspace: ws, task, env: 'dev' }
 const live = (agent, utilization, resetIn = HOUR) =>
