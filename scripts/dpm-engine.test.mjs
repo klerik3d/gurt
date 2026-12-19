@@ -368,12 +368,16 @@ function world(name) {
           clone.tree = tree
           return 'ok'
         }),
+      // §16 R8: another tree at HEAD → the clone's own changes carried onto `to` (`w.carryTree`, else not carried).
       resetSoft: (ws, task, repo, to) =>
         op('resetSoft', { to, held: w.held.has(`${ws}/${task}/${repo}`) }, async () => {
           const clone = sc(task).clone
           const kept = w.commits[clone.head]?.tree !== w.commits[to]?.tree
           clone.head = to
-          return kept ? 'kept' : 'ok'
+          if (!kept) return 'ok'
+          const from = clone.tree
+          if (w.carryTree) clone.tree = w.carryTree
+          return { from, tree: clone.tree, carried: w.carryTree !== undefined }
         }),
       // §7: the local origin's default fast-forwards to the sha; one that has commits the sha lacks is behind.
       localMerge: (_ws, _task, _repo, sha) =>
@@ -1506,6 +1510,41 @@ test('merged outside DPM: reset to the merge commit under the hold, end merged; 
   await o.w.poll()
   assert.deepEqual(o.w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
   assert.match(lastOf(o.w, 'reset').comment, /changes beyond the merge/)
+})
+
+test('§16 R8: merged with a newer default: the clone\'s own changes carried; the next delivery starts from them', async () => {
+  const { w, dpm } = await prOpen('carry')
+  // Merged on the forge after the default moved on: the merge has content the clone lacks.
+  w.commits.m1 = { tree: 'TM', parents: ['c0', 'k1'] }
+  w.originDefault = 'm1'
+  w.carryTree = 'TMC' // the merge plus what the clone had beyond the PR head
+  Object.assign(w.pr, { state: 'merged', mergeCommit: 'm1' })
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
+  // The clone held the delivered tip: what is carried was delivered here.
+  assert.deepEqual(lastOf(w, 'reset').kept, { tree: 'TMC', covered: true })
+  assert.match(lastOf(w, 'reset').comment, /carried onto the merge/)
+  // A session goes on from there: delivery 2 takes the carry, and its first chain starts at it.
+  w.remote = undefined
+  w.turn('e1', 'T3')
+  await idle()
+  assert.deepEqual(w.shape(2).slice(0, 4), ['start', 'source', 'carry', 'step:commit'])
+  assert.equal(dpm.state('w', 't', 'app').state.unmarked, false)
+
+  // The clone held changes no source accepted (by hand): carried, not covered — delivered, never merged by itself.
+  const o = await prOpen('carry-unreviewed')
+  o.w.commits.m1 = { tree: 'TM', parents: ['c0', 'k1'] }
+  o.w.originDefault = 'm1'
+  o.w.carryTree = 'TMH'
+  o.w.clone.tree = 'TH'
+  Object.assign(o.w.pr, { state: 'merged', mergeCommit: 'm1' })
+  await o.w.poll()
+  assert.deepEqual(lastOf(o.w, 'reset').kept, { tree: 'TMH', covered: false })
+  o.w.remote = undefined
+  o.w.turn('e1', 'T4')
+  await idle()
+  assert.deepEqual(o.w.shape(2).slice(0, 4), ['start', 'source', 'carry', 'step:commit'])
+  assert.equal(o.dpm.state('w', 't', 'app').state.unmarked, true)
 })
 
 // --- T10: fix(conflict), the draft, update (§5.4, §7) ---------------------------------------------------------------

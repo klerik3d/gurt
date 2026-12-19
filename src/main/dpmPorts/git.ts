@@ -388,20 +388,48 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
       })
     },
 
-    resetSoft(ws, task, repo, to) {
+    resetSoft(ws, task, repo, to, base) {
       return onClone(ws, task, repo, async (iso) => {
         const { git } = iso
         requireBranch(iso, task)
         const target = await commitOf(git, commitish(to, 'resetSoft'))
+        const targetTree = await treeOfCommit(git, target)
         const headTree = iso.head.sha ? await treeOfCommit(git, iso.head.sha) : await emptyTree(git)
-        const kept = headTree !== (await treeOfCommit(git, target))
-        // The index is the commit's tree; changes not yet committed stay in the work tree, unstaged. With another
-        // tree at HEAD (§16 R4: merged on the forge with other content, or work after the merge) the same holds:
-        // the working tree is untouched, so nothing is lost, and what differs reads as undelivered changes.
+        if (headTree === targetTree) {
+          // The index is the commit's tree; changes not yet committed stay in the work tree, unstaged.
+          await git(['read-tree', target])
+          await git(['update-index', '-q', '--refresh'], { ...withTree, okCodes: [0, 1] })
+          await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
+          return 'ok'
+        }
+        // §16 R4, R8: merged with other content than the clone's HEAD. Carry the clone's own changes (the work
+        // tree against the merged PR head) onto the merge, three-way, so a newer default branch in the merge is
+        // kept, not undone by the clone's older files. Anything that does not fit leaves the work tree as it is.
+        const from = await snapshot(iso, iso.head.sha)
+        let tree = from
+        let carried = false
+        const b = base ? (await git(['rev-parse', '--verify', '--quiet', `${commitish(base, 'resetSoft')}^{commit}`], { okCodes: [0, 1], workTree: false })).trim() : ''
+        const version = /(\d+)\.(\d+)/.exec(await git(['version'], { workTree: false }))
+        const mergeBaseOk = version !== null && (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= 40))
+        if (b && mergeBaseOk) {
+          const mine = (await git([...(await identityArgs(git)), 'commit-tree', from, '-p', b, '-m', 'gurt: the clone after the merge'], { workTree: false })).trim()
+          let code: number | null = null
+          const out = await git(['merge-tree', '--write-tree', '--no-messages', `--merge-base=${b}`, target, mine], {
+            okCodes: [0, 1],
+            timeoutMs: LOCAL_MS,
+            exitCode: (c) => (code = c)
+          })
+          const merged = out.split('\n')[0]?.trim() ?? ''
+          if (code === 0 && COMMITISH.test(merged)) {
+            if (merged !== from) await writeWorkTree(iso, from, merged)
+            tree = merged
+            carried = true
+          }
+        }
         await git(['read-tree', target])
         await git(['update-index', '-q', '--refresh'], { ...withTree, okCodes: [0, 1] })
-        await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
-        return kept ? 'kept' : 'ok'
+        await publish(iso, { objects: true, index: true, refs: [{ ref: branchRef(task), sha: target }] })
+        return tree === targetTree ? 'ok' : { from, tree, carried }
       })
     },
 

@@ -490,7 +490,9 @@ export function entryText(e: Entry, names: (id: string) => string = (id) => id):
       case 'merged':
         return `merged as ${short(e.sha)}`
       case 'reset':
-        return `clone reset to ${short(e.commit)}`
+        return `clone reset to ${short(e.commit)}${e.kept ? ` · it keeps changes beyond the merge${e.kept.covered ? ' (reviewed)' : ' (not reviewed)'}` : ''}`
+      case 'carry':
+        return `the clone keeps changes from the previous merge${e.covered ? ' (reviewed)' : ' (not reviewed: you merge this delivery)'}`
       case 'fail':
         return `step ${e.step} failed (${e.reason})${e.detail ? `: ${e.detail}` : ''}`
       case 'call':

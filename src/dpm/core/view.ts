@@ -208,6 +208,8 @@ function waitText(why: WaitReason, state: DeliveryState, facts: Facts, c: Covera
     case 'ready': {
       // §16 R7: why gurt does not merge it, and the Merge command (R5).
       const where = pr ? `Merge here, or merge ${prName(state)} on the forge` : 'Merge here, or Merge into main'
+      if (state.carried && !state.carried.covered)
+        return `ready · it carries changes the previous merge left in the clone, with no review mark, so gurt does not merge it by itself: ${where} (you vouch for it)`
       if (state.unmarked) return `ready · the adopted history has no review mark, so gurt does not merge it by itself: ${where} (you vouch for it)`
       return `ready · auto-merge is off for this delivery: ${where}`
     }

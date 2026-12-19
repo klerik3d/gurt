@@ -525,11 +525,38 @@ test('resetSoft: the ref to the merge commit, index refreshed, undelivered edits
   assert.equal(git(clone, 'rev-parse', 'HEAD'), squash)
   assert.equal(git(clone, 'status', '--porcelain'), '?? later.txt')
 
-  // §16 R4: a merge commit of another tree — the ref moves, the working tree stays: the difference is undelivered.
-  assert.equal(await port.resetSoft(ws, task, 'reset', base), 'kept')
+  // §16 R4: a merge commit of another tree, no base to carry from — the ref moves, the working tree stays as it was.
+  const r = await port.resetSoft(ws, task, 'reset', base)
+  assert.equal(r.carried, false)
+  assert.equal(r.tree, r.from)
   assert.equal(git(clone, 'rev-parse', 'HEAD'), base)
   assert.equal(fs.readFileSync(path.join(clone, 'a.txt'), 'utf8'), 'delivered\n')
   assert.equal(git(clone, 'status', '--porcelain'), 'M a.txt\n?? later.txt', 'git output is trimmed')
+})
+
+test('§16 R8 resetSoft: the clone\'s own changes carried onto a merge with a newer default — nothing of it undone', async () => {
+  const { clone, port } = setup('carry')
+  const base = git(clone, 'rev-parse', 'HEAD')
+  write(clone, 'a.txt', 'delivered\n')
+  const t = (await port.tree(ws, task, 'carry')).tree
+  const [tip] = await port.commitTrees(ws, task, 'carry', { parent: base, commits: [{ tree: t, message: 'd' }], expectTree: t })
+  // Merged on the forge after the default moved on: the merge has main.txt, which the clone never had.
+  write(clone, 'main.txt', 'newer default\n')
+  const merged = (await port.tree(ws, task, 'carry')).tree
+  const m = git(clone, 'commit-tree', merged, '-p', base, '-p', tip, '-m', 'Merge pull request #1')
+  fs.rmSync(path.join(clone, 'main.txt'))
+  // The clone's own work after the PR head.
+  write(clone, 'later.txt', 'not delivered yet\n')
+
+  const r = await port.resetSoft(ws, task, 'carry', m, tip)
+  assert.equal(r.carried, true)
+  assert.notEqual(r.tree, r.from)
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), m)
+  assert.equal(fs.readFileSync(path.join(clone, 'main.txt'), 'utf8'), 'newer default\n', 'the newer default is not undone')
+  assert.equal(fs.readFileSync(path.join(clone, 'later.txt'), 'utf8'), 'not delivered yet\n', 'the own change is kept')
+  assert.equal(git(clone, 'status', '--porcelain'), '?? later.txt')
+  assert.equal((await port.tree(ws, task, 'carry')).tree, r.tree)
+
 })
 
 test('localMerge and defaultContains: the local origin default fast-forwards by sha, or is behind', async () => {

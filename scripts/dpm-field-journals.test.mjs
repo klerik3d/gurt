@@ -77,3 +77,22 @@ test('PR #288 · R4: merged on the forge ends the delivery, whatever it called y
   ])
   assert.deepEqual(done.next, { do: 'end', why: 'merged' })
 })
+
+test('PR #288, delivery 2 · R8: what the merge left (reviewed in delivery 1) is a start; the picker work commits', () => {
+  const one = journal('pr288.jsonl')
+  const two = journal('pr288-next.jsonl')
+  // As journaled by 0.23.3: no carry, so the picker mark (based on the clone the merge left) is uncovered.
+  const pickers = two.find((e) => e.kind === 'source').source
+  assert.deepEqual(at(two, 5, [], pickers.tree).next, { do: 'wait', why: 'called' })
+  // The engine of 0.23.4 journals the carry it reads from delivery 1 (its reset says the clone kept changes;
+  // delivery 1's last mark is what the clone held, reviewed): the call is decided again, and the chain starts there.
+  const reset = one.filter((e) => e.kind === 'reset').at(-1)
+  assert.match(reset.comment, /changes beyond the merge/)
+  const lastMark = m.fold(one).sources.filter((x) => x.kind === 'mark').at(-1)
+  assert.equal(lastMark.tree, pickers.baseTree)
+  const r = at(two, 5, [{ by: 'dpm', kind: 'carry', tree: lastMark.tree, covered: true }], pickers.tree)
+  assert.equal(r.state.called, undefined)
+  assert.equal(r.state.unmarked, false, 'reviewed: the queue may merge it')
+  assert.equal(r.next.do, 'commit')
+  assert.deepEqual(r.next.chain, [pickers.id])
+})

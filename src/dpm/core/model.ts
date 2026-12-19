@@ -122,7 +122,13 @@ export type EntryBody =
   | { kind: 'answer'; key: string; outcome: TurnOutcome } // dpm: the fix turn settled
   | { kind: 'updated'; step: number; sha: string; tree: string } // the clone's new tip: default-branch content came in
   | { kind: 'merged'; step: number; sha: string }
-  | { kind: 'reset'; step: number; commit: string }
+  /** `kept` (§16 R8): the clone had other content than the merge commit — its own changes beyond the merged PR
+   *  head were carried onto the merge (`tree`, the working tree now); `covered`: a source of this delivery that
+   *  its rules accepted had the clone's tree, so what is left was reviewed (or approved) here. */
+  | { kind: 'reset'; step: number; commit: string; kept?: { tree: string; covered: boolean } }
+  /** §16 R8: journaled after a new delivery's start — what the previous delivery's reset left in the clone. A chain
+   *  may start at `tree`; when no review covered it, the delivery is unmarked: delivered, never merged by itself. */
+  | { kind: 'carry'; tree: string; covered: boolean }
   /** `rerun` (T10): the runs a rerun step did rerun before it failed — a later try of that head skips them. */
   | { kind: 'fail'; step: number; reason: FailReason; detail: string; rerun?: { head: string; runs: number[] } }
   /** `remote` (external, T9): the remote branch's sha DPM saw — the lease a `retry` pushes over, and nothing else (§5.2). */
@@ -236,6 +242,9 @@ export interface DeliveryState {
   /** R1: the head whose failed jobs you asked to rerun (Retry on `fix-no-change` after a ci fix): the one case
    *  DPM reruns. Cleared by the rerun's result, a call (its failure), and a push. */
   rerunFor?: string
+  /** R8: what the previous delivery's merge left in the clone (`carry`): a chain may start at it; `covered`: it was
+   *  reviewed there (else the delivery is unmarked). */
+  carried?: { tree: string; covered: boolean }
   /** R5: you asked to merge (`command merge`): the queue merges it though autoMerge is off or it is unmarked.
    *  Cleared when new content lands (a commit or an adopt). */
   mergeAsked: boolean

@@ -184,6 +184,13 @@ function apply(state: DeliveryState, e: Entry): void {
       settle(e.step)
       state.reset = e.commit
       break
+    case 'carry':
+      state.carried = { tree: e.tree, covered: e.covered }
+      // Unreviewed content in the delivery: it is delivered, and you merge it (§3: nothing merges without a mark).
+      if (!e.covered) state.unmarked = true
+      // What a chain may start at changed: an `uncovered` call is decided again.
+      if (state.called?.why === 'uncovered') delete state.called
+      break
     case 'fail':
       if (e.reason === 'conflict') state.updateConflict = true
       // A refused merge (T11): the facts it was decided on are not trusted any more; the next poll decides.

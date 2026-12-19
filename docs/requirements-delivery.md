@@ -2456,6 +2456,12 @@ time:
   failure), the agent answered "code unchanged", and RPM handed it to you. The
   live RPM run kept the clone not quiet, so DPM said only "waiting for the
   sessions on this repo to finish" for ~11 h.
+- **F8 what 0.23.3's R4 left.** #288's merge commit had another tree than the
+  clone (the agent had rebased after it). R4 ended delivery 1 and left the
+  difference (`useBusy` moved within `hooks.ts`) in the working tree. A picker
+  session then worked on top, and RPM's mark of it was based on that tree, not
+  on the merge: delivery 2 called `uncovered`, with no way out (Adopt had
+  nothing to adopt, a session's new mark had the same base).
 - **F7 messages.** "delivery needs you · forge failed" named no operation, no
   cause and no action (the cause was in the `fail` entry, not the call); the
   Changes panel showed git's raw `hint: … use 'git pull' before pushing again`.
@@ -2475,10 +2481,24 @@ time:
   `wrong-branch`, `fix-limit`, `changes-requested` or `no-merge-rights`.
 - **R4 Merged ends the delivery (F5).** A merged delivery is reset and ended
   even while called (`next`: `called` waits only when not merged). `resetSoft`
-  moves the ref and the index to the merge commit whatever HEAD's tree is, and
-  leaves the working tree alone: what differs is undelivered (`kept`, and the
-  `reset` entry says so) for the next delivery. Nothing is lost: the working
-  tree is not touched.
+  moves the ref and the index to the merge commit whatever HEAD's tree is; what
+  the clone has beyond the merge is R8's.
+- **R8 What a merge leaves in the clone (F8).** When HEAD's tree is not the
+  merge commit's, `resetSoft` carries the clone's own changes (the working tree
+  against the merged PR head) onto the merge with a three-way `merge-tree`
+  (`--merge-base`, git ≥ 2.40), so a newer default branch in the merge is kept,
+  never undone by the clone's older files. With no PR head in the clone, a
+  conflict or an older git, the working tree stays as it was. The `reset` entry
+  carries `kept: { tree, covered }` — `covered` when the clone's tree before was
+  tip's or a source this delivery accepted (a mark, or one it committed). The
+  next delivery journals it as a `carry` entry (the engine, once, before any
+  commit of its own): a chain may start at its tree, an `uncovered` call is
+  decided again, and when not covered the delivery is unmarked (delivered,
+  never merged by itself; `ready` says why). A reset of 0.23.3 has no `kept`,
+  only its comment: the previous delivery's last mark stands for it.
+  Keep/Discard commands were considered and dropped: a delivery opens only on a
+  session's new source, so there is always work on top and nothing to discard
+  alone.
 - **R5 Adopt and Merge (F4).** `command adopt` carries `clean` when the adopted
   tree is `mergeTree(tip, origin/<default>)` (the default fetched under the
   hold): an Update from main brings in no content a mark must cover, so it does
@@ -2505,6 +2525,12 @@ R3 of the first draft (no `uncovered` while a review runs) is dropped: `quiet`
 already includes RPM's live runs (`quietOf`), so coverage answers `busy` then.
 
 ### 16.3 Tests
+
+`dpm-field-journals` also replays #288's delivery 2 (`pr288-next.jsonl`): the
+picker mark commits once the carry read from delivery 1 is journaled. The git
+port test carries a clone's own file onto a merge that has a newer default, and
+checks the default's file is kept.
+
 
 `scripts/dpm-field-journals.test.mjs` replays the two journals: R1 (red is a
 fix), R2 (mark 2 commits without Resume), R5 (the clean adopt merges; Merge

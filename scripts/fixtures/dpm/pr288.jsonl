@@ -30,3 +30,7 @@
 {"by":"dpm","kind":"step","step":8,"what":"reset","key":"gurt:1:8","seq":30,"at":"2026-12-19T12:35:01.762Z"}
 {"by":"dpm","kind":"fail","step":8,"reason":"git","detail":"the merge commit 1b14497f79b0fb48154258c9db3618273d5abf92 has another tree than the branch: the PR was merged with other content","seq":31,"at":"2026-12-19T12:35:03.470Z"}
 {"by":"dpm","kind":"call","why":"external","seq":32,"at":"2026-12-19T12:35:03.475Z"}
+{"by":"you","kind":"command","cmd":"resume","seq":33,"at":"2026-12-19T16:46:22.593Z"}
+{"by":"dpm","kind":"step","step":9,"what":"reset","key":"gurt:1:9","seq":34,"at":"2026-12-19T16:46:22.823Z"}
+{"by":"dpm","kind":"reset","step":9,"commit":"1b14497f79b0fb48154258c9db3618273d5abf92","comment":"the clone has changes beyond the merge: they stay undelivered, for the next delivery","seq":35,"at":"2026-12-19T16:46:24.468Z"}
+{"by":"dpm","kind":"end","why":"merged","seq":36,"at":"2026-12-19T16:46:24.652Z"}

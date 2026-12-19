@@ -1013,6 +1013,26 @@ export class Engine {
     }
   }
 
+  /**
+   * §16 R8: a new delivery takes what the previous one's merge left in the clone (its `reset` entry's `kept`) as a
+   * `carry` entry, once, before anything of its own. A reset of 0.23.3 journaled no `kept`, only its comment: the
+   * previous delivery's last mark stands for it (what the clone held was reviewed there).
+   */
+  private async carryIn(u: UnitKey, live: Live): Promise<Live> {
+    const s = live.state
+    if (s.n < 2 || s.commits.length || s.adopted || live.rec.entries.some((e) => e.kind === 'carry')) return live
+    const prev = this.journals.delivery(u, s.n - 1)
+    const reset = prev?.entries.filter((e): e is EntryOf<'reset'> => e.kind === 'reset').at(-1)
+    let carry: { tree: string; covered: boolean } | undefined = reset?.kept
+    if (!carry && prev && reset?.comment && /changes beyond the merge/.test(reset.comment)) {
+      const mark = fold(prev.entries).sources.filter((x) => x.kind === 'mark').at(-1)
+      if (mark) carry = { tree: mark.tree, covered: true }
+    }
+    if (!carry || carry.tree === s.tip.tree) return live
+    await this.append(u, live, { by: 'dpm', kind: 'carry', tree: carry.tree, covered: carry.covered })
+    return { rec: live.rec, state: fold(live.rec.entries) }
+  }
+
   private async decideNow(u: UnitKey): Promise<void> {
     // The scope is held still (it is being archived, deleted or renamed): nothing starts.
     if (this.ending.has(scopeOf(u.ws, u.task))) return
@@ -1028,6 +1048,7 @@ export class Engine {
     }
     // A stop journaled and not carried out (a crash between its entries): nothing more is done for it.
     if (stopping(live.rec)) return this.endStopped(u, live.rec)
+    live = await this.carryIn(u, live)
     // Read even while paused, called or stepping: an approval must see every tree DPM can see.
     const clone = await this.readClone(u)
     // §4.1: an approval holds only while the working tree equals its tree, and never comes back (T3: journaled here).
@@ -1535,20 +1556,29 @@ export class Engine {
     const commit = this.mergedAs(state)
     if (!commit) return this.failCall(u, rec, e.key, 'git', `the forge names no merge commit of PR #${state.pr?.number ?? '?'}`, 'git-failed')
     if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec, e.key, 'not-quiet', 'a session started on the clone')
-    let r: 'ok' | 'kept'
+    let r: Awaited<ReturnType<DpmPorts['git']['resetSoft']>>
     try {
       await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
       if (this.isCut(rec, e.key)) return
       // §7 local: the clone's HEAD already is the merged tip; only origin/<default> moves (the fetch).
-      r = state.method === 'pr' ? await this.ports.git.resetSoft(u.ws, u.task, u.repo, commit) : 'ok'
+      // §16 R8: the merged PR head is the base the clone's own changes are carried from.
+      r = state.method === 'pr' ? await this.ports.git.resetSoft(u.ws, u.task, u.repo, commit, state.facts?.head ?? state.pushed?.sha) : 'ok'
     } catch (err) {
       return this.failCall(u, rec, e.key, 'git', errText(err), 'git-failed')
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
-    // §16 R4: a merged PR ends the delivery whatever the trees; content beyond the merge stays undelivered.
-    const comment = r === 'kept' ? 'the clone has changes beyond the merge: they stay undelivered, for the next delivery' : undefined
-    await this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit, ...(comment && { comment }) }))
+    // §16 R4: a merged PR ends the delivery whatever the trees. R8: what the clone has beyond the merge stays
+    // undelivered, for the next delivery — covered when this delivery accepted a source of the clone's tree.
+    if (r === 'ok') return this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit }))
+    const kept = r
+    const covered = kept.from === state.tip.tree || state.sources.some((s) => s.tree === kept.from && (s.kind === 'mark' || state.used.includes(s.id)))
+    const comment = kept.carried
+      ? "the clone's own changes beyond the merged PR were carried onto the merge: they stay undelivered, for the next delivery"
+      : 'the clone has changes beyond the merge that could not be carried onto it: they stay as they were, undelivered'
+    await this.record(u, rec, e.key, (live) =>
+      this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit, kept: { tree: kept.tree, covered }, comment })
+    )
   }
 
   // --- the merge queue (§6, §7; T11) ---------------------------------------------------------------------------
