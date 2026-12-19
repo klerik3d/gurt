@@ -127,6 +127,8 @@ would shadow it. The process managers use `e` for the step entry in these method
 
 `git grep -nE "catch \((err|error)\)" -- src packages scripts` reports only the shadowing exceptions above.
 
+- Tests and smokes import `assert` from `node:assert/strict`. Decision, do not flip back.
+  `git grep -nE "from 'node:assert'" -- scripts` prints nothing.
 - File names: source files in `src/` and `packages/*/src` are camelCase (generated `*.d.ts` excepted). Decision, do not flip back.
 - Components are declared as `function Name() {}`, not as an arrow const (`memo`/`forwardRef` wrappers excepted). Decision, do not flip back.
 - Object shapes are declared with `interface`; `type` is kept only where an interface cannot express it: unions, intersections, mapped types, index signatures, tuples, array aliases, conditional types. Decision, do not flip back.

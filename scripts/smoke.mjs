@@ -8,7 +8,7 @@
 // Repos and clients live in the Settings view (Settings -> Repos / Clients),
 // not in sidebar modals — see openSettings/openWork below.
 import { createRequire } from 'node:module'
-import assert from 'node:assert'
+import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
