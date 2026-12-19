@@ -201,7 +201,7 @@ export interface RemoteInboxItem {
 // deliveries are numbered from 1. These mirror Gurt's `Dpm` interface.
 
 export type RemoteDeliveryMethod = 'pr' | 'local'
-export type RemoteDeliveryCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
+export type RemoteDeliveryCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt' | 'merge'
 export type RemoteDeliveryEnd = 'merged' | 'closed' | 'stopped' | 'scope-deleted' | 'archived'
 
 /** An executor session's delivery settings. */

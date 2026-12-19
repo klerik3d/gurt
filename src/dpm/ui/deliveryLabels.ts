@@ -4,6 +4,7 @@
 // tone of a scope's delivery slot, which commands a delivery offers, the
 // journal timeline in words, and the rows of a repo's merge queue.
 import {
+  DEFAULT_DPM_CONFIG,
   callText,
   type CallReason,
   type DeliveryState,
@@ -391,10 +392,12 @@ export interface CommandOffer {
 
 /**
  * The commands a delivery offers (§10 `DpmCommand`), mirroring the refusals of
- * `Dpm.command` (T8): Pause or Resume, Retry while it waits for you, Adopt
- * (not while a step runs), Stop. An ended delivery offers none.
+ * `Dpm.command` (T8): Pause or Resume, Retry while it waits for you, Merge when
+ * it is ready and the queue would not merge it by itself (§16 R5), Adopt (not
+ * while a step runs, and only when the clone's HEAD is not tip: `head`, §16 R7),
+ * Stop. An ended delivery offers none.
  */
-export function commandsFor(state: DeliveryState): CommandOffer[] {
+export function commandsFor(state: DeliveryState, head?: string): CommandOffer[] {
   if (state.ended) return []
   const out: CommandOffer[] = []
   if (state.paused) out.push({ cmd: 'resume', label: 'Resume', title: 'Go on delivering from where it stopped.' })
@@ -412,7 +415,17 @@ export function commandsFor(state: DeliveryState): CommandOffer[] {
             ? 'Give the delivery a new set of fix attempts, and go on.'
             : 'Try again from where it stopped.'
     })
-  out.push({
+  const config = state.config ?? DEFAULT_DPM_CONFIG
+  if (!state.called && !state.paused && (state.commits.length > 0 || state.adopted) && (state.unmarked || !config.autoMerge) && !state.mergeAsked)
+    out.push({
+      cmd: 'merge',
+      label: 'Merge',
+      title: state.unmarked
+        ? 'The adopted history has no review mark: merge it through the queue anyway, once checks are green.'
+        : 'Auto-merge is off for this delivery: merge it through the queue once checks are green.',
+      confirm: `Merge delivery ${state.n} of ${state.repo}${state.pr ? ` (PR #${state.pr.number})` : ''}? gurt merges it through the merge queue once checks are green${state.unmarked ? ', though no review mark covers the adopted history' : ''}.`
+    })
+  if (head === undefined || head !== state.tip.commit) out.push({
     cmd: 'adopt',
     label: 'Adopt',
     ...(state.step && { disabled: 'A delivery step is running: adopt once it is done.' }),
@@ -481,7 +494,7 @@ export function entryText(e: Entry, names: (id: string) => string = (id) => id):
       case 'fail':
         return `step ${e.step} failed (${e.reason})${e.detail ? `: ${e.detail}` : ''}`
       case 'call':
-        return `needs you: ${callText(e.why)}${e.detail ? ` — ${e.detail}` : ''}`
+        return `needs you: ${callText(e.why, undefined, e.detail)}`
       case 'command':
         return e.adopt ? `adopt ${short(e.adopt.commit)}` : e.cmd
       case 'end':

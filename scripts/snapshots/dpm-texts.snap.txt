@@ -59,13 +59,13 @@ waiting for the checks of PR #12
 checks pending on PR #12
 
 === status · red ===
-CI red → rerunning the failed jobs
+CI red → sending a fix to the executor
 
 === status · rerunning ===
 CI red → rerunning the failed jobs…
 
 === status · still red ===
-CI still red → sending a fix
+CI red → sending a fix to the executor
 
 === view · checks ===
 checks red: test (ubuntu)
@@ -185,11 +185,11 @@ End with `complete` as usual.
   "seq": 29,
   "kind": "called",
   "label": "delivery needs you · no rights to merge",
-  "text": "gurt has no rights to merge PR #12 — gh: 403 Must have admin rights"
+  "text": "gurt's token cannot merge PR #12: gh: 403 Must have admin rights — merge it on the forge, or give the token the right and Retry"
 }
 
 === status · called ===
-needs you: gurt has no rights to merge PR #12 — gh: 403 Must have admin rights
+needs you: gurt's token cannot merge PR #12: gh: 403 Must have admin rights — merge it on the forge, or give the token the right and Retry
 
 === chat line · seq 31 · app · merged #12 ===
 {

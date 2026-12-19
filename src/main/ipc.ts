@@ -127,6 +127,18 @@ function argCtx(method: keyof GurtApi, args: unknown[]): unknown {
 
 export function registerIpc(): void {
   const kernel = createKernel()
+  /** docs/requirements-delivery.md §16 R6: one writer per open delivery. While a delivery of (task, repo) is
+   *  open and not paused, DPM commits and pushes the branch; the Changes panel's writes would read to it as
+   *  changes no session made, or a branch changed outside gurt. */
+  const deliveryOwnsNot = async (ws: string, task: string, repo: string): Promise<void> => {
+    await kernel.ready
+    const u = kernel.dpm.units(ws, task).find((x) => x.repo === repo && x.open)
+    if (!u || (u.status.next.do === 'wait' && u.status.next.why === 'paused')) return
+    throw new Error(
+      `Delivery ${u.n} of ${repo} is open: gurt commits and pushes this branch itself. ` +
+      'Pause the delivery in the Delivery view to work on the branch by hand, then Resume it.'
+    )
+  }
   app.on('before-quit', () => kernel.terminals.dispose())
   saveBeforeQuit(app, async () => {
     await kernel.ready
@@ -403,11 +415,22 @@ export function registerIpc(): void {
     getDiffFiles: (ws, task, repo, target) => changes.getDiffFiles(ws, task, repo, target),
     getDiffPair: (ws, task, repo, target, file) =>
       changes.getDiffPair(ws, task, repo, target, file),
-    changesCommit: (ws, task, repo, message, options) => changes.commit(ws, task, repo, message, options),
-    changesPush: (ws, task, repo, options) => changes.push(ws, task, repo, options),
-    changesUpdateFromMain: (ws, task, repo, strategy) =>
-      changes.updateFromMain(ws, task, repo, strategy),
-    changesMergeToMain: (ws, task, repo) => changes.mergeToMain(ws, task, repo),
+    changesCommit: async (ws, task, repo, message, options) => {
+      await deliveryOwnsNot(ws, task, repo)
+      return changes.commit(ws, task, repo, message, options)
+    },
+    changesPush: async (ws, task, repo, options) => {
+      await deliveryOwnsNot(ws, task, repo)
+      return changes.push(ws, task, repo, options)
+    },
+    changesUpdateFromMain: async (ws, task, repo, strategy) => {
+      await deliveryOwnsNot(ws, task, repo)
+      return changes.updateFromMain(ws, task, repo, strategy)
+    },
+    changesMergeToMain: async (ws, task, repo) => {
+      await deliveryOwnsNot(ws, task, repo)
+      return changes.mergeToMain(ws, task, repo)
+    },
     latestProposal: async (ws, task, repo) => kernel.sessions.latestProposal(ws, task, repo),
     changesOpenPr: async (ws, task, repo) => {
       await shell.openExternal(await kernel.prUrl(ws, task, repo))

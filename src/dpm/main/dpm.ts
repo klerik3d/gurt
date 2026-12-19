@@ -5,6 +5,7 @@
 // subscriptions that record sources, the decisions and the steps; each of
 // your entries is a boundary for it.
 import {
+  defaultDpmConfig,
   deliveryView,
   fold,
   queueView,
@@ -25,7 +26,7 @@ import { factsOf, quietOf } from './facts'
 import { configKey, Journals, queueKey, unitKey, type DeliveryRec, type UnitKey, type UnitRec } from './journals'
 import type { DpmPorts } from './ports'
 
-const COMMANDS: readonly DpmCommand[] = ['pause', 'resume', 'retry', 'stop', 'adopt']
+const COMMANDS: readonly DpmCommand[] = ['pause', 'resume', 'retry', 'stop', 'adopt', 'merge']
 
 const systemClock: Clock = {
   now: () => Date.now(),
@@ -210,6 +211,20 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
     },
 
     async command(ws, task, repo, cmd, comment, n) {
+      /** §16 R5: `tree` is tip's tree with the default branch (fetched now, under the hold) merged in and nothing
+       *  else — an Update from main. Anything else, or any failure to tell, is `false`: the adopt is unmarked. */
+      const onlyDefaultIn = async (u: UnitKey, tip: string, tree: string): Promise<boolean> => {
+        if (!ports.sessions.hold(u.ws, u.task, u.repo)) return false
+        try {
+          const def = await ports.git.fetchDefault(u.ws, u.task, u.repo)
+          const merged = await ports.git.mergeTree(u.ws, u.task, u.repo, def.commit, tip)
+          return typeof merged === 'object' && merged.tree === tree
+        } catch {
+          return false
+        } finally {
+          ports.sessions.release(u.ws, u.task, u.repo)
+        }
+      }
       if (!COMMANDS.includes(cmd)) throw new Error(`Unknown command: ${String(cmd)}.`)
       if (n !== undefined && (!Number.isInteger(n) || n < 1)) throw new Error('n must be the number of a delivery.')
       const u = unit(ws, task, repo)
@@ -234,6 +249,14 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
             break
           case 'stop':
             break
+          case 'merge': {
+            // §16 R5: you vouch for a ready delivery the queue would not merge by itself.
+            const config = state.config ?? defaultDpmConfig()
+            if (!state.commits.length && !state.adopted) throw new Error(`Nothing to merge yet: delivery ${state.n} of ${repo} has no commit.`)
+            if (state.mergeAsked) throw new Error(`The merge of ${repo} is asked for already: it waits for its turn in the merge queue.`)
+            if (config.autoMerge && !state.unmarked) throw new Error(`gurt merges ${repo} by itself once checks are green: nothing to ask.`)
+            break
+          }
           case 'adopt': {
             // §4.2: your history becomes `delivered`: HEAD and its tree. Not while a step runs: the step (a push
             // of the old tip, its result, its probe after a restart) is about the tip it started from (T9).
@@ -245,7 +268,8 @@ export function createDpmImpl(ports: DpmPorts, opts?: { clock?: Clock; warn?: (m
             if (now.head === state.tip.commit) throw new Error(`Nothing to adopt: HEAD of ${repo} is the delivery's tip already.`)
             const tree = await ports.git.treeOf(ws, task, repo, now.head)
             if (!quiet(u)) throw notQuiet(u)
-            entry = { by: 'you', kind: 'command', cmd, adopt: { commit: now.head, tree }, ...c }
+            const clean = tree !== state.tip.tree && state.method === 'pr' && (await onlyDefaultIn(u, state.tip.commit, tree))
+            entry = { by: 'you', kind: 'command', cmd, adopt: { commit: now.head, tree }, ...(clean && { clean: true as const }), ...c }
             break
           }
         }

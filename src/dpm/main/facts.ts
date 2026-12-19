@@ -44,6 +44,15 @@ export function headsQueue(journals: Journals, ws: string, repo: string, item: s
   return q !== undefined && !q.paused && q.order[0] === item && !q.order.some((x) => x !== item && queueWorkOf(journals, ws, repo, x))
 }
 
+/** §16 R7: the live RPM runs of the writers, with their status — what keeps the clone not quiet. */
+function reviewsOf(ports: DpmPorts, u: UnitKey): Pick<Facts, 'reviews'> {
+  const reviews = ports.sessions.writers(u.ws, u.task, u.repo).flatMap((w) => {
+    const status = ports.rpm.live(w) ? ports.rpm.status?.(w) : undefined
+    return status ? [{ session: w, status }] : []
+  })
+  return reviews.length ? { reviews } : {}
+}
+
 export function factsOf(ports: DpmPorts, journals: Journals, clock: Clock, rec: UnitRec, d: DeliveryRec, state: DeliveryState): Facts {
   const ids = [...new Set([...state.sources.map((s) => s.session), ...ports.sessions.writers(rec.ws, rec.task, rec.repo)])]
   return {
@@ -52,6 +61,7 @@ export function factsOf(ports: DpmPorts, journals: Journals, clock: Clock, rec: 
     tree: rec.seen?.tree ?? state.tip.tree,
     configs: Object.fromEntries(ids.map((id) => [id, { ...journals.config(id), exists: ports.sessions.info(id) !== undefined }])),
     rpmEnabled: Object.fromEntries(ids.map((id) => [id, ports.rpm.enabled(id)])),
+    ...reviewsOf(ports, rec),
     queueHead: headsQueue(journals, rec.ws, rec.repo, queueItem(rec.task, d.n)),
     now: clock.now(),
     ...(rec.seen?.local && { local: { ...rec.seen.local } })

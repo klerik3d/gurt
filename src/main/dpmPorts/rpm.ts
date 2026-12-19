@@ -10,6 +10,7 @@ export function createDpmRpmPort(rpm: Rpm): RpmPort {
     onChange: (fn) => rpm.onChange(fn),
     enabled: (executor) => rpm.config(executor).enabled,
     live: (executor) => rpm.owns(executor),
+    status: (executor) => rpm.overview().find((b) => b.executor === executor)?.status,
     setBaseOverride: (executor, key, base) => rpm.setBaseOverride(executor, key, base)
   }
 }

@@ -311,6 +311,8 @@ test('the commands mirror Dpm.command: Pause or Resume, Retry when called, Adopt
   assert.match(all.find((c) => c.cmd === 'stop').confirm, /^Stop delivery 1 of app\?/)
   assert.match(all.find((c) => c.cmd === 'adopt').confirm, /never merged by the queue/)
   assert.equal(all.find((c) => c.cmd === 'pause').confirm, undefined)
+  // §16 R7: Adopt only when the clone's HEAD is not tip.
+  assert.equal(m.commandsFor(d.view().state, d.view().state.tip.commit).some((c) => c.cmd === 'adopt'), false)
   d.add('dpm', { kind: 'end', why: 'stopped' })
   assert.deepEqual(cmds(), [])
 })
@@ -367,7 +369,7 @@ test('the journal in words: every entry kind, names for sessions, the comment af
     'merged as 1111111',
     'clone reset to 1111111',
     'step 2 failed (git): rejected',
-    'needs you: fixes ran out: Retry gives the delivery new ones — 3 of 3',
+    'needs you: fixes ran out: 3 of 3 — Retry gives new attempts, or fix it in a session yourself',
     'pause',
     'adopt 1111111',
     'ended: merged'
@@ -395,14 +397,16 @@ test('the card: status line, PR link, checks, commands, and the journal behind i
   assert.match(html, /<button type="button" class="btn-link rpm-link mono" title="https:\/\/github.com\/o\/app\/pull\/12">PR #12<\/button>/)
   assert.match(html, /<span class="green">checks green<\/span>/)
   assert.match(t, /1 commit · auto-merge/)
-  for (const label of ['Pause', 'Adopt', 'Stop']) assert.match(html, new RegExp(`>${label}</button>`))
+  for (const label of ['Pause', 'Stop']) assert.match(html, new RegExp(`>${label}</button>`))
   assert.doesNotMatch(html, />Retry</)
+  // §16 R7: the clone's HEAD is tip — Adopt would do nothing, so it is not offered.
+  assert.doesNotMatch(html, />Adopt</)
   // Nothing undelivered: no Approve row; the journal folded.
   assert.doesNotMatch(html, /dpm-approve/)
   assert.match(html, /aria-expanded="false">▾ journal · 10 entries</)
   assert.doesNotMatch(html, /dpm-journal-entry/)
   // Busy: every command disabled; an error is shown.
-  assert.equal((card({ busy: true }).match(/class="btn btn-xs[^"]*" disabled=""/g) ?? []).length, 3)
+  assert.equal((card({ busy: true }).match(/class="btn btn-xs[^"]*" disabled=""/g) ?? []).length, 2)
   assert.match(card({ error: 'The delivery is already paused.' }), /class="error dpm-error">The delivery is already paused\.</)
   assert.equal(calls.length, 0)
 })

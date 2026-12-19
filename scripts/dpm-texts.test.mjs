@@ -324,7 +324,7 @@ test('status lines: every wait reason, in words', () => {
   assert.equal(u.text(), 'waiting for the checks of PR #12')
   assert.equal(u.view().checks, 'checks not read yet')
   u.add('forge', { kind: 'poll', facts: prFacts() })
-  assert.equal(u.text(), 'ready · merge PR #12 on the forge')
+  assert.equal(u.text(), 'ready · auto-merge is off for this delivery: Merge here, or merge PR #12 on the forge')
   u.add('forge', { kind: 'poll', facts: prFacts({ mergeable: 'blocked', checks: 'none' }) })
   assert.equal(u.text(), 'PR #12 is blocked on the forge: a review is required there')
   assert.equal(u.view().checks, 'no checks')
@@ -347,18 +347,18 @@ test('status lines: every wait reason, in words', () => {
   u.add('dpm', { kind: 'fix', step: 4, why: 'conflict', to: 'd9', drafted: true, key: 'app:1:4', attempt: 1, onto: { commit: 'o1', tree: 'TO' } })
   assert.equal(u.text(), 'waiting for the conflict fix in the drafted session d9')
   u.add('dpm', { kind: 'call', why: 'session-gone' })
-  assert.equal(u.text(), 'needs you: the session that should fix it is gone: a draft with the fix is ready to start')
+  assert.equal(u.text(), 'needs you: the session that should fix it is gone — start the drafted session with the fix')
 
   u = shipped({ e1: cfg({ fixAttempts: 1 }) })
   u.add('forge', { kind: 'poll', facts: prFacts({ mergeable: 'conflict' }) })
   u.add('dpm', { kind: 'fix', step: 4, why: 'conflict', to: 'e1', key: 'app:1:4', attempt: 1 })
   assert.equal(u.text(), 'waiting for the conflict fix in Fix sum()')
   u.add('dpm', { kind: 'answer', key: 'app:1:4', outcome: 'changes' })
-  assert.equal(u.text(), 'needs you: fixes ran out (1 of 1): Retry gives the delivery new ones')
+  assert.equal(u.text(), 'needs you: fixes ran out (1 of 1) — Retry gives new attempts, or fix it in a session yourself')
 
   // local: ready (you merge with Merge into main); adopted history is never merged by the queue
   u = shipped({ e1: cfg({ autoMerge: false }) }, 'local')
-  assert.equal(u.text(), 'ready · merge it with Merge into main')
+  assert.equal(u.text(), 'ready · auto-merge is off for this delivery: Merge here, or Merge into main')
   assert.equal(u.view().checks, undefined)
   u = journal({ configs: { e1: cfg() } })
   u.add('you', { kind: 'command', cmd: 'adopt', adopt: { commit: 'a1', tree: 'TA' } })
@@ -367,7 +367,7 @@ test('status lines: every wait reason, in words', () => {
   u.add('dpm', { kind: 'pushed', step: 1, sha: 'a1' })
   u.add('dpm', { kind: 'pr', step: 2, number: 12, url: PR_URL })
   u.add('forge', { kind: 'poll', facts: prFacts({ head: 'a1' }) })
-  assert.equal(u.text(), 'ready · the adopted history has no review mark: merge PR #12 yourself')
+  assert.equal(u.text(), 'ready · the adopted history has no review mark, so gurt does not merge it by itself: Merge here, or merge PR #12 on the forge (you vouch for it)')
 })
 
 test('every CallReason and WaitReason has words; statusText covers every Next', () => {
@@ -413,7 +413,10 @@ test('chat lines: labels and heads', () => {
   assert.deepEqual([f.kind, f.label, f.text], ['fix-sent', 'CI red → fix drafted in a new session', 'the message'])
   e = u.add('dpm', { kind: 'call', why: 'external', detail: 'head is f00' })
   const cl = m.dpmChatLines.called(u.fold(), e)
-  assert.deepEqual([cl.label, cl.text], ['delivery needs you · branch changed outside gurt', 'the branch changed outside gurt: Retry pushes over it, or Stop — head is f00'])
+  assert.deepEqual([cl.label, cl.text], [
+    'delivery needs you · branch changed outside gurt',
+    "PR #12's branch has a commit gurt did not push (the Changes panel's Push, the forge, another clone): head is f00 — Retry pushes gurt's tip over it; Adopt takes the clone's history instead. Do not push again by hand"
+  ])
   for (const why of ['stopped', 'scope-deleted', 'archived']) assert.equal(m.dpmChatLines.ended(u.fold(), { seq: 99, at: 'x', by: 'dpm', kind: 'end', why }), undefined)
   assert.equal(m.dpmChatLines.ended(u.fold(), { seq: 99, at: 'x', by: 'forge', kind: 'end', why: 'closed' }).label, 'PR #12 closed without a merge')
   const local = journal({ method: 'local' })
@@ -433,7 +436,7 @@ test('views: unit and queue', () => {
   assert.deepEqual(v.pr, { number: 12, url: PR_URL })
   assert.equal(v.tip, 'k1')
   assert.equal(v.checks, 'checks red: build, test')
-  assert.deepEqual(v.status, { next: { do: 'rerun' }, text: 'CI red → rerunning the failed jobs' })
+  assert.deepEqual(v.status, { next: { do: 'fix', why: 'ci' }, text: 'CI red → sending a fix to the executor' })
 
   const unit = m.unitView(v)
   assert.deepEqual(unit, { ws: 'w', task: 'fix-sum', repo: 'app', method: 'pr', n: 1, open: true, status: v.status, pr: { number: 12, url: PR_URL }, checks: 'checks red: build, test' })
