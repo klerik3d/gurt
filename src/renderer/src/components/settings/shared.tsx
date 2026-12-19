@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import type { CredentialEntry } from '../../../../shared/credentials'
-import { useOutsideClose } from '../../hooks'
+import { keepFocus, useOutsideClose } from '../../hooks'
+import { MenuPopup } from '../RowContextMenu'
 import { Icon } from '../icons'
 import { NewCredentialForm, type NewCredentialSpec } from './NewCredentialForm'
 
@@ -93,59 +94,78 @@ export function CredentialPick({
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const buttonId = useId()
   useOutsideClose(open, ref, () => setOpen(false))
   const cur = tokens.find((t) => t.id === value)
   return (
     <>
       <div className="pick-wrap" ref={ref}>
-        <button type="button" className="pick-row" onClick={() => setOpen((o) => !o)}>
+        <button
+          type="button"
+          id={buttonId}
+          className="pick-row"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
           <span className={`pick-value mono ${cur ? '' : 'faint'}`}>{cur ? cur.label : noneLabel}</span>
           {cur?.kind === 'oauth' && <span className="tag">oauth</span>}
           <span className="spacer" />
           <Icon name="chevron" size={12} className="faint icon-fixed" />
         </button>
         {open && (
-          <div className="menu pick-menu">
-            <div
+          <MenuPopup className="menu pick-menu" labelledBy={buttonId} onClose={() => setOpen(false)}>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={!cur}
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 onPick(undefined)
                 setOpen(false)
               }}
             >
               {noneLabel}
-            </div>
+            </button>
             {tokens.map((t) => (
-              <div
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={t.id === value}
+                tabIndex={-1}
                 key={t.id}
                 className={`menu-item ${t.id === value ? 'active' : ''}`}
-                onMouseDown={(e) => {
-                  e.preventDefault()
+                onMouseDown={keepFocus}
+                onClick={() => {
                   onPick(t.id)
                   setOpen(false)
                 }}
               >
                 <Icon name="key" size={11} className="faint" />
                 {t.label}
-              </div>
+              </button>
             ))}
             {create && (
               <>
-                <div className="menu-sep" />
-                <div
+                <div className="menu-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   className="menu-item"
-                  onMouseDown={(e) => {
-                    e.preventDefault()
+                  onMouseDown={keepFocus}
+                  onClick={() => {
                     setCreating(true)
                     setOpen(false)
                   }}
                 >
                   + New credential…
-                </div>
+                </button>
               </>
             )}
-          </div>
+          </MenuPopup>
         )}
       </div>
       {create && !creating && tokens.length === 0 && (

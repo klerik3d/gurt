@@ -11,6 +11,7 @@ import { agentDef } from '../../../shared/agents'
 import { agentKind, agentName, useAgentConfig, useAgents } from '../useAgents'
 import { DiffOpener, FileOpener } from '../fileLinks'
 import { confirmDialog } from '../dialog'
+import { keepFocus } from '../hooks'
 import { requestChatJump } from '../chatJump'
 import { requestReviewJump } from '../reviewJump'
 import { AgentIcon, InfoDot } from './icons'
@@ -198,11 +199,15 @@ function ReviewerFields({ value, info: text, problem, onChange }: ReviewerFields
           menu={
             list.length ? (
               list.map((a) => (
-                <div
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={a.id === value.agent}
+                  tabIndex={-1}
                   key={a.id}
                   className={`menu-item ${a.id === value.agent ? 'active' : ''}`}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
+                  onMouseDown={keepFocus}
+                  onClick={() => {
                     // Options belong to a client: a new one starts from its own defaults.
                     if (a.id !== value.agent) onChange({ agent: a.id, options: {} })
                     setOpen(false)
@@ -210,7 +215,7 @@ function ReviewerFields({ value, info: text, problem, onChange }: ReviewerFields
                 >
                   <AgentIcon kind={a.kind} size={12} className="faint" />
                   {a.label}
-                </div>
+                </button>
               ))
             ) : (
               <div className="menu-empty">No client here receives gurt's tools — add one in Settings → Clients</div>

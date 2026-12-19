@@ -15,9 +15,10 @@ import {
   cleanSessionCap
 } from '../../../../shared/planUsage'
 import { refreshAgents } from '../../useAgents'
-import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
+import { focusMenuItem, keepFocus, useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { AgentIcon, Icon } from '../icons'
+import { MenuPopup } from '../RowContextMenu'
 import { AgentTag } from '../tags'
 import { run } from '../../async'
 import { CredentialPick, FieldProblem, problemAria, useSaveCheck } from './shared'
@@ -470,11 +471,16 @@ function agentCredentialSpec(kind: string, label: string): NewCredentialSpec {
 }
 
 /** Provider combobox with search (#4c): field row → filterable menu of the
- *  registry's agent kinds, each with its vendor. */
+ *  registry's agent kinds, each with its vendor. The search box takes focus as
+ *  the menu opens; ArrowDown moves on to the items, Enter picks the first, Tab
+ *  closes the menu. */
 function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string) => void }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const ref = useRef<HTMLDivElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const buttonId = useId()
   useOutsideClose(open, ref, () => setOpen(false))
 
   const cur = agentDef(value)
@@ -489,7 +495,11 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
       <div className="pick-wrap" ref={ref}>
         <button
           type="button"
+          id={buttonId}
+          ref={buttonRef}
           className={`pick-row provider-row ${open ? 'focus' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
           onClick={() => {
             setOpen((o) => !o)
             setQuery('')
@@ -501,7 +511,12 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
           <Icon name="chevron" size={12} className="faint icon-fixed" />
         </button>
         {open && (
-          <div className="menu pick-menu combo-menu">
+          <MenuPopup
+            menuRef={menuRef}
+            className="menu pick-menu combo-menu"
+            labelledBy={buttonId}
+            onClose={() => setOpen(false)}
+          >
             <div className="combo-search">
               <Icon name="search" size={12} className="faint" />
               <input
@@ -516,16 +531,28 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
                   if (e.key === 'Enter' && first) {
                     onPick(first.id)
                     setOpen(false)
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    focusMenuItem(menuRef.current)
+                  } else if (e.key === 'Tab') {
+                    // As from an item (useMenuKeys): the menu closes and Tab
+                    // moves on from the row, not from a field that is gone.
+                    buttonRef.current?.focus()
+                    setOpen(false)
                   }
                 }}
               />
             </div>
             {filtered.map((d) => (
-              <div
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={d.id === value}
+                tabIndex={-1}
                 key={d.id}
                 className={`menu-item ${d.id === value ? 'active' : ''}`}
-                onMouseDown={(e) => {
-                  e.preventDefault()
+                onMouseDown={keepFocus}
+                onClick={() => {
                   onPick(d.id)
                   setOpen(false)
                 }}
@@ -533,10 +560,10 @@ function ProviderCombo({ value, onPick }: { value: string; onPick: (kind: string
                 <AgentIcon kind={d.id} size={13} className="faint" />
                 <span className={d.id === value ? 'strong' : undefined}>{d.label}</span>
                 <span className="menu-meta mono">{d.vendor}</span>
-              </div>
+              </button>
             ))}
             {filtered.length === 0 && <div className="menu-empty">No matching providers</div>}
-          </div>
+          </MenuPopup>
         )}
       </div>
     </div>

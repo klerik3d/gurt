@@ -8,10 +8,11 @@ import {
 } from '../../../../shared/types'
 import type { EnvImageStatus } from '../../../../shared/api'
 import { formatEnvLines, parseEnvLines, validateEnvConfig } from '../../../../shared/envConfig'
-import { useBusy, useOutsideClose } from '../../hooks'
+import { keepFocus, useBusy, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon } from '../icons'
 import { Modal } from '../Modal'
+import { MenuPopup } from '../RowContextMenu'
 import { run } from '../../async'
 import { FieldProblem, problemAria, stripProtocol, useSaveCheck } from './shared'
 import { errorText } from '../../errorText'
@@ -287,6 +288,7 @@ export function EnvModal({
   const [error, setError] = useState('')
   const [busy, during] = useBusy<'save' | 'delete'>()
   const repoRef = useRef<HTMLDivElement>(null)
+  const repoBtnId = useId()
   useOutsideClose(repoMenu, repoRef, () => setRepoMenu(false))
 
   // The source: an image to run, or a Dockerfile gurt builds. Exactly one.
@@ -311,6 +313,7 @@ export function EnvModal({
   const [detectingDockerfiles, setDetectingDockerfiles] = useState(false)
   const [dockerfileMsg, setDockerfileMsg] = useState('')
   const dockerfileRef = useRef<HTMLDivElement>(null)
+  const dockerfileBtnId = useId()
   useOutsideClose(dockerfileMenu, dockerfileRef, () => setDockerfileMenu(false))
 
   const [envText, setEnvText] = useState(formatEnvLines(initial?.env))
@@ -480,7 +483,14 @@ export function EnvModal({
         <div className="fld">
           <span className="seclabel">DEFAULT REPOSITORY</span>
           <div className="pick-wrap" ref={repoRef}>
-            <button type="button" className="pick-row" onClick={() => setRepoMenu((o) => !o)}>
+            <button
+              type="button"
+              id={repoBtnId}
+              className="pick-row"
+              aria-haspopup="menu"
+              aria-expanded={repoMenu}
+              onClick={() => setRepoMenu((o) => !o)}
+            >
               <span className={`pick-value ${repo ? '' : 'faint'}`}>
                 {repo ?? 'no repository'}
               </span>
@@ -489,23 +499,31 @@ export function EnvModal({
               <Icon name="chevron" size={12} className="faint icon-fixed" />
             </button>
             {repoMenu && (
-              <div className="menu pick-menu">
-                <div
+              <MenuPopup className="menu pick-menu" labelledBy={repoBtnId} onClose={() => setRepoMenu(false)}>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={repo == null}
+                  tabIndex={-1}
                   className={`menu-item ${repo == null ? 'active' : ''}`}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
+                  onMouseDown={keepFocus}
+                  onClick={() => {
                     setRepo(null)
                     setRepoMenu(false)
                   }}
                 >
                   no repository
-                </div>
+                </button>
                 {repos.map((r) => (
-                  <div
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={r.name === repo}
+                    tabIndex={-1}
                     key={r.name}
                     className={`menu-item ${r.name === repo ? 'active' : ''}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
+                    onMouseDown={keepFocus}
+                    onClick={() => {
                       setRepo(r.name)
                       setRepoMenu(false)
                     }}
@@ -513,12 +531,12 @@ export function EnvModal({
                     <Icon name="branch" size={11} className="faint" />
                     {r.name}
                     <span className="menu-meta mono">{stripProtocol(r.url)}</span>
-                  </div>
+                  </button>
                 ))}
                 {repos.length === 0 && (
                   <div className="menu-empty">No repos — add one in Settings → Repos</div>
                 )}
-              </div>
+              </MenuPopup>
             )}
           </div>
           <span className="fld-hint">seeds the repo of new sessions on this env; changeable per session</span>
@@ -593,7 +611,10 @@ export function EnvModal({
               <div className="pick-wrap" ref={dockerfileRef}>
                 <button
                   type="button"
+                  id={dockerfileBtnId}
                   className="pick-row"
+                  aria-haspopup="menu"
+                  aria-expanded={dockerfileMenu}
                   onClick={() => setDockerfileMenu((o) => !o)}
                 >
                   <span className={`pick-value mono ${dockerfilePath ? '' : 'faint'}`}>
@@ -603,13 +624,21 @@ export function EnvModal({
                   <Icon name="chevron" size={12} className="faint icon-fixed" />
                 </button>
                 {dockerfileMenu && (
-                  <div className="menu pick-menu">
+                  <MenuPopup
+                    className="menu pick-menu"
+                    labelledBy={dockerfileBtnId}
+                    onClose={() => setDockerfileMenu(false)}
+                  >
                     {dockerfileCandidates.map((c) => (
-                      <div
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={c.path === dockerfilePath}
+                        tabIndex={-1}
                         key={c.path}
                         className={`menu-item ${c.path === dockerfilePath ? 'active' : ''}`}
-                        onMouseDown={(e) => {
-                          e.preventDefault()
+                        onMouseDown={keepFocus}
+                        onClick={() => {
                           setDockerfilePath(c.path)
                           setDockerfile(c.content)
                           setDockerfileMsg(`loaded ${c.path}`)
@@ -617,9 +646,9 @@ export function EnvModal({
                         }}
                       >
                         {c.path}
-                      </div>
+                      </button>
                     ))}
-                  </div>
+                  </MenuPopup>
                 )}
               </div>
             )}

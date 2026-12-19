@@ -37,10 +37,11 @@ import {
   type McpValue,
   type McpValueDraft
 } from '../../../../shared/mcp'
-import { useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
+import { keepFocus, useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
 import { confirmDialog } from '../../dialog'
 import { Icon, InfoDot } from '../icons'
 import { Modal } from '../Modal'
+import { MenuPopup } from '../RowContextMenu'
 import { run } from '../../async'
 import { errorText } from '../../errorText'
 import { FieldProblem, problemAria, useSaveCheck } from './shared'
@@ -77,6 +78,8 @@ export function McpServersSection({ ws }: { ws: string | null }) {
   const [addMenu, setAddMenu] = useState(false)
   const [error, setError] = useState('')
   const addRef = useRef<HTMLDivElement>(null)
+  const addBtnId = useId()
+  const hintId = useId()
   useOutsideClose(addMenu, addRef, () => setAddMenu(false))
 
   const refresh = useCallback(() => {
@@ -116,32 +119,39 @@ export function McpServersSection({ ws }: { ws: string | null }) {
             than as a field inside one shape's editor. */}
         <div className="pick-wrap" ref={addRef}>
           <button
+            id={addBtnId}
             className="btn btn-primary"
             disabled={!ws}
+            aria-haspopup="menu"
+            aria-expanded={addMenu}
             onClick={() => setAddMenu((o) => !o)}
           >
             + Add
             <Icon name="chevron" size={11} />
           </button>
           {addMenu && (
-            <div className="menu pick-menu right">
+            <MenuPopup className="menu pick-menu right mcp-add-menu" labelledBy={addBtnId} onClose={() => setAddMenu(false)}>
               {MCP_KINDS.map((k) => (
-                <div
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   key={k.kind}
                   className="menu-item"
-                  onMouseDown={(e) => {
-                    e.preventDefault()
+                  aria-describedby={`${hintId}-${k.kind}`}
+                  onMouseDown={keepFocus}
+                  onClick={() => {
                     setAddMenu(false)
                     setAdding(k.kind)
                   }}
                 >
                   {k.label}
                   <span className="menu-hint">
-                    <InfoDot text={k.hint} />
+                    <InfoDot text={k.hint} popId={`${hintId}-${k.kind}`} />
                   </span>
-                </div>
+                </button>
               ))}
-            </div>
+            </MenuPopup>
           )}
         </div>
       </div>
@@ -271,6 +281,7 @@ export function McpValueRowEditor({
 }): JSX.Element {
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuBtnId = useId()
   useOutsideClose(menu, menuRef, () => setMenu(false))
   // Unlinking swaps the reference (and its ×) for the value input; focus on ×
   // moves to that input rather than falling to <body>. Only for a keyboard or
@@ -361,31 +372,35 @@ export function McpValueRowEditor({
         )}
         <div className="pick-wrap" ref={menuRef}>
           <button
+            id={menuBtnId}
             className="btn-link"
             title="Take the value from a credential"
+            aria-haspopup="menu"
+            aria-expanded={menu}
             onClick={() => setMenu((o) => !o)}
           >
             <Icon name="key" size={11} />
           </button>
           {menu && (
-            <div className="menu pick-menu right">
+            <MenuPopup className="menu pick-menu right" labelledBy={menuBtnId} onClose={() => setMenu(false)}>
               {options.map((c) => (
-                <div
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
                   key={c.id}
                   className="menu-item"
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    link(c.id)
-                  }}
+                  onMouseDown={keepFocus}
+                  onClick={() => link(c.id)}
                 >
                   <Icon name="key" size={11} className="faint" />
                   {c.label} · {credentialKindLabel(c.kind)}
-                </div>
+                </button>
               ))}
               {options.length === 0 && (
                 <div className="menu-item faint">no mcp token — add one in Credentials</div>
               )}
-            </div>
+            </MenuPopup>
           )}
         </div>
         <button

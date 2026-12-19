@@ -2495,12 +2495,6 @@ button.menu-item {
   color: var(--dim);
   cursor: pointer;
 }
-/* A picker menu whose items are buttons (keyboard-reachable) fills its row like
-   the div items of the older pickers. */
-.pick-menu > button.menu-item {
-  width: 100%;
-  text-align: left;
-}
 
 /* Section label plus the round 'i' that carries its explanation. */
 .seclabel-row {
@@ -2554,7 +2548,8 @@ button.menu-item {
   box-shadow: var(--shadow-md);
 }
 .info-dot:hover .info-pop,
-.info-dot:focus .info-pop {
+.info-dot:focus .info-pop,
+.menu-item:focus-visible .info-pop {
   display: block;
 }
 /* The situational line that leads a popover (Run/Queue blocked, a local MCP
@@ -3268,6 +3263,16 @@ button.set-row {
   right: 0;
   min-width: 300px;
 }
+/* Three kinds, never a scroll: the menu lets each kind's hint popover hang
+   out of it (hovered, or shown while its item has keyboard focus), opening
+   leftwards from the dot so it stays on screen at the window's right edge. */
+.mcp-add-menu {
+  overflow: visible;
+}
+.mcp-add-menu .info-pop {
+  left: auto;
+  right: -7px;
+}
 .menu-item .menu-hint {
   margin-left: auto;
   padding-left: 12px;
@@ -3550,6 +3555,7 @@ button.set-card-head {
 }
 .combo-menu .menu-item {
   margin: 0 6px;
+  width: calc(100% - 12px);
 }
 .combo-menu .menu-item:first-of-type {
   margin-top: 6px;

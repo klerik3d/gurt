@@ -239,18 +239,50 @@ export function useCarriedFocus(): {
   )
 }
 
-/** A menu's items that can take focus: `[role="menuitem"]`, not disabled. */
+/** In-flight state for a form's submit actions (Save, Delete): which one is
+ *  running, or null. `during(kind, fn)` marks `kind` busy for as long as `fn`
+ *  runs; while anything is already running it does not start `fn` and resolves
+ *  to undefined, so a second click or keypress that lands before the re-render
+ *  disables the button cannot send the request twice. The guard reads a ref,
+ *  not the state, for that reason.
+ *
+ *  A Delete calls `during` only after its confirm has been answered: the busy
+ *  state must never sit behind a dialog the user has not yet said yes to. */
+export function useBusy<K extends string>(): [
+  busy: K | null,
+  during: <T>(kind: K, fn: () => Promise<T>) => Promise<T | undefined>
+] {
+  const [busy, setBusy] = useState<K | null>(null)
+  const running = useRef<K | null>(null)
+  const during = useCallback(async <T>(kind: K, fn: () => Promise<T>): Promise<T | undefined> => {
+    if (running.current) return undefined
+    running.current = kind
+    setBusy(kind)
+    try {
+      return await fn()
+    } finally {
+      running.current = null
+      setBusy(null)
+    }
+  }, [])
+  return [busy, during]
+}
+
+/** A menu's items that can take focus: `[role="menuitem"]` (an action) or
+ *  `[role="menuitemradio"]` (a picker's choice), not disabled. */
 function menuItems(menu: Element): HTMLElement[] {
-  return [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(
+  return [...menu.querySelectorAll<HTMLElement>('[role="menuitem"],[role="menuitemradio"]')].filter(
     (el) => !el.matches(':disabled,[aria-disabled="true"]')
   )
 }
 
 /** Focus the first (or last) item of `menu` — where a menu puts focus as it
- *  opens (WAI-ARIA APG Menu Button). */
-export function focusMenuItem(menu: Element | null, at: 'first' | 'last' = 'first'): void {
+ *  opens (WAI-ARIA APG Menu Button). `'checked'` is a picker's: the current
+ *  choice (`aria-checked="true"`), or the first item when nothing is picked. */
+export function focusMenuItem(menu: Element | null, at: 'first' | 'last' | 'checked' = 'first'): void {
   const items = menu ? menuItems(menu) : []
-  items[at === 'first' ? 0 : items.length - 1]?.focus()
+  const checked = at === 'checked' ? items.find((el) => el.getAttribute('aria-checked') === 'true') : undefined
+  ;(checked ?? items[at === 'last' ? items.length - 1 : 0])?.focus()
 }
 
 /** For a menu item's `onMouseDown`: a click picks the item without moving
@@ -284,7 +316,9 @@ export function onMenuKeyDown(e: ReactKeyboardEvent<HTMLElement>, onTab?: () => 
 
 /** Focus for a `role="menu"` popup at `ref` (give it `tabIndex={-1}`), for a
  *  component mounted while the menu is open: as it mounts focus goes to the
- *  first enabled item (the menu itself when none is enabled); when it closes with focus still inside (Escape, an item
+ *  checked item of a picker, else the first enabled item (the menu itself when
+ *  none is enabled) — unless a field inside already took it (`autoFocus` on a
+ *  search box, whose ArrowDown hands over to the items); when it closes with focus still inside (Escape, an item
  *  chosen) focus goes back to `returnTo()` — by default the element focused
  *  when the menu opened — and Tab does the same before it moves on. Spread the
  *  result onto the menu element.
@@ -306,7 +340,7 @@ export function useMenuKeys(
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    focusMenuItem(el)
+    if (!el.contains(document.activeElement)) focusMenuItem(el, 'checked')
     // Every item disabled (the row is busy): the menu itself takes focus, so
     // the arrows reach the items once they are enabled again.
     if (!el.contains(document.activeElement)) el.focus()
@@ -332,33 +366,4 @@ export function useMenuKeys(
         onClose()
       })
   }
-}
-
-/** In-flight state for a form's submit actions (Save, Delete): which one is
- *  running, or null. `during(kind, fn)` marks `kind` busy for as long as `fn`
- *  runs; while anything is already running it does not start `fn` and resolves
- *  to undefined, so a second click or keypress that lands before the re-render
- *  disables the button cannot send the request twice. The guard reads a ref,
- *  not the state, for that reason.
- *
- *  A Delete calls `during` only after its confirm has been answered: the busy
- *  state must never sit behind a dialog the user has not yet said yes to. */
-export function useBusy<K extends string>(): [
-  busy: K | null,
-  during: <T>(kind: K, fn: () => Promise<T>) => Promise<T | undefined>
-] {
-  const [busy, setBusy] = useState<K | null>(null)
-  const running = useRef<K | null>(null)
-  const during = useCallback(async <T>(kind: K, fn: () => Promise<T>): Promise<T | undefined> => {
-    if (running.current) return undefined
-    running.current = kind
-    setBusy(kind)
-    try {
-      return await fn()
-    } finally {
-      running.current = null
-      setBusy(null)
-    }
-  }, [])
-  return [busy, during]
 }

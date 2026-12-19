@@ -445,26 +445,35 @@ export function AgentIcon({ kind, ...props }: IconProps & { kind?: string | unde
 }
 
 /** Round 'i' mark hiding a hint until hovered or focused — how the config
- *  surfaces keep their explanations without spending a layout line on each. */
+ *  surfaces keep their explanations without spending a layout line on each.
+ *
+ *  Inside a menu item (`popId`) the dot is not a focus stop of its own — the
+ *  arrows only reach the items, and a control inside a button is invalid. The
+ *  item names the popover in `aria-describedby`, and the popover shows while
+ *  the item has keyboard focus (styles.css). */
 export function InfoDot({
   text,
   tone,
+  popId,
   children
 }: {
   text?: string
   /** Importance: the icon's colour is the only loud part. */
   tone?: 'warn' | 'error'
+  /** The popover's id, for a dot inside a menu item that describes it. */
+  popId?: string
   /** Rich popover content, when plain `text` will not do. */
   children?: ReactNode
 }): JSX.Element {
   return (
     <span
       className={`info-dot${tone ? ` ${tone}` : ''}`}
-      tabIndex={0}
-      {...(text ? { 'aria-label': text } : {})}
+      {...(popId ? { 'aria-hidden': true } : { tabIndex: 0, ...(text ? { 'aria-label': text } : {}) })}
     >
       <Icon name="info" size={13} />
-      <span className="info-pop">{children ?? text}</span>
+      <span className="info-pop" id={popId}>
+        {children ?? text}
+      </span>
     </span>
   )
 }
