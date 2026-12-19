@@ -368,7 +368,7 @@ function RepoModal({
           </div>
         </label>
 
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
       </div>
       <div className="modal-foot">
         {editing && (
@@ -555,7 +555,7 @@ function PublishRepoModal({
           Every branch is pushed, every task&apos;s clone follows the new origin, and gurt&apos;s local
           copy is removed. Uncommitted work in the clones is untouched.
         </div>
-        {error && <div className="error">{error}</div>}
+        {error && <div className="error" role="alert">{error}</div>}
       </div>
       <div className="modal-foot">
         <span className="spacer" />
