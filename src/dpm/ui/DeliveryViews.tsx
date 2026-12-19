@@ -159,7 +159,7 @@ export function DeliveryCardView({
   const { openUrl, openScope, session } = useDpmHost()
   const s = view.state
   const mark = statusMark(view.status, { method: s.method, pr: view.pr, ended: s.ended, called: s.called })
-  const commands = commandsFor(s)
+  const commands = commandsFor(s, view.head)
   const [journal, setJournal] = useState(journalOpen ?? false)
   // The committed settings for the steps; the gates of a change not committed yet by the settings of now (F3).
   const plan = deliveryPlan(s.config ?? config ?? DEFAULT_DPM_CONFIG, s.method, view, config?.requires)

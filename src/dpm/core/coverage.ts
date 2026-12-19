@@ -83,7 +83,8 @@ export function coverage(state: DeliveryState, facts: Facts): Coverage {
 
   // 3. the chain
   const open = state.sources.filter((s) => !state.used.includes(s.id))
-  const starts = [state.tip.tree, ...(state.onto ? [state.onto.tree] : [])]
+  // §16 R8: also what the previous delivery's merge left in the clone (unreviewed: the delivery is unmarked).
+  const starts = [state.tip.tree, ...(state.onto ? [state.onto.tree] : []), ...(state.carried ? [state.carried.tree] : [])]
   const pick = (needsReview?: (session: string) => boolean): Source[] | undefined =>
     latestChain(open, starts, facts.tree, needsReview)?.map((i) => open[i] as Source)
 
@@ -103,6 +104,6 @@ export function coverage(state: DeliveryState, facts: Facts): Coverage {
   if (chain.some((s) => !s.commit?.subject.trim())) return { ok: false, why: 'no-commit-text' }
 
   const head = chain[0] as Source
-  const onto: CommitTree | undefined = head.baseTree !== state.tip.tree && state.onto ? { ...state.onto } : undefined
+  const onto: CommitTree | undefined = state.onto && head.baseTree === state.onto.tree ? { ...state.onto } : undefined
   return { ok: true, chain: chain.map((s) => s.id), config, ...(onto && { onto }) }
 }

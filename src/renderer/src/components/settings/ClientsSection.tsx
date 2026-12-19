@@ -21,7 +21,7 @@ import { AgentIcon, Icon } from '../icons'
 import { MenuPopup } from '../RowContextMenu'
 import { AgentTag } from '../tags'
 import { run } from '../../async'
-import { CredentialPick } from './shared'
+import { CredentialPick, FieldProblem, problemAria, useSaveCheck } from './shared'
 import type { NewCredentialSpec } from './NewCredentialForm'
 import { errorText } from '../../errorText'
 
@@ -74,6 +74,10 @@ export function ClientsSection() {
   // until it settles: Save, Delete and Cancel are disabled, and nothing else
   // opens or closes it.
   const [busy, during] = useBusy<'save' | 'delete'>()
+  // docs/design-forms.md: Save stays enabled and checks the open card; the
+  // messages show under their fields once it was tried.
+  const check = useSaveCheck()
+  const problemId = useId()
   // Keyboard focus follows the open card's trigger as rows expand and collapse
   // (the row and the card are different elements), and lands on "+ New
   // client" when the row goes away.
@@ -98,6 +102,7 @@ export function ClientsSection() {
     setDraftCap(inst.maxConcurrentSessions ? String(inst.maxConcurrentSessions) : '')
     setDraftHoldAt(inst.holdAtPercent !== undefined ? String(inst.holdAtPercent) : '')
     setError('')
+    check.reset()
   }
 
   const collapse = () => {
@@ -105,6 +110,7 @@ export function ClientsSection() {
     setOpen(null)
     setDraft(null)
     setError('')
+    check.reset()
     // Drop an unsaved new row when its card is dismissed.
     setAgents((prev) => {
       if (!prev) return prev
@@ -128,41 +134,47 @@ export function ClientsSection() {
     setAgents(next)
   }
 
+  // The open card's problems, recomputed as it is typed in.
+  const capText = draftCap.trim()
+  const cap = capText ? cleanSessionCap(Number(capText)) : undefined
+  const holdText = draftHoldAt.trim()
+  const holdAt = holdText ? Number(holdText) : undefined
+  const usesConfig = !!draft && !!clientConfigPath(draft.kind) && (!!draftConfig.trim() || draft.config !== undefined)
+  const problems = {
+    label: draft && !draft.label.trim() ? 'Enter a label' : null,
+    cap:
+      capText && (cap === undefined || String(cap) !== capText)
+        ? 'Enter max sessions as a whole number of at least 1, or leave it empty for no limit'
+        : null,
+    holdAt:
+      holdAt !== undefined && cleanHoldPercent(holdAt) !== holdAt
+        ? `Enter the hold threshold as a whole number from ${LIMIT_THRESHOLD_MIN} to ${LIMIT_THRESHOLD_MAX}, or leave it empty for ${LIMIT_DEFAULT_PERCENT}%`
+        : null,
+    config: (() => {
+      if (!usesConfig) return null
+      try {
+        parseClientConfig(draftConfig)
+        return null
+      } catch (e) {
+        return `Invalid config: ${errorText(e)}`
+      }
+    })()
+  }
+  const shown = (field: keyof typeof problems) => check.tried && problems[field]
+  const pid = (field: keyof typeof problems) => `${problemId}-${field}`
+
   const saveDraft = async () => {
     if (!agents || !open || !draft) return
-    if (!draft.label.trim()) {
-      setError('label must not be empty')
-      return
-    }
     const env = textToEnv(draftEnv)
     const inst: AgentInstance = { ...draft, ...(env ? { env } : {}) }
     if (!env) delete inst.env
-    const capText = draftCap.trim()
-    const cap = capText ? cleanSessionCap(Number(capText)) : undefined
-    if (capText && (cap === undefined || String(cap) !== capText)) {
-      setError('max sessions must be a whole number of at least 1, or empty for unlimited')
-      return
-    }
-    const holdText = draftHoldAt.trim()
-    const holdAt = holdText ? Number(holdText) : undefined
-    if (holdAt !== undefined && cleanHoldPercent(holdAt) !== holdAt) {
-      setError(`hold threshold must be a whole number from ${LIMIT_THRESHOLD_MIN} to ${LIMIT_THRESHOLD_MAX}, or empty for ${LIMIT_DEFAULT_PERCENT}`)
-      return
-    }
     if (cap) inst.maxConcurrentSessions = cap
     else delete inst.maxConcurrentSessions
     if (holdAt !== undefined) inst.holdAtPercent = holdAt
     else delete inst.holdAtPercent
-    try {
-      if (clientConfigPath(inst.kind) && (draftConfig.trim() || draft.config !== undefined)) {
-        inst.config = parseClientConfig(draftConfig)
-      } else {
-        delete inst.config
-      }
-    } catch (e) {
-      setError(`Invalid config: ${errorText(e)}`)
-      return
-    }
+    // Checked before Save got here (problems.config).
+    if (usesConfig) inst.config = parseClientConfig(draftConfig)
+    else delete inst.config
     const out: AgentsFile = {}
     const taken = new Set(Object.keys(agents).filter((id) => !isTemp(id) && id !== open))
     const finalId = isTemp(open) ? uniqueId(inst.label, inst.kind, taken) : open
@@ -183,7 +195,7 @@ export function ClientsSection() {
     }
   }
 
-  const save = () => during('save', saveDraft)
+  const save = () => check.passes(...Object.values(problems)) && during('save', saveDraft)
 
   const remove = async (id: string, label: string) => {
     if (busy) return
@@ -285,16 +297,22 @@ export function ClientsSection() {
                 <Icon name="chevron" size={12} className="faint" />
               </div>
               {draft && (
-                <div className="set-card-body" aria-busy={!!busy}>
+                <div className="set-card-body" aria-busy={!!busy} ref={check.ref}>
                   <label className="fld narrow">
-                    <span className="seclabel">LABEL</span>
+                    <span className="fld-head">
+                      <span className="seclabel">LABEL</span>
+                      <span className="fld-hint">required</span>
+                    </span>
                     <input
                       className="input"
                       autoFocus={isTemp(id)}
                       placeholder={hints?.label}
+                      aria-required
+                      {...problemAria(shown('label'), pid('label'))}
                       value={draft.label}
                       onChange={(e) => setDraft({ ...draft, label: e.target.value })}
                     />
+                    <FieldProblem id={pid('label')} problem={shown('label')} />
                   </label>
                   <ProviderCombo
                     value={draft.kind}
@@ -356,9 +374,11 @@ export function ClientsSection() {
                       min={1}
                       step={1}
                       placeholder="unlimited"
+                      {...problemAria(shown('cap'), pid('cap'))}
                       value={draftCap}
                       onChange={(e) => setDraftCap(e.target.value)}
                     />
+                    <FieldProblem id={pid('cap')} problem={shown('cap')} />
                   </label>
                   <div className="fld narrow">
                     <div className="fld-head">
@@ -374,11 +394,13 @@ export function ClientsSection() {
                         max={LIMIT_THRESHOLD_MAX}
                         step={1}
                         placeholder={String(LIMIT_DEFAULT_PERCENT)}
+                        {...problemAria(shown('holdAt'), pid('holdAt'))}
                         value={draftHoldAt}
                         onChange={(e) => setDraftHoldAt(e.target.value)}
                       />
                       <span className="faint">% used</span>
                     </div>
+                    <FieldProblem id={pid('holdAt')} problem={shown('holdAt')} />
                     <div className="fld-hint">
                       Once any plan window of this client&apos;s account is this full, nothing new
                       starts on this client — queued sessions and queued messages wait for the
@@ -395,9 +417,11 @@ export function ClientsSection() {
                         rows={10}
                         spellCheck={false}
                         placeholder="{}"
+                        {...problemAria(shown('config'), pid('config'))}
                         value={draftConfig}
                         onChange={(e) => setDraftConfig(e.target.value)}
                       />
+                      <FieldProblem id={pid('config')} problem={shown('config')} />
                       <div className="fld-hint">
                         Native client settings. Applied on the next session start or restart.
                         Clear to reset. Keep API keys in Credentials.
@@ -413,7 +437,7 @@ export function ClientsSection() {
                       )}
                     </div>
                   )}
-                  {error && <div className="error">{error}</div>}
+                  {error && <div className="error" role="alert">{error}</div>}
                   <div className="set-card-foot">
                     <span className="spacer" />
                     <button className="btn" disabled={!!busy} onClick={collapse}>

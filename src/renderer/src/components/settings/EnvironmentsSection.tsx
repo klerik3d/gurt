@@ -14,7 +14,7 @@ import { Icon } from '../icons'
 import { Modal } from '../Modal'
 import { MenuPopup } from '../RowContextMenu'
 import { run } from '../../async'
-import { stripProtocol } from './shared'
+import { FieldProblem, problemAria, stripProtocol, useSaveCheck } from './shared'
 import { errorText } from '../../errorText'
 
 // ---- Environments (#4a) — the workspace's env definitions ----
@@ -270,7 +270,7 @@ export function EnvironmentsSection({ tree, ws }: { tree: Tree | null; ws: strin
 
 // ---- Edit environment popup (#4b) — name, default repo, image or Dockerfile, scripts ----
 
-function EnvModal({
+export function EnvModal({
   ws,
   repos,
   initial,
@@ -321,7 +321,9 @@ function EnvModal({
   const [start, setStart] = useState(initial?.start ?? '')
 
   const envVars = parseEnvLines(envText)
-  const argVars = parseEnvLines(buildArgs)
+  // Build args are only saved with a Dockerfile, so with Image picked they are
+  // neither checked nor kept: a hidden field must not block Save.
+  const argVars = source === 'dockerfile' ? parseEnvLines(buildArgs) : { vars: {} }
   const build: NonNullable<EnvConfig['build']> = {
     ...(buildContext.trim() ? { context: buildContext.trim() } : {}),
     ...('vars' in argVars && Object.keys(argVars.vars).length ? { args: argVars.vars } : {}),
@@ -347,7 +349,54 @@ function EnvModal({
     ('error' in envVars ? `environment: ${envVars.error}` : null) ??
     ('error' in argVars ? `build args: ${argVars.error}` : null) ??
     validateEnvConfig(draft)
-  const valid = !!name.trim() && cfgError === null
+  // The field the config error is about, so the message sits under that field,
+  // which carries aria-invalid and points at it. Found by re-validating without
+  // the suspect part, not by reading the message, so a reworded error still
+  // lands on its field. The validator reports only its first problem, so a part
+  // is at fault when taking it out changes the error — it need not make the
+  // whole draft valid.
+  const cfgField = ((): 'source' | 'context' | 'buildArgs' | 'env' | null => {
+    if ('error' in envVars) return 'env'
+    if ('error' in argVars) return 'buildArgs'
+    if (cfgError === null) return null
+    if (!(source === 'image' ? image : dockerfile).trim()) return 'source'
+    const { context: _context, ...withoutContext } = build
+    if (
+      draft.build?.context !== undefined &&
+      validateEnvConfig({ ...draft, build: withoutContext }) !== cfgError
+    )
+      return 'context'
+    const { env: _env, ...withoutEnv } = draft
+    if (validateEnvConfig(withoutEnv) !== cfgError) return 'env'
+    return null
+  })()
+  // docs/design-forms.md: an empty required field is reported once Save was
+  // tried; a problem with what a field holds shows as it is typed. The empty
+  // source is the one config error that is about an empty field, so the
+  // editor's own message takes its place.
+  const check = useSaveCheck()
+  const nameProblem = name.trim() ? null : 'Enter a name'
+  // From the field itself, not from cfgField: an env parse error is reported
+  // before the config check, and must not hide the empty source.
+  const sourceProblem = (source === 'image' ? image : dockerfile).trim()
+    ? null
+    : source === 'image'
+      ? 'Enter an image'
+      : 'Enter a Dockerfile'
+  const shown = {
+    name: check.tried && nameProblem,
+    source: check.tried && sourceProblem,
+    context: cfgField === 'context' && cfgError,
+    buildArgs: cfgField === 'buildArgs' && cfgError,
+    env: cfgField === 'env' && cfgError
+  }
+  const formProblem = check.tried && cfgField === null && cfgError
+  const problemId = useId()
+  const pid = (field: keyof typeof shown) => `${problemId}-${field}`
+  const cfgAria = (field: keyof typeof shown) => ({
+    invalid: !!shown[field],
+    describedBy: shown[field] ? pid(field) : undefined
+  })
   const repoUrl = repo ? repos.find((r) => r.name === repo)?.url : undefined
 
   const detectDockerfiles = async () => {
@@ -374,6 +423,7 @@ function EnvModal({
   }
 
   const save = () =>
+    check.passes(nameProblem, sourceProblem, cfgError) &&
     during('save', async () => {
       setError('')
       try {
@@ -411,17 +461,23 @@ function EnvModal({
       onClose={onClose}
       dismissible={!busy}
     >
-      <div className="modal-body env-modal" aria-busy={!!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy} ref={check.ref}>
         <label className="fld">
-          <span className="seclabel">NAME</span>
+          <span className="fld-head">
+            <span className="seclabel">NAME</span>
+            <span className="fld-hint">required</span>
+          </span>
           <input
             className="input"
             autoFocus={!editing}
             placeholder="web-app"
+            aria-required
+            {...problemAria(shown.name, pid('name'))}
             value={name}
             disabled={editing}
             onChange={(e) => setName(e.target.value)}
           />
+          <FieldProblem id={pid('name')} problem={shown.name} />
         </label>
 
         <div className="fld">
@@ -510,13 +566,19 @@ function EnvModal({
 
         {source === 'image' && (
           <label className="fld">
-            <span className="seclabel">IMAGE</span>
+            <span className="fld-head">
+              <span className="seclabel">IMAGE</span>
+              <span className="fld-hint">required</span>
+            </span>
             <input
               className="input mono"
               placeholder="node:22-trixie"
+              aria-required
+              {...problemAria(shown.source, pid('source'))}
               value={image}
               onChange={(e) => setImage(e.target.value)}
             />
+            <FieldProblem id={pid('source')} problem={shown.source} />
             <span className="fld-hint">
               pulled when it is not on this machine; a Debian/Ubuntu (glibc) image — Alpine is not
               supported
@@ -592,10 +654,13 @@ function EnvModal({
             )}
             <CodeEditor
               labelledBy={dockerfileLabelId}
+              required
+              {...cfgAria('source')}
               value={dockerfile}
               onChange={setDockerfile}
               placeholder={'FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npm ci'}
             />
+            <FieldProblem id={pid('source')} problem={shown.source} />
             {dockerfileMsg && <div className="fld-hint mono">{dockerfileMsg}</div>}
             <div className="fld-hint">
               gurt builds this Dockerfile in a temporary snapshot of the repo at HEAD; the image
@@ -609,19 +674,23 @@ function EnvModal({
                 <input
                   className="input mono"
                   placeholder=". (repo root)"
+                  {...problemAria(shown.context, pid('context'))}
                   value={buildContext}
                   onChange={(e) => setBuildContext(e.target.value)}
                 />
+                <FieldProblem id={pid('context')} problem={shown.context} />
                 <span className="fld-hint">relative to the repo root, inside it</span>
               </label>
               <div className="fld">
                 <span className="seclabel" id={buildArgsLabelId}>BUILD ARGS</span>
                 <CodeEditor
                   labelledBy={buildArgsLabelId}
+                  {...cfgAria('buildArgs')}
                   value={buildArgs}
                   onChange={setBuildArgs}
                   placeholder={'NODE_VERSION=22'}
                 />
+                <FieldProblem id={pid('buildArgs')} problem={shown.buildArgs} />
                 <span className="fld-hint">KEY=VALUE per line</span>
               </div>
               <label className="fld">
@@ -640,10 +709,12 @@ function EnvModal({
           <span className="seclabel" id={envLabelId}>ENVIRONMENT</span>
           <CodeEditor
             labelledBy={envLabelId}
+            {...cfgAria('env')}
             value={envText}
             onChange={setEnvText}
             placeholder={'KEY=VALUE'}
           />
+          <FieldProblem id={pid('env')} problem={shown.env} />
           <span className="fld-hint">container environment variables, KEY=VALUE per line</span>
         </div>
 
@@ -672,8 +743,14 @@ function EnvModal({
           <span className="fld-hint">runs every time the container starts</span>
         </div>
 
-        {cfgError && <div className="fld-hint mono">⚠ {cfgError}</div>}
-        {error && <div className="error">{error}</div>}
+        {/* A config error no field owns. A failed Save focuses it; the
+            save/delete error below is announced. */}
+        {formProblem && (
+          <div className="error" tabIndex={-1} data-form-problem>
+            {formProblem}
+          </div>
+        )}
+        {error && <div className="error" role="alert">{error}</div>}
       </div>
       <div className="modal-foot">
         {editing && (
@@ -685,7 +762,7 @@ function EnvModal({
         <button className="btn" disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={!valid || !!busy} onClick={run(save)}>
+        <button className="btn btn-primary" disabled={!!busy} onClick={run(save)}>
           {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>
@@ -700,13 +777,20 @@ function CodeEditor({
   onChange,
   highlight,
   labelledBy,
-  placeholder
+  placeholder,
+  required,
+  invalid,
+  describedBy
 }: {
   value: string
   onChange: (v: string) => void
   highlight?: (src: string) => JSX.Element[]
   labelledBy: string
   placeholder?: string
+  required?: boolean
+  /** Set with {@link describedBy} when a validation message is about this editor. */
+  invalid?: boolean
+  describedBy?: string | undefined
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLPreElement>(null)
@@ -738,6 +822,10 @@ function CodeEditor({
         </pre>
         <textarea
           aria-labelledby={labelledBy}
+          aria-required={required}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
+          data-problem={invalid ? '' : undefined}
           ref={taRef}
           className="jsoned-input mono"
           spellCheck={false}

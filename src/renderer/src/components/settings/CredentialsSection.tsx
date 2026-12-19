@@ -8,6 +8,7 @@ import {
   signedOutError,
   type CredentialEntry,
   type CredentialKind,
+  type CredentialField,
   type CredentialKindDef
 } from '../../../../shared/credentials'
 import { keepFocus, useBusy, useCarriedFocus, useOutsideClose } from '../../hooks'
@@ -16,6 +17,7 @@ import { Icon } from '../icons'
 import { MenuPopup } from '../RowContextMenu'
 import { run } from '../../async'
 import { errorText } from '../../errorText'
+import { FieldProblem, problemAria, useSaveCheck } from './shared'
 
 // ---- Credentials (#4d) ----
 
@@ -77,6 +79,11 @@ export function CredentialsSection() {
   // credential" when the row goes away.
   const focus = useCarriedFocus()
   const cardRef = useRef<HTMLDivElement>(null)
+  // docs/design-forms.md: Save (and Sign in) stay enabled and check the open
+  // card; the messages show under their fields once one of them was tried.
+  const check = useSaveCheck()
+  const [signInTried, setSignInTried] = useState(false)
+  const problemId = useId()
 
   useEffect(() => {
     window.gurt
@@ -109,6 +116,8 @@ export function CredentialsSection() {
     setDraft({ ...c, data })
     setDraftHosts(hostsToText(c.hosts))
     setError('')
+    check.reset()
+    setSignInTried(false)
   }
 
   const collapse = () => {
@@ -121,6 +130,8 @@ export function CredentialsSection() {
     setOpen(null)
     setDraft(null)
     setError('')
+    check.reset()
+    setSignInTried(false)
     setEntries((prev) => prev && prev.filter((c) => c.label.trim() || c.id !== open))
   }
 
@@ -146,24 +157,28 @@ export function CredentialsSection() {
     setPlaintext(!!f.plaintext)
   }
 
+  // The open card's problems, recomputed as it is typed in.
+  const nameProblem = draft && !draft.label.trim() ? 'Enter a name' : null
+  /** A secret field a fresh entry must have. Hidden fields are the
+   *  flow-obtained ones (oauth) — there is nothing the user could type, so the
+   *  required check skips them: saving a not-yet-signed-in entry is legal, it
+   *  just blocks at resolve time. */
+  const requiredField = (f: CredentialField): boolean =>
+    !!draft && freshIds.current.has(draft.id) && !!f.secret && !f.hidden && !f.optional
+  const fieldProblems = Object.fromEntries(
+    // (`kindDef` is declared further down, after this runs.)
+    (CREDENTIAL_KINDS.find((k) => k.kind === draft?.kind)?.fields ?? [])
+      .filter((f) => requiredField(f) && !(draft?.data[f.key] ?? '').trim())
+      .map((f) => [f.key, `Enter the ${f.label}`])
+  )
+  const providerProblem =
+    draft?.kind === 'oauth' && !(draft.data['providerId'] ?? '').trim() ? 'Choose a provider' : null
+  const shownName = check.tried && nameProblem
+  const shownField = (key: string) => check.tried && fieldProblems[key]
+  const shownProvider = signInTried && providerProblem
+
   const saveDraft = async () => {
     if (!entries || !draft) return
-    if (!draft.label.trim()) {
-      setError('name must not be empty')
-      return
-    }
-    if (freshIds.current.has(draft.id)) {
-      // Hidden fields are the flow-obtained ones (oauth) — there is nothing
-      // the user could type, so the required check skips them: saving a
-      // not-yet-signed-in entry is legal, it just blocks at resolve time.
-      const missing = (kindDef(draft.kind)?.fields ?? []).find(
-        (f) => f.secret && !f.hidden && !f.optional && !(draft.data[f.key] ?? '').trim()
-      )
-      if (missing) {
-        setError(`${missing.label} must not be empty`)
-        return
-      }
-    }
     const cleaned: CredentialEntry = {
       ...draft,
       // Non-git kinds never host-match; drop hosts a kind switch may have left behind.
@@ -184,7 +199,8 @@ export function CredentialsSection() {
     }
   }
 
-  const save = () => during('save', saveDraft)
+  const save = () =>
+    check.passes(nameProblem, ...Object.values(fieldProblems)) && during('save', saveDraft)
 
   /**
    * Run the browser sign-in for the open `oauth` draft
@@ -197,14 +213,8 @@ export function CredentialsSection() {
    */
   const signIn = async () => {
     if (!draft) return
-    if (!draft.label.trim()) {
-      setError('name must not be empty')
-      return
-    }
-    if (!(draft.data['providerId'] ?? '').trim()) {
-      setError('choose a provider first')
-      return
-    }
+    setSignInTried(true)
+    if (!check.passes(nameProblem, providerProblem)) return
     setError('')
     setSigningIn(true)
     try {
@@ -350,17 +360,23 @@ export function CredentialsSection() {
                 <Icon name="chevron" size={12} className="faint" />
               </button>
               {draft && (
-                <div className="set-card-body" aria-busy={!!busy}>
+                <div className="set-card-body" aria-busy={!!busy} ref={check.ref}>
                   <div className="cred-grid">
                     <label className="fld">
-                      <span className="seclabel">NAME</span>
+                      <span className="fld-head">
+                        <span className="seclabel">NAME</span>
+                        <span className="fld-hint">required</span>
+                      </span>
                       <input
                         className="input mono"
                         autoFocus={!c.label}
                         placeholder="GITHUB_TOKEN"
+                        aria-required
+                        {...problemAria(shownName, `${problemId}-name`)}
                         value={draft.label}
                         onChange={(e) => setDraft({ ...draft, label: e.target.value })}
                       />
+                      <FieldProblem id={`${problemId}-name`} problem={shownName} />
                     </label>
                     <div className="fld cred-type">
                       <span className="seclabel">TYPE</span>
@@ -384,28 +400,39 @@ export function CredentialsSection() {
                   </div>
                   {(def?.fields ?? []).filter((f) => !f.hidden).map((f) => (
                     <label key={f.key} className="fld">
-                      <span className="seclabel">{f.label.toUpperCase()}</span>
+                      <span className="fld-head">
+                        <span className="seclabel">{f.label.toUpperCase()}</span>
+                        {requiredField(f) && <span className="fld-hint">required</span>}
+                      </span>
                       <input
                         className="input mono"
                         type={f.secret ? 'password' : 'text'}
                         placeholder={f.secret ? c.data[f.key] || f.placeholder : f.placeholder}
+                        aria-required={requiredField(f) || undefined}
+                        {...problemAria(shownField(f.key), `${problemId}-field-${f.key}`)}
                         value={draft.data[f.key] ?? ''}
                         onChange={(e) =>
                           setDraft({ ...draft, data: { ...draft.data, [f.key]: e.target.value } })
                         }
                       />
+                      <FieldProblem id={`${problemId}-field-${f.key}`} problem={shownField(f.key)} />
                     </label>
                   ))}
                   {draft.kind === 'oauth' && (
                     <>
                       <div className="fld cred-type">
-                        <span className="seclabel">PROVIDER</span>
+                        <span className="fld-head">
+                          <span className="seclabel">PROVIDER</span>
+                          <span className="fld-hint">required to sign in</span>
+                        </span>
                         <ProviderPick
                           value={draft.data['providerId'] ?? ''}
                           onPick={(id) =>
                             setDraft({ ...draft, data: { ...draft.data, providerId: id } })
                           }
+                          aria={problemAria(shownProvider, `${problemId}-provider`)}
                         />
+                        <FieldProblem id={`${problemId}-provider`} problem={shownProvider} />
                       </div>
                       {/* State is read from the *stored* masked entry `c`, not
                           the draft — expand() blanks the draft's secret fields,
@@ -454,7 +481,7 @@ export function CredentialsSection() {
                       />
                     </label>
                   )}
-                  {error && <div className="error">{error}</div>}
+                  {error && <div className="error" role="alert">{error}</div>}
                   <div className="set-card-foot">
                     <button
                       className="btn-danger-text"
@@ -485,7 +512,16 @@ export function CredentialsSection() {
 
 /** Provider picker for an `oauth sign-in` entry — which of main's provider
  *  modules owns it (`data.providerId`). */
-function ProviderPick({ value, onPick }: { value: string; onPick: (id: string) => void }) {
+function ProviderPick({
+  value,
+  onPick,
+  aria
+}: {
+  value: string
+  onPick: (id: string) => void
+  /** The picker button's aria-invalid/aria-describedby while a message is about it. */
+  aria?: ReturnType<typeof problemAria>
+}) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const buttonId = useId()
@@ -499,6 +535,7 @@ function ProviderPick({ value, onPick }: { value: string; onPick: (id: string) =
         className="pick-row"
         aria-haspopup="menu"
         aria-expanded={open}
+        {...aria}
         onClick={() => setOpen((o) => !o)}
       >
         <span className="pick-value">

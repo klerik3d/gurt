@@ -1,10 +1,11 @@
 # Requirements: DPM — delivery process manager
 
-Status: **implemented** (tasks T1–T14 of §14, each with its deviations). The
+Status: **implemented** (tasks T1–T14 of §14, each with its deviations; the
+field fixes of §16). The
 owner's decisions are final unless §15 lists them as open. Line numbers are
 omitted on purpose: find code by its names.
 
-**Not done** (each with the task that recorded it):
+**Not done** (each with the task that recorded it; §16.4 for the field fixes):
 - **Scope-level notifications** (T12, review F5): a call with no session left
   in its scope is dropped by the notify port (`TODO(dpm)` in
   `src/main/dpmPorts/notify.ts`). Only the Delivery views and the scope row's
@@ -2408,3 +2409,139 @@ tasks adapt to these facts.
 4. After a conflict, RPM reviews the full PR diff (`baseOverride`, §5.4).
 5. A fix for a gone session becomes a draft and never runs by itself (§5.4).
 6. `autoMerge` needs at least one mark (§3).
+
+## 16. Field failures and their fixes (2026-12-19)
+
+Status: **implemented**, with what is left listed at the end (16.4).
+
+### 16.1 What happened
+
+From 2026-12-09 to 12-19 DPM opened 41 PRs in `gurt`. It merged 30 itself
+(squash); 11 were merged by hand on the forge ("Merge pull request #N"). The
+two journals still on disk (`scripts/fixtures/dpm/pr282.jsonl`, `pr288.jsonl`),
+replayed through `fold`/`next`, and the forge history show one chain every
+time:
+
+1. DPM stops where it could go on by itself (F1, F2, F6).
+2. You rescue it by hand: CI logs pasted into the executor, Update from main
+   and Push in the Changes panel, Adopt, a merge on the forge.
+3. The rescue leaves DPM in a state the UI has no way out of (F4, F5), and the
+   messages never said what happened or what was expected of you (F7).
+
+- **F1 rerun.** `gh run rerun --failed` needs Actions: write, which the token
+  does not have. PR #282: 3 of 3 reruns failed (`Resource not accessible by
+  personal access token`), each a `forge-failed` call. The fail entry set no
+  `reruns[head]`, so after Retry `next` chose `rerun` again. Of 309 Actions
+  runs since 12-01, DPM reran none. A red CI never reached the executor; you
+  pasted the logs by hand.
+- **F2 a call ignores new sources.** #282: mark 2 came at 13:18:02 and nothing
+  happened until your Resume at 13:21:39; mark 3 at 17:56:25, Resume at
+  17:57:35.
+- **F3 two writers.** #282 17:45: the Changes panel's Update from main made
+  `git merge origin/main` in the clone (reflog) and its Push pushed it outside
+  DPM. Retry then gave three `uncovered` calls in 6 s. The calls were right (no
+  session made that change): the fault is the second writer.
+- **F4 Adopt ends auto-merge for good.** `unmarked` is sticky. #282 after
+  adopting that merge: PR clean and green at 18:00:41, `next` = `wait ready`;
+  the same journal without the adopt gives `merge`. In `ready` the UI offered
+  Pause, Adopt and Stop, and no Merge. Adopt with HEAD = tip throws "Nothing
+  to adopt". `gurt.log` has that error 9 times, 7 of them 0–5 min before a hand
+  merge of a DPM PR (#231, #232, #246, #264, #274, #281, #282).
+- **F5 reset after a merge with other content loops.** `resetSoft` refused
+  when HEAD's tree was not the merge commit's. #288 was merged on the forge
+  with a push from outside DPM, and the agent rebased after it: four identical
+  `fail git` → `call external` in 70 s, one of them after Adopt. Resume, Retry
+  and Adopt all led to `reset` again; only Stop got out.
+- **F6 silent waits.** #288: RPM's check timed out twice (1592 s, not a code
+  failure), the agent answered "code unchanged", and RPM handed it to you. The
+  live RPM run kept the clone not quiet, so DPM said only "waiting for the
+  sessions on this repo to finish" for ~11 h.
+- **F8 what 0.23.3's R4 left.** #288's merge commit had another tree than the
+  clone (the agent had rebased after it). R4 ended delivery 1 and left the
+  difference (`useBusy` moved within `hooks.ts`) in the working tree. A picker
+  session then worked on top, and RPM's mark of it was based on that tree, not
+  on the merge: delivery 2 called `uncovered`, with no way out (Adopt had
+  nothing to adopt, a session's new mark had the same base).
+- **F7 messages.** "delivery needs you · forge failed" named no operation, no
+  cause and no action (the cause was in the `fail` entry, not the call); the
+  Changes panel showed git's raw `hint: … use 'git pull' before pushing again`.
+
+### 16.2 Rules
+
+- **R1 No blind rerun (F1).** Red checks are `fix(ci)` at once, with the failed
+  jobs' logs (Actions: read is enough). A rerun happens only on your Retry of a
+  `fix-no-change` call after a ci fix (the session judged the failure not its
+  code): `retry` sets `rerunFor` to that head, `next` reruns it once, and a
+  call (its failure) or a push clears it. A backoff retry of a rate-limited
+  rerun goes on. The `rerun` step and entry stay, and old journals fold as
+  before.
+- **R2 A new source re-decides (F2).** A `source` clears `forge-failed`,
+  `git-failed`, `ci-timeout` and `session-gone` too, besides `uncovered`,
+  `no-commit-text` and `fix-no-change`. It does not clear `external`,
+  `wrong-branch`, `fix-limit`, `changes-requested` or `no-merge-rights`.
+- **R4 Merged ends the delivery (F5).** A merged delivery is reset and ended
+  even while called (`next`: `called` waits only when not merged). `resetSoft`
+  moves the ref and the index to the merge commit whatever HEAD's tree is; what
+  the clone has beyond the merge is R8's.
+- **R8 What a merge leaves in the clone (F8).** When HEAD's tree is not the
+  merge commit's, `resetSoft` carries the clone's own changes (the working tree
+  against the merged PR head) onto the merge with a three-way `merge-tree`
+  (`--merge-base`, git ≥ 2.40), so a newer default branch in the merge is kept,
+  never undone by the clone's older files. With no PR head in the clone, a
+  conflict or an older git, the working tree stays as it was. The `reset` entry
+  carries `kept: { tree, covered }` — `covered` when the clone's tree before was
+  tip's or a source this delivery accepted (a mark, or one it committed). The
+  next delivery journals it as a `carry` entry (the engine, once, before any
+  commit of its own): a chain may start at its tree, an `uncovered` call is
+  decided again, and when not covered the delivery is unmarked (delivered,
+  never merged by itself; `ready` says why). A reset of 0.23.3 has no `kept`,
+  only its comment: the previous delivery's last mark stands for it.
+  Keep/Discard commands were considered and dropped: a delivery opens only on a
+  session's new source, so there is always work on top and nothing to discard
+  alone.
+- **R5 Adopt and Merge (F4).** `command adopt` carries `clean` when the adopted
+  tree is `mergeTree(tip, origin/<default>)` (the default fetched under the
+  hold): an Update from main brings in no content a mark must cover, so it does
+  not set `unmarked`. A new command **`merge`** (also in the remote protocol)
+  sets `mergeAsked`: a ready delivery the queue would not merge (autoMerge
+  off, or `unmarked`) enters the queue as you vouch for it; a new commit or
+  adopt clears it.
+- **R6 One writer per open delivery (F3).** While a delivery of (task, repo) is
+  open and not paused, the Changes panel's Commit, Push, Update from main and
+  Merge into main are refused (in `ipc.ts`) with: "Delivery N of repo is open:
+  gurt commits and pushes this branch itself. Pause the delivery in the
+  Delivery view to work on the branch by hand, then Resume it."
+- **R7 Texts (F6, F7).** Each call says what happened, the cause, and what to
+  do (`callParts`): `failCall` puts the failure's cause (one line) on the call;
+  a permission error says the token lacks a permission and that a Retry will
+  not help. `busy` with a live review names the session and what its review
+  does (`Facts.reviews`, from `RpmPort.status`), "the review waits for you
+  (…): open its Review tab" included. `ready` says why gurt does not merge it
+  and offers Merge. Adopt is offered only when the clone's HEAD is not tip
+  (`DeliveryView.head`). A rejected push in the Changes panel says the remote
+  branch has commits the clone lacks and what to do.
+
+R3 of the first draft (no `uncovered` while a review runs) is dropped: `quiet`
+already includes RPM's live runs (`quietOf`), so coverage answers `busy` then.
+
+### 16.3 Tests
+
+`dpm-field-journals` also replays #288's delivery 2 (`pr288-next.jsonl`): the
+picker mark commits once the carry read from delivery 1 is journaled. The git
+port test carries a clone's own file onto a merge that has a newer default, and
+checks the default's file is kept.
+
+
+`scripts/dpm-field-journals.test.mjs` replays the two journals: R1 (red is a
+fix), R2 (mark 2 commits without Resume), R5 (the clean adopt merges; Merge
+lets the unmarked one through), R4 (merged ends #288 without Resume). The core
+and engine scenarios that assumed a blind rerun now go through the asked
+rerun; new ones cover R1's refused rerun, R2, R5 and R4's `kept`.
+
+### 16.4 Not done
+
+- The Changes panel's buttons are not greyed out while a delivery is open
+  (R6): the action is refused with the message above.
+- A fix waiting for its session's agent limit (`session.queued
+  agent-limited`, 4 h in #288) is not said in the Delivery view.
+- `queue` does not say which delivery is ahead.

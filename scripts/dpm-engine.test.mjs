@@ -368,12 +368,16 @@ function world(name) {
           clone.tree = tree
           return 'ok'
         }),
+      // §16 R8: another tree at HEAD → the clone's own changes carried onto `to` (`w.carryTree`, else not carried).
       resetSoft: (ws, task, repo, to) =>
         op('resetSoft', { to, held: w.held.has(`${ws}/${task}/${repo}`) }, async () => {
           const clone = sc(task).clone
-          if (w.commits[clone.head]?.tree !== w.commits[to]?.tree) return 'tree-differs'
+          const kept = w.commits[clone.head]?.tree !== w.commits[to]?.tree
           clone.head = to
-          return 'ok'
+          if (!kept) return 'ok'
+          const from = clone.tree
+          if (w.carryTree) clone.tree = w.carryTree
+          return { from, tree: clone.tree, carried: w.carryTree !== undefined }
         }),
       // §7: the local origin's default fast-forwards to the sha; one that has commits the sha lacks is behind.
       localMerge: (_ws, _task, _repo, sha) =>
@@ -727,6 +731,40 @@ test('adopt pushes with a lease on the last pushed sha: a push nobody saw is ref
   assert.deepEqual(w.shape().slice(19), ['command:retry', 'step:push', 'pushed'])
   assert.deepEqual(w.calls.filter((c) => c.op === 'push').at(-1), { op: 'push', sha: 'h10', lease: 'zz' })
   assert.equal(w.remote, 'h10')
+})
+
+test('§16 R5: an adopt of an Update from main stays marked; other history is unmarked, and Merge lets it through', async () => {
+  const { w, dpm } = await prOpen('adopt-clean')
+  w.commits.c1 = { tree: 'Tmain', parents: ['c0'] }
+  w.originDefault = 'c1'
+  // Update from main by hand: the default branch merged into the clone, nothing else.
+  w.commits.h5 = { tree: 'TMERGED', parents: ['k1', 'c1'] }
+  w.clone = { head: 'h5', tree: 'TMERGED', branchRef: 'refs/heads/t' }
+  w.updateTree = 'TMERGED' // what merge-tree of tip and the default gives
+  await dpm.command('w', 't', 'app', 'adopt')
+  await idle()
+  assert.equal(lastOf(w, 'command').clean, true)
+  assert.deepEqual(w.calls.filter((c) => c.op === 'mergeTree').at(-1), { op: 'mergeTree', onto: 'c1', ours: 'k1' })
+  assert.equal(w.fetchedHeld.at(-1), true, 'the default is fetched under the hold')
+  assert.equal(dpm.state('w', 't', 'app').state.unmarked, false)
+
+  // Any other history: unmarked, so the queue does not merge it — until you ask with Merge.
+  const o = await prOpen('adopt-other')
+  o.w.commits.c1 = { tree: 'Tmain', parents: ['c0'] }
+  o.w.originDefault = 'c1'
+  o.w.commits.h5 = { tree: 'TOWN', parents: ['k1'] }
+  o.w.clone = { head: 'h5', tree: 'TOWN', branchRef: 'refs/heads/t' }
+  o.w.updateTree = 'TMERGED'
+  await o.dpm.command('w', 't', 'app', 'adopt')
+  await idle()
+  assert.equal(lastOf(o.w, 'command').clean, undefined)
+  assert.equal(o.dpm.state('w', 't', 'app').state.unmarked, true)
+  await o.dpm.command('w', 't', 'app', 'merge')
+  assert.equal(o.dpm.state('w', 't', 'app').state.mergeAsked, true)
+  await assert.rejects(o.dpm.command('w', 't', 'app', 'merge'), /asked for already/)
+  // With HEAD at tip there is nothing to adopt — and the view no longer offers it.
+  await assert.rejects(o.dpm.command('w', 't', 'app', 'adopt'), /Nothing to adopt/)
+  assert.equal(o.dpm.state('w', 't', 'app').head, 'h5')
 })
 
 test('a first adopt with nothing pushed is a plain push: a branch already on the remote is not overwritten', async () => {
@@ -1289,27 +1327,20 @@ test('a poll read before a push is not journaled after it (the old head is not t
 
 // --- T10: rerun and fix(ci) (§5.4) ---------------------------------------------------------------------------------
 
-test('red → rerun once per head → still red → fix(ci) with the log; the answer; the fix commits into the same PR', async () => {
+test('red → fix(ci) at once with the log (§16 R1: no blind rerun); the answer; the fix commits into the same PR', async () => {
   const { w, dpm } = await prOpen('fix-ci')
   w.pr.checks = 'red'
   w.pr.failed = [{ name: 'test', run: 7 }, { name: 'lint', run: 7 }, { name: 'e2e', run: 9 }]
   await w.poll()
-  assert.deepEqual(w.shape().slice(-3), ['poll', 'step:rerun', 'rerun'])
-  assert.deepEqual(w.calls.filter((c) => c.op === 'rerunFailed').map((c) => c.run), [7, 9])
-  assert.deepEqual([lastOf(w, 'rerun').head, lastOf(w, 'rerun').runs], ['k1', [7, 9]])
-  assert.deepEqual(w.polling(), [60_000], 'the rerun is judged by the next poll')
-
-  // Still red after the rerun (the same facts: journaled anyway, the rerun dropped the old ones).
-  await w.poll()
   assert.deepEqual(w.shape().slice(-3), ['poll', 'step:fix', 'fix'])
-  assert.equal(w.calls.filter((c) => c.op === 'rerunFailed').length, 2, 'not rerun twice for one head')
+  assert.equal(w.calls.filter((c) => c.op === 'rerunFailed').length, 0, 'nothing is rerun')
   assert.deepEqual(w.calls.find((c) => c.op === 'failedLogs'), { op: 'failedLogs', runs: [7, 9], maxChars: 24 * 1024 })
   const step = w.journal().at(-2)
   const fix = w.journal().at(-1)
-  assert.deepEqual([step.why, fix.why, fix.to, fix.key, fix.attempt, fix.drafted], ['ci', 'ci', 'e1', 'app:1:5', 1, undefined])
+  assert.deepEqual([step.why, fix.why, fix.to, fix.key, fix.attempt, fix.drafted], ['ci', 'ci', 'e1', 'app:1:4', 1, undefined])
   assert.equal(w.messages.length, 1)
   const msg = w.messages[0]
-  assert.deepEqual([msg.id, msg.key, msg.line], ['e1', 'app:1:5', { kind: 'fix-sent', label: 'CI red → fix sent' }])
+  assert.deepEqual([msg.id, msg.key, msg.line], ['e1', 'app:1:4', { kind: 'fix-sent', label: 'CI red → fix sent' }])
   assert.match(msg.text, /CI is red on PR #12/)
   assert.match(msg.text, /error: test failed/)
   assert.match(msg.text, /- e2e \(run 9\)/)
@@ -1321,18 +1352,38 @@ test('red → rerun once per head → still red → fix(ci) with the log; the an
   assert.equal(w.messages.length, 1)
 
   // The fix's turn settles with changes (RPM off): the answer, then its source, a commit, the push.
-  w.sentState.e1['app:1:5'] = 'taken'
-  w.turn('e1', 'T2', { origin: 'dpm', key: 'app:1:5' })
+  w.sentState.e1['app:1:4'] = 'taken'
+  w.turn('e1', 'T2', { origin: 'dpm', key: 'app:1:4' })
   await idle()
   assert.deepEqual(w.shape().slice(-6), ['answer', 'source', 'step:commit', 'committed', 'step:push', 'pushed'])
-  assert.deepEqual([lastOf(w, 'answer').key, lastOf(w, 'answer').outcome], ['app:1:5', 'changes'])
+  assert.deepEqual([lastOf(w, 'answer').key, lastOf(w, 'answer').outcome], ['app:1:4', 'changes'])
   assert.equal(w.remote, 'k2')
   assert.equal(w.prs.length, 1, 'the same PR')
 
-  // The new head is red as well: it gets its own rerun.
+  // The new head is red as well: another fix, never a rerun.
   await w.poll()
-  assert.deepEqual(w.shape().slice(-3), ['poll', 'step:rerun', 'rerun'])
-  assert.equal(lastOf(w, 'rerun').head, 'k2')
+  assert.deepEqual(w.shape().slice(-3), ['poll', 'step:fix', 'fix'])
+  assert.equal(lastOf(w, 'fix').attempt, 2)
+})
+
+test('§16 R1: Retry after a ci fix answered without changes reruns the failed jobs of that head once', async () => {
+  const { w, dpm } = await prOpen('rerun-asked')
+  w.pr.checks = 'red'
+  w.pr.failed = [{ name: 'test', run: 7 }, { name: 'e2e', run: 9 }]
+  await w.poll()
+  w.turn('e1', 'T1', { origin: 'dpm', key: lastOf(w, 'fix').key, outcome: 'no_changes' })
+  await idle()
+  assert.deepEqual(w.shape().slice(-2), ['answer', 'call:fix-no-change'])
+  assert.match(dpm.state('w', 't', 'app').status.text, /Retry reruns the failed jobs once/)
+  await dpm.command('w', 't', 'app', 'retry')
+  await idle()
+  assert.deepEqual(w.shape().slice(-3), ['command:retry', 'step:rerun', 'rerun'])
+  assert.deepEqual(w.calls.filter((c) => c.op === 'rerunFailed').map((c) => c.run), [7, 9])
+  assert.deepEqual(w.polling(), [60_000], 'the rerun is judged by the next poll')
+  // Still red after it: a fix again, not another rerun.
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-3), ['poll', 'step:fix', 'fix'])
+  assert.equal(w.calls.filter((c) => c.op === 'rerunFailed').length, 2)
 })
 
 test('fix-limit: at fixAttempts you are called; retry restarts the budget', async () => {
@@ -1449,14 +1500,51 @@ test('merged outside DPM: reset to the merge commit under the hold, end merged; 
   assert.deepEqual(w.shape(2), HAPPY)
   assert.equal(dpm.units('w', 't')[0].n, 2)
 
-  // Merged with other content (it was behind): the trees differ, and you are called.
+  // §16 R4: merged with other content (it was behind, or pushed from outside): the delivery still ends merged;
+  // the clone's ref moves to the merge, and what differs stays in its working tree.
   const o = await prOpen('merged-other')
   o.w.commits.s2 = { tree: 'T9', parents: ['c0'] }
   o.w.pr.state = 'merged'
   o.w.pr.mergeCommit = 's2'
   o.w.originDefault = 's2'
   await o.w.poll()
-  assert.deepEqual(o.w.shape().slice(-3), ['step:reset', 'fail:git', 'call:external'])
+  assert.deepEqual(o.w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
+  assert.match(lastOf(o.w, 'reset').comment, /changes beyond the merge/)
+})
+
+test('§16 R8: merged with a newer default: the clone\'s own changes carried; the next delivery starts from them', async () => {
+  const { w, dpm } = await prOpen('carry')
+  // Merged on the forge after the default moved on: the merge has content the clone lacks.
+  w.commits.m1 = { tree: 'TM', parents: ['c0', 'k1'] }
+  w.originDefault = 'm1'
+  w.carryTree = 'TMC' // the merge plus what the clone had beyond the PR head
+  Object.assign(w.pr, { state: 'merged', mergeCommit: 'm1' })
+  await w.poll()
+  assert.deepEqual(w.shape().slice(-3), ['step:reset', 'reset', 'end:merged'])
+  // The clone held the delivered tip: what is carried was delivered here.
+  assert.deepEqual(lastOf(w, 'reset').kept, { tree: 'TMC', covered: true })
+  assert.match(lastOf(w, 'reset').comment, /carried onto the merge/)
+  // A session goes on from there: delivery 2 takes the carry, and its first chain starts at it.
+  w.remote = undefined
+  w.turn('e1', 'T3')
+  await idle()
+  assert.deepEqual(w.shape(2).slice(0, 4), ['start', 'source', 'carry', 'step:commit'])
+  assert.equal(dpm.state('w', 't', 'app').state.unmarked, false)
+
+  // The clone held changes no source accepted (by hand): carried, not covered — delivered, never merged by itself.
+  const o = await prOpen('carry-unreviewed')
+  o.w.commits.m1 = { tree: 'TM', parents: ['c0', 'k1'] }
+  o.w.originDefault = 'm1'
+  o.w.carryTree = 'TMH'
+  o.w.clone.tree = 'TH'
+  Object.assign(o.w.pr, { state: 'merged', mergeCommit: 'm1' })
+  await o.w.poll()
+  assert.deepEqual(lastOf(o.w, 'reset').kept, { tree: 'TMH', covered: false })
+  o.w.remote = undefined
+  o.w.turn('e1', 'T4')
+  await idle()
+  assert.deepEqual(o.w.shape(2).slice(0, 4), ['start', 'source', 'carry', 'step:commit'])
+  assert.equal(o.dpm.state('w', 't', 'app').state.unmarked, true)
 })
 
 // --- T10: fix(conflict), the draft, update (§5.4, §7) ---------------------------------------------------------------
@@ -1513,7 +1601,6 @@ test('session-gone: the last source\'s session is gone — a draft copied from a
   w.prompts.e2 = ['Help with the tests']
   w.pr.checks = 'red'
   w.pr.failed = [{ name: 'test', run: 7 }]
-  await w.poll()
   delete w.facts.e1
   for (const fn of w.listeners.deleted) fn('e1')
   await idle()
@@ -1529,7 +1616,7 @@ test('session-gone: the last source\'s session is gone — a draft copied from a
   assert.equal(w.messages.length, 0, 'nothing is sent, the draft does not run')
   assert.match(lastOf(w, 'call').detail, /drafted "Fix CI · app PR #12" from Helper/)
   assert.deepEqual(w.notes.at(-1), { kind: 'called', text: 'app · delivery needs you · session gone', sessionId: 'd1' })
-  assert.match(dpm.state('w', 't', 'app').status.text, /a draft with the fix is ready to start/)
+  assert.match(dpm.state('w', 't', 'app').status.text, /start the drafted session with the fix/)
 
   // You start the draft; its first turn is the fix's answer.
   await dpm.command('w', 't', 'app', 'resume')
@@ -1544,12 +1631,11 @@ test('session-gone: the last source\'s session is gone — a draft copied from a
   const n = await prOpen('draft-none')
   n.w.pr.checks = 'red'
   n.w.pr.failed = [{ name: 'test', run: 7 }]
-  await n.w.poll()
   delete n.w.facts.e1
   delete n.w.facts.e2
   await n.w.poll()
   assert.deepEqual(n.w.shape().slice(-1), ['call:session-gone'])
-  assert.match(n.dpm.state('w', 't', 'app').status.text, /no executor to copy/)
+  assert.match(n.dpm.state('w', 't', 'app').status.text, /start an executor in this scope, then Retry/)
   assert.equal(n.w.calls.some((c) => c.op === 'draftExecutor'), false)
 })
 
@@ -1743,12 +1829,21 @@ test('F4 · a poll in flight records nothing after Pause or stop', async () => {
   assert.deepEqual(b.w.polling(), [])
 })
 
+/** §16 R1: the one way to a rerun — a ci fix answered without changes, then your Retry. */
+async function askRerun(w, dpm) {
+  await w.poll()
+  w.turn('e1', 'T1', { origin: 'dpm', key: lastOf(w, 'fix').key, outcome: 'no_changes' })
+  await idle()
+  await dpm.command('w', 't', 'app', 'retry')
+  await idle()
+}
+
 test('F5 · a rerun that fails part-way keeps its progress: the retry reruns only what is left', async () => {
-  const { w } = await prOpen('rerun-partial')
+  const { w, dpm } = await prOpen('rerun-partial')
   w.pr.checks = 'red'
   w.pr.failed = [{ name: 'test', run: 7 }, { name: 'e2e', run: 9 }]
   w.throws.rerunFailed = [undefined, forgeError('API rate limit exceeded', 'rate-limit')]
-  await w.poll()
+  await askRerun(w, dpm)
   assert.deepEqual(w.shape().slice(-2), ['step:rerun', 'fail:forge'])
   assert.deepEqual(lastOf(w, 'fail').rerun, { head: 'k1', runs: [7] })
   assert.deepEqual(await w.fire(), [60_000])
@@ -1890,7 +1985,7 @@ test('crash during rerun: repeated; during a fix: sent → found, not sent → r
   r.w.pr.checks = 'red'
   r.w.pr.failed = [{ name: 'test', run: 7 }]
   r.w.hang.rerunFailed = 'after'
-  await r.w.poll()
+  await askRerun(r.w, r.dpm)
   assert.deepEqual(r.w.shape().slice(-1), ['step:rerun'])
   await r.w.restart(r.dpm)
   assert.deepEqual(r.w.shape().slice(-4), ['step:rerun', 'fail:interrupted', 'step:rerun', 'rerun'])
@@ -1898,7 +1993,6 @@ test('crash during rerun: repeated; during a fix: sent → found, not sent → r
   const s = await prOpen('crash-fix-sent')
   s.w.pr.checks = 'red'
   s.w.pr.failed = [{ name: 'test', run: 7 }]
-  await s.w.poll()
   s.w.hang.send = 'after'
   await s.w.poll()
   assert.deepEqual(s.w.shape().slice(-1), ['step:fix'])
@@ -1911,7 +2005,6 @@ test('crash during rerun: repeated; during a fix: sent → found, not sent → r
   const n = await prOpen('crash-fix-not')
   n.w.pr.checks = 'red'
   n.w.pr.failed = [{ name: 'test', run: 7 }]
-  await n.w.poll()
   n.w.hang.send = 'before'
   await n.w.poll()
   assert.equal(n.w.messages.length, 0)
@@ -2132,7 +2225,6 @@ test('F9 · the fix goes to a started session only: one back in draft after a fa
   await dpm.setConfig('e2', NO_REVIEW)
   w.pr.checks = 'red'
   w.pr.failed = [{ name: 'test', run: 7 }]
-  await w.poll()
   w.facts.e1.state = 'starting'
   await w.poll()
   assert.deepEqual(w.shape().slice(-1), ['poll'], 'no step while it starts')
@@ -2146,7 +2238,6 @@ test('F9 · the fix goes to a started session only: one back in draft after a fa
   await d.dpm.setConfig('e2', NO_REVIEW)
   d.w.pr.checks = 'red'
   d.w.pr.failed = [{ name: 'test', run: 7 }]
-  await d.w.poll()
   d.w.facts.e1.state = 'draft' // its last start failed: send would refuse it every time
   await d.w.poll()
   assert.deepEqual(d.w.shape().slice(-3), ['step:fix', 'fix', 'call:session-gone'])
@@ -2394,7 +2485,7 @@ test('without autoMerge: `ready` is notified once per head; nothing enters the q
   const { w, dpm } = await prOpen('ready')
   w.pr.checks = 'green'
   await w.poll()
-  assert.deepEqual(dpm.state('w', 't', 'app').status, { next: { do: 'wait', why: 'ready' }, text: 'ready · merge PR #12 on the forge' })
+  assert.deepEqual(dpm.state('w', 't', 'app').status, { next: { do: 'wait', why: 'ready' }, text: 'ready · auto-merge is off for this delivery: Merge here, or merge PR #12 on the forge' })
   assert.deepEqual(w.notes.filter((n) => n.kind === 'ready'), [{ kind: 'ready', text: 'app · PR #12 ready', sessionId: 'e1' }])
   w.pr.review = 'approved'
   await w.poll()

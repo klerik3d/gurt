@@ -10,11 +10,13 @@
 //   (§5.3, §5.4 "still red after that").
 // - `force` is set only for the `pr` method (no push otherwise).
 // - Your command clears `called`; a new source clears the calls a source can
-//   answer (`uncovered`, `no-commit-text`, `fix-no-change`; §4.2).
+//   answer (`uncovered`, `no-commit-text`, `fix-no-change`; §4.2), and the
+//   calls new content goes past (`forge-failed`, `git-failed`, `ci-timeout`;
+//   §16 R2): a session's new work is decided on without your Resume.
 // - The approval holds only while the working tree equals its tree (§4.1). The
 //   fold drops it at a source of another tree, and whenever tip moves; the
 //   engine journals `unapprove` when it sees the tree move outside a session.
-import type { DeliveryState, Entry, Fix, PrFacts } from './model'
+import type { CallReason, DeliveryState, Entry, Fix, PrFacts } from './model'
 
 /** The same PR facts, field by field (`failed` in order). */
 function samePrFacts(a: PrFacts, b: PrFacts): boolean {
@@ -56,11 +58,19 @@ export function fold(journal: readonly Entry[]): DeliveryState {
     force: false,
     attempts: 0,
     updateConflict: false,
-    unmarked: false
+    unmarked: false,
+    mergeAsked: false
   }
   for (const e of journal.slice(1)) apply(state, e)
   return state
 }
+
+/** The calls a new source clears (§4.2, §16 R2). Not `external` (the remote holds something you decide on),
+ *  `wrong-branch` (a commit would land on the wrong branch), `fix-limit` (your new budget), and not the calls
+ *  that wait for something on the forge only you can give (`changes-requested`, `no-merge-rights`). */
+const SOURCE_CLEARS: ReadonlySet<CallReason> = new Set<CallReason>([
+  'uncovered', 'no-commit-text', 'fix-no-change', 'forge-failed', 'git-failed', 'ci-timeout', 'session-gone'
+])
 
 /** Tip moved: what was bound to the old one goes. */
 function newTip(state: DeliveryState, commit: string, tree: string): void {
@@ -83,7 +93,7 @@ function apply(state: DeliveryState, e: Entry): void {
       state.sources.push(e.source)
       if (state.approval && state.approval.tree !== e.source.tree) delete state.approval
       delete state.noChange
-      if (state.called && ['uncovered', 'no-commit-text', 'fix-no-change'].includes(state.called.why)) delete state.called
+      if (state.called && SOURCE_CLEARS.has(state.called.why)) delete state.called
       break
     case 'approve':
       state.approval = { head: e.head, tree: e.tree }
@@ -105,6 +115,7 @@ function apply(state: DeliveryState, e: Entry): void {
       for (const c of e.commits) state.commits.push({ ...c, step: e.step })
       for (const id of [...(chain ?? []), ...e.commits.map((c) => c.source)]) if (!state.used.includes(id)) state.used.push(id)
       state.config = e.config
+      state.mergeAsked = false
       const last = e.commits[e.commits.length - 1]
       if (last) newTip(state, last.sha, last.tree)
       break
@@ -114,6 +125,7 @@ function apply(state: DeliveryState, e: Entry): void {
       state.pushed = { sha: e.sha, at: e.at }
       state.force = false
       delete state.facts
+      delete state.rerunFor
       break
     case 'pr':
       settle(e.step)
@@ -125,6 +137,7 @@ function apply(state: DeliveryState, e: Entry): void {
     case 'rerun':
       settle(e.step)
       state.reruns[e.head] = [...e.runs]
+      delete state.rerunFor
       delete state.facts
       break
     case 'fix': {
@@ -171,6 +184,13 @@ function apply(state: DeliveryState, e: Entry): void {
       settle(e.step)
       state.reset = e.commit
       break
+    case 'carry':
+      state.carried = { tree: e.tree, covered: e.covered }
+      // Unreviewed content in the delivery: it is delivered, and you merge it (§3: nothing merges without a mark).
+      if (!e.covered) state.unmarked = true
+      // What a chain may start at changed: an `uncovered` call is decided again.
+      if (state.called?.why === 'uncovered') delete state.called
+      break
     case 'fail':
       if (e.reason === 'conflict') state.updateConflict = true
       // A refused merge (T11): the facts it was decided on are not trusted any more; the next poll decides.
@@ -181,9 +201,14 @@ function apply(state: DeliveryState, e: Entry): void {
       break
     case 'call':
       state.called = { why: e.why, ...(e.detail !== undefined && { detail: e.detail }) }
+      // §16 R1: a rerun you asked for is tried once (a backoff retry of it goes on); once it calls you, it is over
+      // — after your Resume red is a fix again, never another rerun.
+      delete state.rerunFor
       break
     case 'command': {
       const wasExternal = state.called?.why === 'external'
+      // §16 R1: Retry on a ci fix answered without changes (the agent judged the failure flaky) reruns that head once.
+      const rerun = e.cmd === 'retry' && state.called?.why === 'fix-no-change' && state.noChange?.why === 'ci' ? state.facts?.head : undefined
       delete state.called
       delete state.noChange
       if (e.cmd === 'pause') state.paused = true
@@ -192,12 +217,17 @@ function apply(state: DeliveryState, e: Entry): void {
         state.attempts = 0
         state.retried = e.at
         if (wasExternal && state.method === 'pr') state.force = true
+        if (rerun) state.rerunFor = rerun
+      } else if (e.cmd === 'merge') {
+        state.mergeAsked = true
       } else if (e.cmd === 'adopt' && e.adopt) {
         state.delivered = { ...e.adopt }
         state.adopted = true
         state.force = state.method === 'pr'
-        // Your history carries content no mark covers, unless it is tip's tree already.
-        if (e.adopt.tree !== state.tip.tree) state.unmarked = true
+        state.mergeAsked = false
+        // Your history carries content no mark covers, unless it is tip's tree already, or tip's tree with only
+        // the default branch merged in (`clean`, §16 R5).
+        if (e.adopt.tree !== state.tip.tree && !e.clean) state.unmarked = true
         newTip(state, e.adopt.commit, e.adopt.tree)
       }
       // 'stop': the engine interrupts the step and writes `end stopped`.

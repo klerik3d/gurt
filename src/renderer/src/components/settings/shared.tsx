@@ -1,9 +1,71 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import type { CredentialEntry } from '../../../../shared/credentials'
 import { keepFocus, useOutsideClose } from '../../hooks'
 import { MenuPopup } from '../RowContextMenu'
 import { Icon } from '../icons'
 import { NewCredentialForm, type NewCredentialSpec } from './NewCredentialForm'
+
+/**
+ * The Save check of a Settings editor (docs/design-forms.md). Save stays
+ * enabled; clicking it calls {@link SaveCheck.passes} with the form's problems.
+ * When there are any, `tried` turns on (so required-field messages show), and
+ * focus moves to the first field inside `ref` that shows one of them
+ * (`data-problem`, set by {@link problemAria}) — or, with
+ * none, to the first form-level problem (`data-form-problem`). A `<details>`
+ * hiding that field is opened first.
+ */
+export interface SaveCheck {
+  ref: RefObject<HTMLDivElement | null>
+  /** Save was clicked at least once since the editor (or card) opened. */
+  tried: boolean
+  /** true = no problem, go ahead. */
+  passes: (...problems: unknown[]) => boolean
+  /** A new attempt: the next card opened, say. */
+  reset: () => void
+}
+
+export function useSaveCheck(): SaveCheck {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const [tried, setTried] = useState(false)
+  // Bumped by a failed check; the effect runs once the messages are rendered.
+  const [failed, setFailed] = useState(0)
+  useEffect(() => {
+    if (!failed) return
+    const root = ref.current
+    const target =
+      root?.querySelector<HTMLElement>('[data-problem]') ??
+      root?.querySelector<HTMLElement>('[data-form-problem]')
+    if (!target) return
+    const details = target.closest('details')
+    if (details) details.open = true
+    target.focus()
+  }, [failed])
+  return {
+    ref,
+    tried,
+    passes: (...problems) => {
+      setTried(true)
+      if (!problems.some(Boolean)) return true
+      setFailed((n) => n + 1)
+      return false
+    },
+    reset: () => setTried(false)
+  }
+}
+
+/** A field's aria while `problem` is shown under it as the message `id`. */
+export const problemAria = (problem: string | null | undefined | false, id: string) =>
+  problem ? { 'aria-invalid': true, 'aria-describedby': id, 'data-problem': '' } : {}
+
+/** The message under a field. Not a live region: the field points at it, and
+ *  a failed Save moves focus to the field, which reads it out. */
+export function FieldProblem({ id, problem }: { id: string; problem: string | null | undefined | false }) {
+  return problem ? (
+    <div className="error" id={id}>
+      {problem}
+    </div>
+  ) : null
+}
 
 /** `https://github.com/acme/x.git` → `github.com/acme/x`. */
 export function stripProtocol(url: string): string {

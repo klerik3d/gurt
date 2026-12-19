@@ -6,7 +6,7 @@
 // Pure TypeScript: no Node, no DOM. From RPM it takes types only, and only
 // through src/rpm/core/index.ts (scripts/lib/pm-boundaries.mjs).
 
-import type { TurnOutcome } from '../../rpm/core'
+import type { RunStatus, TurnOutcome } from '../../rpm/core'
 
 // --- configuration (§3) ------------------------------------------------------------
 
@@ -92,7 +92,9 @@ export type CallReason =
  *  drops them, a new poll follows) and `next` decides again; nobody is called. */
 export type FailReason = 'tree-moved' | 'not-quiet' | 'interrupted' | 'git' | 'forge' | 'conflict' | 'refused'
 
-export type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt'
+/** `merge` (§16 R5): merge a ready delivery the queue would not merge by itself (autoMerge off, or adopted
+ *  history with no mark) — you vouch for it; it then goes through the queue like any other. */
+export type DpmCommand = 'pause' | 'resume' | 'retry' | 'stop' | 'adopt' | 'merge'
 
 export type EndReason = 'merged' | 'closed' | 'stopped' | 'scope-deleted' | 'archived'
 
@@ -120,12 +122,20 @@ export type EntryBody =
   | { kind: 'answer'; key: string; outcome: TurnOutcome } // dpm: the fix turn settled
   | { kind: 'updated'; step: number; sha: string; tree: string } // the clone's new tip: default-branch content came in
   | { kind: 'merged'; step: number; sha: string }
-  | { kind: 'reset'; step: number; commit: string }
+  /** `kept` (§16 R8): the clone had other content than the merge commit — its own changes beyond the merged PR
+   *  head were carried onto the merge (`tree`, the working tree now); `covered`: a source of this delivery that
+   *  its rules accepted had the clone's tree, so what is left was reviewed (or approved) here. */
+  | { kind: 'reset'; step: number; commit: string; kept?: { tree: string; covered: boolean } }
+  /** §16 R8: journaled after a new delivery's start — what the previous delivery's reset left in the clone. A chain
+   *  may start at `tree`; when no review covered it, the delivery is unmarked: delivered, never merged by itself. */
+  | { kind: 'carry'; tree: string; covered: boolean }
   /** `rerun` (T10): the runs a rerun step did rerun before it failed — a later try of that head skips them. */
   | { kind: 'fail'; step: number; reason: FailReason; detail: string; rerun?: { head: string; runs: number[] } }
   /** `remote` (external, T9): the remote branch's sha DPM saw — the lease a `retry` pushes over, and nothing else (§5.2). */
   | { kind: 'call'; why: CallReason; detail?: string; remote?: string }
-  | { kind: 'command'; cmd: DpmCommand; adopt?: CommitTree } // you
+  /** `clean` (§16 R5): the adopted tree is tip's tree with the default branch merged in and nothing else — it
+   *  brings in no content a mark would have to cover, so the delivery stays marked. */
+  | { kind: 'command'; cmd: DpmCommand; adopt?: CommitTree; clean?: true } // you
   | { kind: 'end'; why: EndReason }
 
 export interface EntryHead {
@@ -227,6 +237,17 @@ export interface DeliveryState {
   merged?: string
   /** The commit the clone was reset to after the merge (`reset`). */
   reset?: string
+
+  // Added by §16 ---------------------------------------------------------------------
+  /** R1: the head whose failed jobs you asked to rerun (Retry on `fix-no-change` after a ci fix): the one case
+   *  DPM reruns. Cleared by the rerun's result, a call (its failure), and a push. */
+  rerunFor?: string
+  /** R8: what the previous delivery's merge left in the clone (`carry`): a chain may start at it; `covered`: it was
+   *  reviewed there (else the delivery is unmarked). */
+  carried?: { tree: string; covered: boolean }
+  /** R5: you asked to merge (`command merge`): the queue merges it though autoMerge is off or it is unmarked.
+   *  Cleared when new content lands (a commit or an adopt). */
+  mergeAsked: boolean
 }
 
 // --- next (§10) -------------------------------------------------------------------------
@@ -244,6 +265,9 @@ export interface Facts {
   queueHead: boolean
   /** ms since epoch */
   now: number
+  /** §16 R7: the RPM runs of this repo's writers that are live (what makes the clone not quiet), with their
+   *  status — for the texts only; `next` does not read it. */
+  reviews?: { session: string; status: RunStatus }[]
   /** `local` method only (§7), from the local origin's default branch: it has
    *  commits tip lacks (`behind`), or it contains tip (`merged`, by you). */
   local?: { behind: boolean; merged: boolean }
@@ -319,6 +343,8 @@ export interface DeliveryView {
   pr?: { number: number; url: string }
   /** The diff target for Approve: tip → working tree. */
   tip: string
+  /** §16 R7: the clone's HEAD as DPM last read it (else tip's): Adopt is offered only when it is not tip. */
+  head: string
   /** T13: the working tree's git tree as DPM last read it (else tip's): the other end of Approve's diff, passed
    *  back to `approve` so that what is approved is what was shown. */
   tree: string

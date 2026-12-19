@@ -9,6 +9,7 @@ import { coverage } from './coverage'
 import { defaultDpmConfig } from './config'
 import { fold } from './fold'
 import { next } from './next'
+import type { RunStatus } from '../../rpm/core'
 import type {
   CallReason, Coverage, DeliveryState, DeliveryStatus, DeliveryView, DpmQueueFile, EndReason, Entry, Facts,
   FixWhy, Next, QueueView, StepWhat, UnitView, WaitReason
@@ -28,37 +29,90 @@ const FIX_WORDS: Record<FixWhy, string> = { ci: 'CI', conflict: 'conflict' }
 
 // --- reasons in words ---------------------------------------------------------------
 
-/** Why DPM called you, in words (`detail`, when journaled, follows in the status line). */
-export function callText(why: CallReason, state?: DeliveryState): string {
+/** A forge or git cause that no Retry fixes: a missing permission of gurt's token. */
+const PERMISSION = /not accessible by (personal access|integration) token|resource not accessible|must have (admin|write)|permission/i
+
+/**
+ * Why DPM called you, in two parts (§16 R7): what happened, and what you do now — a command of the Delivery
+ * view where there is one, and what not to do where the obvious move would break the delivery.
+ */
+export function callParts(why: CallReason, state?: DeliveryState, detail?: string): { what: string; todo: string } {
+  const pr = state ? prName(state) : 'the PR'
   switch (why) {
     case 'uncovered':
-      return 'the working tree has changes no session made (Files view, terminal, a commit by hand): redo them in a session, or Adopt the history'
+      return {
+        what: 'the working tree has changes no session made (Update from main, the Files view, a terminal, a commit by hand)',
+        todo: 'ask a session to take them over, or Adopt the history; do not push them by hand'
+      }
     case 'no-commit-text':
-      return 'a change has no commit text: the session has to propose one'
+      return { what: 'a change has no commit text', todo: 'ask its session to complete again with one' }
     case 'wrong-branch':
-      return `the clone is not on its branch ${state ? `\`${state.task}\`` : ''}`.trim()
+      return {
+        what: `the clone is not on its branch${state ? ` \`${state.task}\`` : ''}`,
+        todo: 'switch it back, then Resume; do not commit on the other branch'
+      }
     case 'fix-limit': {
       const of = state?.config?.fixAttempts
-      return `fixes ran out${state && of !== undefined ? ` (${state.attempts} of ${of})` : ''}: Retry gives the delivery new ones`
+      return {
+        what: `fixes ran out${state && of !== undefined ? ` (${state.attempts} of ${of})` : ''}`,
+        todo: 'Retry gives new attempts, or fix it in a session yourself'
+      }
     }
     case 'fix-no-change':
-      return 'the fix turn ended without changes'
+      return state?.noChange?.why === 'ci'
+        ? { what: 'the CI fix ended without changes: the session judged the failure not its code', todo: 'Retry reruns the failed jobs once; or Stop' }
+        : { what: 'the fix turn ended without changes', todo: 'ask the session again, then Resume; or Stop' }
     case 'external':
-      return 'the branch changed outside gurt: Retry pushes over it, or Stop'
+      return {
+        what: `${pr}'s branch has a commit gurt did not push (the Changes panel's Push, the forge, another clone)`,
+        todo: "Retry pushes gurt's tip over it; Adopt takes the clone's history instead. Do not push again by hand"
+      }
     case 'ci-timeout':
-      return 'checks have been pending for more than 2 h'
+      return { what: 'checks have been pending for more than 2 h', todo: 'look at the runners on the forge, then Retry' }
     case 'changes-requested':
-      return `changes were requested on ${state ? prName(state) : 'the PR'}: fixes from PR comments are not automatic`
+      return { what: `changes were requested on ${pr}`, todo: 'send the review comments to the executor, then Resume' }
     case 'no-merge-rights':
-      return `gurt has no rights to merge ${state ? prName(state) : 'the PR'}`
+      return { what: `gurt's token cannot merge ${pr}`, todo: 'merge it on the forge, or give the token the right and Retry' }
     case 'session-gone': {
       const drafted = state?.fixes[state.fixes.length - 1]?.drafted
-      return `the session that should fix it is gone${drafted ? ': a draft with the fix is ready to start' : ' and there is no executor to copy'}`
+      return drafted
+        ? { what: 'the session that should fix it is gone', todo: 'start the drafted session with the fix' }
+        : { what: 'the session that should fix it is gone, and there is no executor to copy', todo: 'start an executor in this scope, then Retry' }
     }
     case 'git-failed':
-      return 'a git step failed'
+      return { what: 'a git step failed', todo: 'Retry; if it fails again, Stop and look at the clone' }
     case 'forge-failed':
-      return 'a forge call failed'
+      return detail && PERMISSION.test(detail)
+        ? { what: "the forge refused a call: gurt's token lacks a permission for it", todo: "give it in the token's settings and Retry, or do it on the forge and Resume" }
+        : { what: 'a forge call failed', todo: 'Retry; do not push or merge by hand' }
+  }
+}
+
+/** Why DPM called you, in words: what happened, and what to do. */
+export function callText(why: CallReason, state?: DeliveryState, detail?: string): string {
+  const p = callParts(why, state, detail)
+  return `${p.what}${detail ? `: ${detail}` : ''} — ${p.todo}`
+}
+
+/** An RPM run's status in a few words: why a writer is not quiet (§16 R7). */
+function reviewText(status: RunStatus): string {
+  switch (status.phase) {
+    case 'check':
+      return 'running the check'
+    case 'fix-check':
+      return `the executor fixes the failed check (try ${status.try} of ${status.of})`
+    case 'review':
+      return 'reviewing'
+    case 'executor':
+      return `the executor answers ${plural(status.items, 'finding')}`
+    case 'called':
+      return `the review waits for you (${status.why}): open its Review tab`
+    case 'paused':
+      return 'the review is paused: resume it in its Review tab'
+    case 'passed':
+      return 'the review passed'
+    case 'ended':
+      return 'the review ended'
   }
 }
 
@@ -126,7 +180,7 @@ function waitText(why: WaitReason, state: DeliveryState, facts: Facts, c: Covera
     case 'paused':
       return 'paused by you'
     case 'called':
-      return `needs you: ${state.called ? callText(state.called.why, state) : 'see the journal'}${state.called?.detail ? ` — ${state.called.detail}` : ''}`
+      return `needs you: ${state.called ? callText(state.called.why, state, state.called.detail) : 'see the journal'}`
     case 'step-running':
       return state.step ? STEP_TEXT[state.step.what](state, state.step.why) : 'working…'
     case 'busy':
@@ -134,6 +188,9 @@ function waitText(why: WaitReason, state: DeliveryState, facts: Facts, c: Covera
         const to = state.openFix.drafted ? `the drafted session ${name(state.openFix.to)}` : name(state.openFix.to)
         return `waiting for the ${FIX_WORDS[state.openFix.why]} fix in ${to}`
       }
+      // §16 R7: a live review is what keeps the clone busy — say what it does, and when it waits for you.
+      if (facts.reviews?.length)
+        return `waiting for the review of ${list(facts.reviews.map((r) => `${name(r.session)}: ${reviewText(r.status)}`))}`
       return coverageText({ ok: false, why: 'busy' })
     case 'nothing':
       return 'nothing to deliver yet'
@@ -147,10 +204,15 @@ function waitText(why: WaitReason, state: DeliveryState, facts: Facts, c: Covera
       if (state.facts.checks === 'pending') return `checks pending on ${prName(state)}`
       return `waiting for the forge to compute whether ${prName(state)} can merge`
     case 'queue':
-      return 'ready · waiting in the merge queue'
-    case 'ready':
-      if (state.unmarked) return `ready · the adopted history has no review mark: merge ${pr ? prName(state) : 'it'} yourself`
-      return pr ? `ready · merge ${prName(state)} on the forge` : 'ready · merge it with Merge into main'
+      return `ready · waiting in the merge queue${state.mergeAsked ? ' (merge asked by you)' : ''}`
+    case 'ready': {
+      // §16 R7: why gurt does not merge it, and the Merge command (R5).
+      const where = pr ? `Merge here, or merge ${prName(state)} on the forge` : 'Merge here, or Merge into main'
+      if (state.carried && !state.carried.covered)
+        return `ready · it carries changes the previous merge left in the clone, with no review mark, so gurt does not merge it by itself: ${where} (you vouch for it)`
+      if (state.unmarked) return `ready · the adopted history has no review mark, so gurt does not merge it by itself: ${where} (you vouch for it)`
+      return `ready · auto-merge is off for this delivery: ${where}`
+    }
     case 'blocked':
       return `${prName(state)} is blocked on the forge: a review is required there`
   }
@@ -170,7 +232,7 @@ export function statusText(n: Next, state: DeliveryState, facts: Facts, c?: Cove
     case 'rerun':
       return 'CI red → rerunning the failed jobs'
     case 'fix':
-      return n.why === 'ci' ? 'CI still red → sending a fix' : 'conflict with the default branch → sending a fix'
+      return n.why === 'ci' ? 'CI red → sending a fix to the executor' : 'conflict with the default branch → sending a fix'
     case 'update':
       return 'behind the default branch → updating'
     case 'merge':
@@ -224,6 +286,7 @@ export function deliveryView(journal: readonly Entry[], facts: Facts, names?: Se
     journal: [...journal],
     ...(state.pr && { pr: { ...state.pr } }),
     tip: state.tip.commit,
+    head: facts.head,
     tree: facts.tree,
     undelivered,
     canApprove: !state.ended && facts.quiet && undelivered && !approvalHolds,
