@@ -13,7 +13,7 @@ import { Icon } from '../icons'
 import { Modal } from '../Modal'
 import { saveRepo } from './repoSave'
 import { run } from '../../async'
-import { stripProtocol } from './shared'
+import { FieldProblem, problemAria, stripProtocol, useSaveCheck } from './shared'
 import { NewCredentialForm } from './NewCredentialForm'
 import { CONTAINER_ROOT } from '../../../../shared/files'
 import { errorText } from '../../errorText'
@@ -140,7 +140,14 @@ function RepoModal({
     window.gurt.getCredentials().then((f) => setCredentials(f.credentials)).catch(() => {})
   }, [])
 
-  const valid = name.trim() && (local || url.trim())
+  // docs/design-forms.md: Save checks the two required fields; their messages
+  // show once it was tried.
+  const saveCheck = useSaveCheck()
+  const problemId = useId()
+  const nameProblem = name.trim() ? null : 'Enter a name'
+  const urlProblem = local || url.trim() ? null : 'Enter the repository URL'
+  const shownName = saveCheck.tried && nameProblem
+  const shownUrl = saveCheck.tried && urlProblem
   const draft: RepoConfig = {
     name: name.trim(),
     url: url.trim(),
@@ -164,6 +171,7 @@ function RepoModal({
             : `host credentials (ambient) — ${host}`
 
   const save = () =>
+    saveCheck.passes(nameProblem, urlProblem) &&
     during('save', async () => {
       setError('')
       const result = await saveRepo(window.gurt, ws, draft, editing ? 'update' : local ? 'create-local' : 'add')
@@ -193,7 +201,7 @@ function RepoModal({
 
   return (
     <Modal title={editing ? 'Edit repo' : 'New repo'} width={500} onClose={onClose} dismissible={!busy}>
-      <div className="modal-body env-modal" aria-busy={!!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy} ref={saveCheck.ref}>
         {!editing && (
           <div className="fld">
             <span className="seclabel">SOURCE</span>
@@ -216,15 +224,21 @@ function RepoModal({
           </div>
         )}
         <label className="fld">
-          <span className="seclabel">NAME</span>
+          <span className="fld-head">
+            <span className="seclabel">NAME</span>
+            <span className="fld-hint">required</span>
+          </span>
           <input
             className="input"
             autoFocus={!editing}
             placeholder="checkout-web"
+            aria-required
+            {...problemAria(shownName, `${problemId}-name`)}
             value={name}
             disabled={editing}
             onChange={(e) => setName(e.target.value)}
           />
+          <FieldProblem id={`${problemId}-name`} problem={shownName} />
         </label>
 
         {local ? (
@@ -245,14 +259,20 @@ function RepoModal({
           </div>
         ) : (
           <div className="fld">
-            <span className="seclabel" id={repoUrlLabelId}>REPOSITORY URL</span>
+            <div className="fld-head" id={repoUrlLabelId}>
+              <span className="seclabel">REPOSITORY URL</span>
+              <span className="fld-hint">required</span>
+            </div>
             <input
               aria-labelledby={repoUrlLabelId}
+              aria-required
+              {...problemAria(shownUrl, `${problemId}-url`)}
               className="input mono"
               placeholder="https://github.com/acme/checkout-web"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
+            <FieldProblem id={`${problemId}-url`} problem={shownUrl} />
             <div className="env-access">
               <span className="seclabel">REPO ACCESS</span>
               <div className="env-access-chips" ref={credRef}>
@@ -380,7 +400,7 @@ function RepoModal({
         <button className="btn" disabled={!!busy} onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" disabled={!valid || !!busy} onClick={run(save)}>
+        <button className="btn btn-primary" disabled={!!busy} onClick={run(save)}>
           {busy === 'save' ? 'Saving…' : 'Save'}
         </button>
       </div>

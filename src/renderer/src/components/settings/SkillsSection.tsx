@@ -11,6 +11,7 @@ import { Modal } from '../Modal'
 import { run } from '../../async'
 import { useBusy } from '../../hooks'
 import { errorText } from '../../errorText'
+import { FieldProblem, problemAria, useSaveCheck } from './shared'
 
 /**
  * The workspace's skill registry (docs/requirements-skills.md §7).
@@ -189,16 +190,16 @@ export function SkillModal({
   // Only once the document is the user's: an editor still fetching would
   // otherwise flash the template's mismatched name as an error.
   const docProblem = loaded && !nameProblem ? validateSkillDoc(clean, doc).error : undefined
-  const invalid = nameProblem ?? docProblem
-  // The problem is shown only while no action error stands in its place, and
-  // the field it is about points at it only then.
+  // docs/design-forms.md: an empty name is reported once Save was tried, in
+  // the editor's words; a name or document that is wrong shows as it is typed.
+  const check = useSaveCheck()
+  const shownName = clean ? nameProblem : check.tried && 'Enter a name'
+  // An emptied document is reported like an empty name: once Save was tried.
+  const shownDoc = doc.trim() ? docProblem : check.tried && loaded && 'Enter the SKILL.md document'
   const problemId = useId()
-  const problemFor = (problem: string | null | undefined) => ({
-    'aria-invalid': !!problem,
-    'aria-describedby': problem && !error ? problemId : undefined
-  })
 
   const save = () =>
+    check.passes(nameProblem, docProblem ?? (loaded && !doc.trim())) &&
     during('save', async () => {
       setError('')
       try {
@@ -243,13 +244,17 @@ export function SkillModal({
 
   return (
     <Modal title={editing ? 'Edit skill' : 'New skill'} width={620} onClose={onClose} dismissible={!busy}>
-      <div className="modal-body env-modal" aria-busy={!!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy} ref={check.ref}>
         <label className="fld">
-          <span className="seclabel">NAME</span>
+          <span className="fld-head">
+            <span className="seclabel">NAME</span>
+            <span className="fld-hint">required</span>
+          </span>
           <input
             className="input mono"
             placeholder="review-checklist"
-            {...problemFor(nameProblem)}
+            aria-required
+            {...problemAria(shownName, `${problemId}-name`)}
             value={name}
             // Immutable once saved: the name is the directory, and it is what
             // every session's selection stores.
@@ -263,6 +268,7 @@ export function SkillModal({
               setName(next)
             }}
           />
+          <FieldProblem id={`${problemId}-name`} problem={shownName} />
           <span className="fld-hint">
             {editing
               ? 'fixed — a session selects a skill by name; add a new one to rename'
@@ -271,16 +277,21 @@ export function SkillModal({
         </label>
 
         <div className="fld">
-          <span className="seclabel" id={skillDocLabelId}>SKILL.md</span>
+          <div className="fld-head" id={skillDocLabelId}>
+            <span className="seclabel">SKILL.md</span>
+            <span className="fld-hint">required</span>
+          </div>
           <textarea
             aria-labelledby={skillDocLabelId}
-            {...problemFor(docProblem)}
+            aria-required
+            {...problemAria(shownDoc, `${problemId}-doc`)}
             className="input mono snippet-input"
             rows={18}
             spellCheck={false}
             value={doc}
             onChange={(e) => setDoc(e.target.value)}
           />
+          <FieldProblem id={`${problemId}-doc`} problem={shownDoc} />
           <span className="fld-hint">
             YAML frontmatter (`name`, `description`) over the markdown body. The description is all
             the agent reads until it decides to open the body — write it as a trigger, not a title.
@@ -298,18 +309,12 @@ export function SkillModal({
           </div>
         )}
 
-        {/* The action error is announced; the validation message changes as
-            the name or the document is typed, so its field points at it. */}
-        {error ? (
+        {/* The action error is announced; a validation message sits under
+            its field, which points at it. */}
+        {error && (
           <div className="error" role="alert">
             {error}
           </div>
-        ) : (
-          invalid && (
-            <div className="error" id={problemId}>
-              {invalid}
-            </div>
-          )
         )}
       </div>
       <div className="modal-foot">
@@ -324,7 +329,7 @@ export function SkillModal({
         </button>
         <button
           className="btn btn-primary"
-          disabled={!!invalid || !loaded || !!busy}
+          disabled={!loaded || !!busy}
           onClick={run(save)}
         >
           {busy === 'save' ? 'Saving…' : 'Save'}
