@@ -393,18 +393,10 @@ test('next · without autoMerge a ready PR waits ready; blocked waits blocked; c
   s.call('changes-requested')
 })
 
-test('next · red → rerun → still red → fix(ci) → new source → commit → push (same PR)', () => {
+test('next · red → fix(ci) at once (no blind rerun, §16 R1) → new source → commit → push (same PR)', () => {
   const s = sim()
   s.source({ tree: 'T1' })
   shipFirst(s, ['mark:e1:1'])
-  s.poll({ checks: 'red', failed: [{ name: 'test', run: 7 }] })
-  s.run({ do: 'rerun' })
-  assert.deepEqual(s.fold().reruns, { 'k1.1': [7] })
-  // the red poll that asked for the rerun is not its result: wait for a poll after it
-  assert.equal(s.fold().facts, undefined)
-  s.expect({ do: 'wait', why: 'checks' }, 'no fix before the rerun is observed')
-  s.poll({ checks: 'pending' })
-  s.expect({ do: 'wait', why: 'checks' })
   s.poll({ checks: 'red', failed: [{ name: 'test', run: 7 }] })
   s.run({ do: 'fix', why: 'ci' })
   assert.equal(s.fold().attempts, 1)
@@ -422,17 +414,27 @@ test('next · red → rerun → still red → fix(ci) → new source → commit 
   assert.equal(s.fold().facts, undefined, 'the old head\'s poll is dropped at the push')
   s.expect({ do: 'wait', why: 'checks' }, 'same PR: no open-pr')
   s.poll({ checks: 'red', failed: [{ name: 'test', run: 8 }] })
-  s.run({ do: 'rerun' }) // a new head gets its own rerun
+  s.run({ do: 'fix', why: 'ci' }) // red again: another fix, never a rerun
 })
 
-test('next · a rerun that fails the same way: change-only polling still records it, and the fix follows', () => {
+test('next · a rerun you asked for that fails the same way: change-only polling still records it, and the fix follows', () => {
   const s = sim()
   s.source({ tree: 'T1' })
   shipFirst(s, ['mark:e1:1'])
   const red = { checks: 'red', failed: [{ name: 'test', run: 7 }] }
   assert.equal(s.observe(red), true)
   assert.equal(s.observe(red), false, 'unchanged facts are not journaled')
+  // §16 R1: the one rerun — your Retry after a ci fix the session answered without changes
+  s.run({ do: 'fix', why: 'ci' })
+  s.answer('no_changes')
+  s.call('fix-no-change')
+  s.you({ kind: 'command', cmd: 'retry' })
+  assert.equal(s.fold().rerunFor, 'k1.1')
   s.run({ do: 'rerun' })
+  assert.deepEqual(s.fold().reruns, { 'k1.1': [7] })
+  assert.equal(s.fold().rerunFor, undefined)
+  // the red poll that asked for the rerun is not its result: wait for a poll after it
+  s.expect({ do: 'wait', why: 'checks' }, 'no fix before the rerun is observed')
   // the rerun went pending and red again between two polls: the poll reads the same as before it
   assert.equal(s.observe(red), true, 'the first poll after a rerun is always journaled')
   s.run({ do: 'fix', why: 'ci' })
@@ -578,15 +580,11 @@ test('next · fix-limit: fixes count per delivery; retry gives a new budget', ()
   s.source({ tree: 'T1' })
   shipFirst(s, ['mark:e1:1'], config)
   s.poll({ checks: 'red' })
-  s.run({ do: 'rerun' })
-  s.poll({ checks: 'red' })
   s.run({ do: 'fix', why: 'ci' })
   s.answer('changes')
   s.source({ base: 'T1', tree: 'T2' })
   s.run({ do: 'commit', chain: ['mark:e1:2'], config })
   s.run({ do: 'push' })
-  s.poll({ checks: 'red' })
-  s.run({ do: 'rerun' })
   s.poll({ checks: 'red' })
   s.call('fix-limit')
   s.you({ kind: 'command', cmd: 'retry' })
@@ -606,8 +604,6 @@ test('next · fix-no-change: called until a source or your command', () => {
   s.source({ tree: 'T1' })
   shipFirst(s, ['mark:e1:1'])
   s.poll({ checks: 'red' })
-  s.run({ do: 'rerun' })
-  s.poll({ checks: 'red' })
   s.run({ do: 'fix', why: 'ci' })
   s.answer('no_changes')
   assert.equal(s.fold().fixes[0].answer, 'no_changes')
@@ -622,13 +618,75 @@ test('next · fix-no-change: called until a source or your command', () => {
   t.source({ tree: 'T1' })
   shipFirst(t, ['mark:e1:1'])
   t.poll({ checks: 'red' })
-  t.run({ do: 'rerun' })
-  t.poll({ checks: 'red' })
   t.run({ do: 'fix', why: 'ci' })
   t.answer('blocked')
   t.call('fix-no-change')
   t.you({ kind: 'command', cmd: 'resume' })
   t.run({ do: 'fix', why: 'ci' })
+})
+
+test('§16 R1: a rerun you asked for that the forge refuses goes to you once, never into another rerun', () => {
+  const s = sim()
+  s.source({ tree: 'T1' })
+  shipFirst(s, ['mark:e1:1'])
+  s.poll({ checks: 'red', failed: [{ name: 'test', run: 7 }] })
+  s.run({ do: 'fix', why: 'ci' })
+  s.answer('no_changes')
+  s.call('fix-no-change')
+  s.you({ kind: 'command', cmd: 'retry' })
+  s.run({ do: 'rerun' }, { fail: 'forge' })
+  assert.equal(s.fold().rerunFor, 'k1.1', 'a backoff retry of the rerun may still come')
+  s.engineCall('forge-failed')
+  assert.equal(s.fold().rerunFor, undefined, 'the call ends it')
+  // you reran it on the forge and Resume: red again is a fix, not a rerun
+  s.you({ kind: 'command', cmd: 'resume' })
+  s.run({ do: 'fix', why: 'ci' })
+})
+
+test('§16 R2: a new source answers forge-failed, git-failed and ci-timeout; not external', () => {
+  for (const why of ['forge-failed', 'git-failed', 'ci-timeout']) {
+    const s = sim()
+    s.source({ tree: 'T1' })
+    shipFirst(s, ['mark:e1:1'])
+    s.engineCall(why)
+    s.facts.tree = 'T2'
+    s.source({ base: 'T1', tree: 'T2' })
+    assert.equal(s.fold().called, undefined, why)
+    s.run({ do: 'commit', chain: ['mark:e1:2'], config: CFG })
+  }
+  const s = sim()
+  s.source({ tree: 'T1' })
+  shipFirst(s, ['mark:e1:1'])
+  s.engineCall('external')
+  s.source({ base: 'T1', tree: 'T2' })
+  assert.equal(s.fold().called?.why, 'external')
+})
+
+test('§16 R5: Merge lets a ready delivery through the queue; new content takes it back; a clean adopt stays marked', () => {
+  const s = sim({ configs: { e1: cfg({ autoMerge: false }) } })
+  const config = { ...CFG, autoMerge: false }
+  s.source({ tree: 'T1' })
+  shipFirst(s, ['mark:e1:1'], config)
+  s.poll({ checks: 'green', mergeable: 'clean' })
+  s.expect({ do: 'wait', why: 'ready' })
+  s.you({ kind: 'command', cmd: 'merge' })
+  assert.equal(s.fold().mergeAsked, true)
+  s.facts.queueHead = false
+  s.expect({ do: 'wait', why: 'queue' })
+  s.facts.queueHead = true
+  s.expect({ do: 'merge' })
+
+  // an adopt of tip merged with the default branch only (Update from main) is not unmarked
+  const t = sim()
+  t.source({ tree: 'T1' })
+  shipFirst(t, ['mark:e1:1'])
+  t.you({ kind: 'command', cmd: 'adopt', adopt: { commit: 'h2', tree: 'TM' }, clean: true })
+  assert.equal(t.fold().unmarked, false)
+  const u = sim()
+  u.source({ tree: 'T1' })
+  shipFirst(u, ['mark:e1:1'])
+  u.you({ kind: 'command', cmd: 'adopt', adopt: { commit: 'h2', tree: 'TX' } })
+  assert.equal(u.fold().unmarked, true)
 })
 
 test('next · ci-timeout: pending 2 h after the last push calls; retry restarts the clock', () => {

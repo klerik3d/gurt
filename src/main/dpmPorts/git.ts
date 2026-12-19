@@ -394,12 +394,14 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         requireBranch(iso, task)
         const target = await commitOf(git, commitish(to, 'resetSoft'))
         const headTree = iso.head.sha ? await treeOfCommit(git, iso.head.sha) : await emptyTree(git)
-        if (headTree !== (await treeOfCommit(git, target))) return 'tree-differs'
-        // The index is the commit's tree; changes not yet committed stay in the work tree, unstaged.
+        const kept = headTree !== (await treeOfCommit(git, target))
+        // The index is the commit's tree; changes not yet committed stay in the work tree, unstaged. With another
+        // tree at HEAD (§16 R4: merged on the forge with other content, or work after the merge) the same holds:
+        // the working tree is untouched, so nothing is lost, and what differs reads as undelivered changes.
         await git(['read-tree', target])
         await git(['update-index', '-q', '--refresh'], { ...withTree, okCodes: [0, 1] })
         await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
-        return 'ok'
+        return kept ? 'kept' : 'ok'
       })
     },
 

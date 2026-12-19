@@ -55,7 +55,7 @@ const CALL_LABEL: Record<CallReason, string> = {
 
 /** `call` — «delivery needs you · no commit text»; `text` = the reason in full. */
 function called(state: DeliveryState, e: EntryOf<'call'>): Line {
-  const text = `${callText(e.why, state)}${e.detail ? ` — ${e.detail}` : ''}`
+  const text = callText(e.why, state, e.detail)
   return { ...head(state, e.seq), kind: 'called', label: `delivery needs you · ${CALL_LABEL[e.why]}`, text }
 }
 
