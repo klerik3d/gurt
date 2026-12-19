@@ -52,9 +52,12 @@ function field(html, marker) {
   return tags[0]
 }
 
-/** Asserts `tag` is invalid and described by an .error whose text matches `message`. */
-function describedBy(html, tag, message) {
+/** Asserts `tag` is invalid and described by an .error whose text matches
+ *  `message`. A failed Save focuses the first `data-problem` field, so a
+ *  problem that blocks Save carries it (`blocks`). */
+function describedBy(html, tag, message, { blocks = true } = {}) {
   assert.match(tag, /aria-invalid="true"/)
+  if (blocks) assert.match(tag, /data-problem=""/, 'a Save-blocking problem is a focus target')
   const id = tag.match(/aria-describedby="([^"]+)"/)?.[1]
   assert.ok(id, `aria-describedby on ${tag}`)
   const el = html.match(new RegExp(`<(div|span) class="error" id="${id}"[^>]*>([^<]*)<`))
@@ -82,11 +85,53 @@ test('every action error in the settings editors is announced', () => {
   }
 })
 
-test('environment: an empty image marks the image input', () => {
-  const html = render(EnvModal, { repos: [] })
-  const image = field(html, /placeholder="node:22-trixie"/)
-  describedBy(html, image, /an image or a Dockerfile is required/)
-  othersValid(html, image)
+// docs/design-forms.md: Save stays enabled and checks on click. An empty
+// required field is reported only after that click, so a new editor opens
+// clean; the required fields say so up front.
+
+/** The editor's Save button. */
+const saveButton = (html) => {
+  const tags = html.match(/<button\b[^>]*>Save<\/button>/g) ?? []
+  assert.equal(tags.length, 1, 'one Save button')
+  return tags[0]
+}
+
+test('a new editor opens with no message and Save enabled', () => {
+  const editors = [
+    ['environment', render(EnvModal, { repos: [] })],
+    ['skill', render(SkillModal, { taken: [] })],
+    ...['http', 'npm', 'command'].map((kind) => [`mcp ${kind}`, render(McpServerModal, { taken: [], initialKind: kind })])
+  ]
+  for (const [name, html] of editors) {
+    assert.doesNotMatch(html, /aria-invalid="true"/, name)
+    assert.doesNotMatch(html, /class="error"/, name)
+    assert.doesNotMatch(saveButton(html), /disabled/, name)
+  }
+})
+
+test('required fields are marked before Save', () => {
+  const env = render(EnvModal, { repos: [] })
+  assert.match(field(env, /placeholder="web-app"/), /aria-required="true"/)
+  assert.match(field(env, /placeholder="node:22-trixie"/), /aria-required="true"/)
+  assert.doesNotMatch(field(env, /placeholder="KEY=VALUE"/), /aria-required/)
+  const skill = render(SkillModal, { taken: [] })
+  assert.match(field(skill, /placeholder="review-checklist"/), /aria-required="true"/)
+  assert.match(field(skill, /snippet-input/), /aria-required="true"/)
+  const mcp = render(McpServerModal, { taken: [], initialKind: 'npm' })
+  assert.match(field(mcp, /placeholder="linear"/), /aria-required="true"/)
+  assert.match(field(mcp, /placeholder="kubernetes-mcp-server"/), /aria-required="true"/)
+  assert.doesNotMatch(field(mcp, /placeholder="latest"/), /aria-required/)
+  for (const html of [env, skill, mcp]) assert.match(html, /<span class="fld-hint">required<\/span>/)
+})
+
+test('no editor disables Save (or Test) on what is in the form', () => {
+  const files = ['EnvironmentsSection', 'ReposSection', 'McpServersSection', 'SkillsSection', 'CredentialsSection', 'ClientsSection']
+  for (const name of files) {
+    const src = fs.readFileSync(path.join(SETTINGS, `${name}.tsx`), 'utf8')
+    assert.doesNotMatch(src, /disabled=\{[^}]*(valid|invalid|Problem|credError)/, name)
+    assert.doesNotMatch(src, /'[^']*must not be empty'/, name)
+    assert.match(src, /aria-required/, `${name} marks its required fields`)
+  }
 })
 
 test('environment: a bad env key marks the environment editor', () => {
@@ -107,9 +152,11 @@ test('environment: the reported context error marks the context input even with 
 })
 
 test('skill: a name problem marks the name input, not the document', () => {
-  const html = render(SkillModal, { taken: [] })
+  // A name that is there but wrong shows as it is; only an empty one waits
+  // for Save.
+  const html = render(SkillModal, { taken: [], initial: { name: 'Bad Name', files: [] } })
   const name = field(html, /placeholder="review-checklist"/)
-  describedBy(html, name, /a skill needs a name/)
+  describedBy(html, name, /is not a valid skill name/)
   othersValid(html, name)
 })
 
@@ -146,7 +193,9 @@ test('mcp: a bad env variable name marks its own row', () => {
     onRemove() {}
   })
   const name = field(html, /aria-label="Environment variable name"/)
-  describedBy(html, name, /1BAD is not an environment variable name/)
+  // The row's own name check, rendered without the modal: not the modal's
+  // Save check, so not a focus target of it.
+  describedBy(html, name, /1BAD is not an environment variable name/, { blocks: false })
   othersValid(html, name)
 })
 

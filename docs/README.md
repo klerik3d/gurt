@@ -26,6 +26,9 @@ The current documentation:
 - [design-contrast.md](design-contrast.md) — text contrast: WCAG AA (4.5:1)
   for text tokens on every surface, no opacity on text rows. Option A
   (lifted `--faint`) applied; checked by `scripts/design-contrast.test.mjs`.
+- [design-forms.md](design-forms.md) — **proposal, not yet agreed**: the
+  Settings editors keep Save enabled, check on click, put each message under
+  its field and mark required fields.
 
 Everything else here is the historical specs and design notes (work orders)
 Gurt was built from. When one of them says "read `README.md` first", it means

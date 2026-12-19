@@ -43,6 +43,7 @@ import { Icon, InfoDot } from '../icons'
 import { Modal } from '../Modal'
 import { run } from '../../async'
 import { errorText } from '../../errorText'
+import { FieldProblem, problemAria, useSaveCheck } from './shared'
 
 // ---- MCP servers (docs/requirements-mcp-proxy.md §3, §11 ·
 //      docs/requirements-mcp-stdio.md §3, §5, §8.2) ----
@@ -234,10 +235,11 @@ export type McpField =
   | `${'header' | 'env'}-${'name' | 'value'}-${number}`
 
 /** Which half of a header or env row the modal's validation message is
- *  about, and that message's id. */
+ *  about, the message, and its id. */
 interface McpRowProblem {
   part: 'name' | 'value'
   id: string
+  message: string
 }
 
 /**
@@ -299,6 +301,7 @@ export function McpValueRowEditor({
           aria-describedby={
             badName ? badNameId : problem?.part === 'name' ? problem.id : undefined
           }
+          data-problem={problem?.part === 'name' ? '' : undefined}
           className="input mono"
           placeholder={kind === 'env' ? 'KUBECONFIG' : 'X-Workspace'}
           value={name}
@@ -310,6 +313,7 @@ export function McpValueRowEditor({
               aria-label={kind === 'env' ? 'Environment variable prefix' : 'Header prefix'}
               aria-invalid={problem?.part === 'value'}
               aria-describedby={problem?.part === 'value' ? problem.id : undefined}
+              data-problem={problem?.part === 'value' ? '' : undefined}
               className="input mono mcp-prefix"
               placeholder="prefix"
               title="Sent in front of the secret, verbatim — “Bearer ” for most Authorization headers"
@@ -347,6 +351,7 @@ export function McpValueRowEditor({
             aria-label={kind === 'env' ? 'Environment variable value' : 'Header value'}
             aria-invalid={problem?.part === 'value'}
             aria-describedby={problem?.part === 'value' ? problem.id : undefined}
+              data-problem={problem?.part === 'value' ? '' : undefined}
             ref={focus.target('value')}
             className="input mono"
             placeholder="value"
@@ -395,6 +400,10 @@ export function McpValueRowEditor({
         <span className="error" id={badNameId}>
           {name.trim()} is not an environment variable name
         </span>
+      )}
+      {/* The row's own name check above already says it. */}
+      {!(badName && problem?.part === 'name') && (
+        <FieldProblem id={problem?.id ?? ''} problem={problem?.message} />
       )}
       {lift && (
         <span className="mcp-local-note">
@@ -530,6 +539,7 @@ export function McpServerModal({
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const [busy, during] = useBusy<'save' | 'delete'>()
+  const check = useSaveCheck()
   /** Credential id of the browser sign-in in flight, if any (§4: one pending
    *  attempt per entry). */
   const [signing, setSigning] = useState<string | null>(null)
@@ -858,6 +868,7 @@ export function McpServerModal({
   // before the entry is saved, so a second Save started meanwhile would mint
   // a second set that nothing links.
   const save = () =>
+    check.passes(invalid, credError) &&
     during('save', async () => {
       setError('')
       try {
@@ -886,6 +897,7 @@ export function McpServerModal({
    * "I ran it" (§2).
    */
   const probe = async () => {
+    if (!check.passes(invalid, credError)) return
     setError('')
     setNote('')
     setProbing(true)
@@ -934,14 +946,25 @@ export function McpServerModal({
     })
   }
 
-  const filledIn = id.trim() || url.trim() || pkg.trim() || command.trim()
-  // The single input the validation message is about: it carries
-  // aria-invalid and points at the message.
-  const invalidId = useId()
-  const invalidField =
-    !invalid || error || !filledIn
-      ? null
-      : mcpProblemField(
+  // docs/design-forms.md. The required fields are the editor's own check: an
+  // empty one is reported once Save (or Test) was tried, in the editor's
+  // words. The validator's message goes under the field it is about as it is
+  // typed — unless that field is an empty required one, reported as above.
+  const mainField: McpField = kind === 'http' ? 'url' : kind === 'npm' ? 'package' : 'command'
+  const required: Partial<Record<McpField, string>> = {
+    ...(id.trim() ? {} : { id: 'Enter an ID' }),
+    ...((kind === 'http' ? url : kind === 'npm' ? pkg : command).trim()
+      ? {}
+      : {
+          [mainField]:
+            kind === 'http' ? 'Enter the endpoint URL' : kind === 'npm' ? 'Enter a package' : 'Enter a command'
+        })
+  }
+  const problemId = useId()
+  const pid = (field: McpField) => `${problemId}-${field}`
+  const invalidField = !invalid
+    ? null
+    : mcpProblemField(
           {
             kind,
             id,
@@ -956,16 +979,23 @@ export function McpServerModal({
           },
           taken
         )
-  const invalidAria = (field: McpField) => ({
-    'aria-invalid': invalidField === field,
-    'aria-describedby': invalidField === field ? invalidId : undefined
-  })
-  const rowProblem = (k: 'header' | 'env', i: number): McpRowProblem | undefined =>
-    invalidField === `${k}-name-${i}`
-      ? { part: 'name', id: invalidId }
-      : invalidField === `${k}-value-${i}`
-        ? { part: 'value', id: invalidId }
-        : undefined
+  const shownFor = (field: McpField): string | null => {
+    const empty = required[field]
+    if (empty) return check.tried ? empty : null
+    return invalidField === field ? invalid : null
+  }
+  // A validator problem no field owns, once Save was tried.
+  const formProblem = check.tried && invalidField === null && invalid
+  const invalidAria = (field: McpField) => problemAria(shownFor(field), pid(field))
+  const fieldProblem = (field: McpField) => <FieldProblem id={pid(field)} problem={shownFor(field)} />
+  const rowProblem = (k: 'header' | 'env', i: number): McpRowProblem | undefined => {
+    for (const part of ['name', 'value'] as const) {
+      const field: McpField = `${k}-${part}-${i}`
+      const message = shownFor(field)
+      if (message) return { part, id: pid(field), message }
+    }
+    return undefined
+  }
 
   return (
     <Modal
@@ -974,7 +1004,7 @@ export function McpServerModal({
       onClose={run(cancelEditor)}
       dismissible={!busy}
     >
-      <div className="modal-body env-modal" aria-busy={!!busy}>
+      <div className="modal-body env-modal" aria-busy={!!busy} ref={check.ref}>
         <div className="fld">
           <span className="seclabel">TRANSPORT</span>
           <div className="seg">
@@ -1045,16 +1075,21 @@ export function McpServerModal({
 
         <div className="cred-grid">
           <label className="fld">
-            <span className="seclabel">ID</span>
+            <span className="fld-head">
+              <span className="seclabel">ID</span>
+              <span className="fld-hint">required</span>
+            </span>
             <input
               className="input mono"
               autoFocus={!editing}
               placeholder="linear"
+              aria-required
               {...invalidAria('id')}
               value={id}
               disabled={editing}
               onChange={(e) => setId(e.target.value)}
             />
+            {fieldProblem('id')}
           </label>
           <label className="fld">
             <span className="seclabel">NAME (OPTIONAL)</span>
@@ -1071,16 +1106,19 @@ export function McpServerModal({
           <div className="fld">
             <span className="seclabel-row">
               <span className="seclabel" id={endpointLabelId}>ENDPOINT URL</span>
+              <span className="fld-hint">required</span>
               <InfoDot text="A remote http(s) endpoint the session proxy calls — nothing runs on this machine." />
             </span>
             <input
               aria-labelledby={endpointLabelId}
+              aria-required
               {...invalidAria('url')}
               className="input mono"
               placeholder="https://mcp.example.com/mcp"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
+            {fieldProblem('url')}
           </div>
         )}
 
@@ -1089,6 +1127,7 @@ export function McpServerModal({
             <label className="fld">
               <span className="seclabel-row">
                 <span className="seclabel">PACKAGE</span>
+                <span className="fld-hint">required</span>
                 <InfoDot
                   text={`Installed once under ~/.gurt/mcp/${id.trim() || '<id>'} and pinned to what it resolved to — a version or dist-tag here, never name@version in the package field.`}
                 />
@@ -1096,10 +1135,12 @@ export function McpServerModal({
               <input
                 className="input mono"
                 placeholder="kubernetes-mcp-server"
+                aria-required
                 {...invalidAria('package')}
                 value={pkg}
                 onChange={(e) => setPkg(e.target.value)}
               />
+              {fieldProblem('package')}
             </label>
             <label className="fld cred-type">
               <span className="seclabel">VERSION</span>
@@ -1110,6 +1151,7 @@ export function McpServerModal({
                 value={version}
                 onChange={(e) => setVersion(e.target.value)}
               />
+              {fieldProblem('version')}
             </label>
           </div>
         )}
@@ -1119,15 +1161,18 @@ export function McpServerModal({
             <label className="fld">
               <span className="seclabel-row">
                 <span className="seclabel">COMMAND</span>
+                <span className="fld-hint">required</span>
                 <InfoDot text="A name is resolved against your PATH when this is saved, so a missing tool is an error here rather than an hour later; an absolute path is used as given." />
               </span>
               <input
                 className="input mono"
                 placeholder="uvx"
+                aria-required
                 {...invalidAria('command')}
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
               />
+              {fieldProblem('command')}
             </label>
             <label className="fld cred-type">
               <span className="seclabel">WORKING DIR</span>
@@ -1157,6 +1202,7 @@ export function McpServerModal({
               value={argsText}
               onChange={(e) => setArgsText(e.target.value)}
             />
+            {fieldProblem('args')}
           </div>
         )}
 
@@ -1246,7 +1292,12 @@ export function McpServerModal({
         {Object.keys(pending).some((pid) => mcpCredentialIds(entry).includes(pid)) && (
           <InfoDot text="New credentials are saved to the credential store on Save, not to workspace.json." />
         )}
-        {credError && <div className="error">⚠ {credError}</div>}
+        {/* A failed Save or Test focuses it: it is about the form, not one field. */}
+        {credError && (
+          <div className="error" tabIndex={-1} data-form-problem>
+            ⚠ {credError}
+          </div>
+        )}
 
         {/* Idle shows nothing: the probe has a button, and a form that
             volunteered a verdict it did not earn would read as one. */}
@@ -1262,19 +1313,17 @@ export function McpServerModal({
           probed?.key === probeKey && <McpProbeReport result={probed.result} />
         )}
         {note && <div className="fld-hint">{note}</div>}
-        {/* The action error is announced; the validation message under it
-            changes as the form is typed in, so it is only shown. */}
-        {error ? (
+        {formProblem && (
+          <div className="error" tabIndex={-1} data-form-problem>
+            {formProblem}
+          </div>
+        )}
+        {/* The action error is announced; a validation message sits under its
+            field, which points at it. */}
+        {error && (
           <div className="error" role="alert">
             {error}
           </div>
-        ) : (
-          !!invalid &&
-          !!filledIn && (
-            <div className="error" id={invalidId}>
-              {invalid}
-            </div>
-          )
         )}
       </div>
       <div className="modal-foot">
@@ -1299,7 +1348,7 @@ export function McpServerModal({
               ? 'Start this server on your machine now, do the MCP handshake, list its tools and stop it again'
               : 'Do the MCP handshake against this endpoint, with the headers a session would send'
           }
-          disabled={probing || !!invalid || !!credError}
+          disabled={probing}
           onClick={run(probe)}
         >
           {probing ? 'Testing…' : 'Test'}
@@ -1310,7 +1359,7 @@ export function McpServerModal({
         </button>
         <button
           className="btn btn-primary"
-          disabled={!!invalid || !!credError || !!busy}
+          disabled={!!busy}
           onClick={run(save)}
         >
           {busy === 'save' ? 'Saving…' : 'Save'}
