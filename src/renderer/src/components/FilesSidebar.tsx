@@ -16,6 +16,7 @@ import { ScopeFilter, ScopeFocusToggle, ScopeSort } from './ScopeControls'
 import { useScopeAnchor } from '../scopeAnchor'
 import { ScopeRow } from './ScopeRow'
 import type { ScopeStatus } from '../scopeStatus'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 import { confirmDialog } from '../dialog'
 import type { FilesController } from '../useFiles'
@@ -279,12 +280,12 @@ export function FilesSidebar({ controller, tree, collapsed, setCollapse, scopeSt
       {!!tasks.length && !visibleTasks.length && <div className="sb-empty" style={{ '--level': 0 } as CSSProperties}>No matching scopes</div>}
     </div>
     {menu && <RowContextMenu x={menu.x} y={menu.y} onClose={() => { if (!busy) setMenu(null) }}>
-      {renaming ? <form onSubmit={(event) => { event.preventDefault(); void action('rename') }}><input aria-label="New file name" className="sb-rename" autoFocus value={rename} onChange={(event) => setRename(event.target.value)} /><button className="menu-item" disabled={busy || !rename.trim()} type="submit">Rename</button></form> : <button className="menu-item" disabled={busy || !menu.row.path.includes('/')} onClick={() => setRenaming(true)}>Rename</button>}
-      <button className="menu-item" disabled={busy} onClick={() => { void action('copy') }}>Copy</button>
-      <button className="menu-item" disabled={busy} onClick={() => { void action('paste') }}>Paste</button>
-      <button className="menu-item" disabled={busy} onClick={() => { void action('relative') }}>Copy path from repository root</button>
-      <button className="menu-item" disabled={busy} onClick={() => { void action('absolute') }}>Copy absolute path</button>
-      <button className="menu-item danger" disabled={busy || !menu.row.path.includes('/')} onClick={() => { void action('delete') }}>Delete</button>
+      {renaming ? <form onSubmit={(event) => { event.preventDefault(); void action('rename') }}><input aria-label="New file name" className="sb-rename" autoFocus value={rename} onChange={(event) => setRename(event.target.value)} /><button role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy || !rename.trim()} type="submit">Rename</button></form> : <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy || !menu.row.path.includes('/')} onClick={() => setRenaming(true)}>Rename</button>}
+      <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy} onClick={() => { void action('copy') }}>Copy</button>
+      <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy} onClick={() => { void action('paste') }}>Paste</button>
+      <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy} onClick={() => { void action('relative') }}>Copy path from repository root</button>
+      <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={busy} onClick={() => { void action('absolute') }}>Copy absolute path</button>
+      <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item danger" disabled={busy || !menu.row.path.includes('/')} onClick={() => { void action('delete') }}>Delete</button>
       {actionError && <div className="sb-empty error" style={{ '--level': 0 } as CSSProperties} role="alert">{actionError}</div>}
     </RowContextMenu>}
   </aside>

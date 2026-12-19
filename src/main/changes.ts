@@ -541,15 +541,26 @@ export async function push(
 ): Promise<void> {
   const dir = cloneDir(ws, task, repo)
   const access = await hostGitAccessForRepo(ws, repo)
-  await serialized(dir, () =>
-    git(dir, access, [
-      'push', '-u',
-      ...(options.forceWithLease === true ? ['--force-with-lease'] : []),
-      ...(options.followTags === true ? ['--follow-tags'] : []),
-      ...(options.noVerify === true ? ['--no-verify'] : []),
-      'origin', branchFor(task)
-    ], { timeoutMs: PUSH_TIMEOUT_MS })
-  )
+  await serialized(dir, async () => {
+    try {
+      await git(dir, access, [
+        'push', '-u',
+        ...(options.forceWithLease === true ? ['--force-with-lease'] : []),
+        ...(options.followTags === true ? ['--follow-tags'] : []),
+        ...(options.noVerify === true ? ['--no-verify'] : []),
+        'origin', branchFor(task)
+      ], { timeoutMs: PUSH_TIMEOUT_MS })
+    } catch (e) {
+      // docs/requirements-delivery.md §16 R7: git's hint, said as what happened and what to do.
+      if (/non-fast-forward|fetch first|tip of your current branch is behind|\[rejected\]/i.test(String(e)))
+        throw new Error(
+          `The remote branch ${branchFor(task)} has commits this clone does not have (pushed from elsewhere: a delivery, the forge, another clone). ` +
+          'Push with "force with lease" to replace them with this clone\'s history, or look at the PR first.',
+          { cause: e }
+        )
+      throw e
+    }
+  })
 }
 
 /**

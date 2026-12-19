@@ -7,6 +7,7 @@ import {
   type FileNavigationResult
 } from '../../../shared/files'
 import { isDirty, type FilesController } from '../useFiles'
+import { keepFocus } from '../hooks'
 import { RowContextMenu } from './RowContextMenu'
 import { Icon } from './icons'
 import { bindingLabel } from '../../../shared/hotkeys'
@@ -130,11 +131,11 @@ export function FilesPane({ controller, scope, visible }: {
         </Suspense>}
       </div>}
       {menu && tab && <RowContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
-        <button className="menu-item" disabled={tab.loading || tab.saving || !isDirty(tab)} onClick={() => { setMenu(null); void save(activeKey) }}>Save · {shortcut('KeyS')}</button>
-        <button className="menu-item" disabled={tab.loading || tab.saving} onClick={() => { setMenu(null); void reload(activeKey) }}>Reload · {bindingLabel({ code: 'KeyR', mod: true, shift: true, alt: false })}</button>
-        <button className="menu-item" disabled={!tab.version || !!tab.image || !/\.[cm]?[jt]sx?$/i.test(tab.file.path)} onClick={() => { setMenu(null); navigate('definition') }}>Go to definition · F12</button>
-        <button className="menu-item" disabled={!tab.version || !!tab.image} onClick={() => { setMenu(null); navigate('references') }}>Find references · Shift+F12</button>
-        <button className="menu-item" onClick={() => { setMenu(null); void close(activeKey) }}>Close · {shortcut('KeyW')}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={tab.loading || tab.saving || !isDirty(tab)} onClick={() => { setMenu(null); void save(activeKey) }}>Save · {shortcut('KeyS')}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={tab.loading || tab.saving} onClick={() => { setMenu(null); void reload(activeKey) }}>Reload · {bindingLabel({ code: 'KeyR', mod: true, shift: true, alt: false })}</button>
+        <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={!tab.version || !!tab.image || !/\.[cm]?[jt]sx?$/i.test(tab.file.path)} onClick={() => { setMenu(null); navigate('definition') }}>Go to definition · F12</button>
+        <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" disabled={!tab.version || !!tab.image} onClick={() => { setMenu(null); navigate('references') }}>Find references · Shift+F12</button>
+        <button type="button" role="menuitem" tabIndex={-1} onMouseDown={keepFocus} className="menu-item" onClick={() => { setMenu(null); void close(activeKey) }}>Close · {shortcut('KeyW')}</button>
       </RowContextMenu>}
       {navigation && <div className="file-navigation" aria-label="Code navigation results">
         <div className="file-navigation-head"><strong>{navigation.kind === 'definition' ? 'Definitions' : navigation.result?.semantic === false ? 'Word matches' : 'References'}</strong>

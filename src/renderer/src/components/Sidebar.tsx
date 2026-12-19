@@ -24,7 +24,7 @@ import type { Selection } from '../App'
 import { bindingLabel } from '../../../shared/hotkeys'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { useHotkeys } from '../useHotkeys'
-import { useOutsideClose } from '../hooks'
+import { keepFocus, useOutsideClose } from '../hooks'
 import { alertDialog, confirmDialog } from '../dialog'
 import { showToast } from '../toast'
 import { errorText } from '../errorText'
@@ -296,123 +296,159 @@ export function Sidebar({
         ? tasks.flatMap((t) => t.sessions).find((s) => s.id === row.id && s.state !== 'draft')
         : undefined
     return (
-      <RowContextMenu x={menu.x} y={menu.y} onClose={close}>
+      <RowContextMenu x={menu.x} y={menu.y} onClose={close} returnTo={() => treeRef.current}>
         {row.kind === 'task' ? (
           <>
-            <div
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 onNewSession(row.ws, row.task)
               }}
             >
               <Icon name="message" size={13} className="faint" />
               <span>New session</span>
-            </div>
-            <div className="menu-sep" />
-            <div
+            </button>
+            <div className="menu-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 fire(() => window.gurt.taskOpenTerminal(row.ws, row.task))
               }}
             >
               <Icon name="terminal" size={13} className="faint" />
               <span>Open in Terminal</span>
-            </div>
-            <div
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 fire(() => window.gurt.taskCopyPath(row.ws, row.task))
               }}
             >
               <Icon name="copy" size={13} className="faint" />
               <span>Copy path</span>
-            </div>
-            <div className="menu-item" onMouseDown={(e) => {
-              e.preventDefault()
-              close()
-              fire(() => window.gurt.archiveTask(row.ws, row.task))
-            }}>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="menu-item"
+              onMouseDown={keepFocus}
+              onClick={() => {
+                close()
+                fire(() => window.gurt.archiveTask(row.ws, row.task))
+              }}
+            >
               <Icon name="archive" size={13} className="faint" />
               <span>Archive scope</span>
-            </div>
-            <div className="menu-sep" />
-            <div
+            </button>
+            <div className="menu-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item danger"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 fire(() => deleteTask(row.task))
               }}
             >
               <Icon name="trash" size={13} className="faint" />
               <span>Delete scope</span>
-            </div>
+            </button>
           </>
         ) : (
           <>
-            <div
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 void duplicateSession(row.id, (copy) => onSelectSession(copy.id))
               }}
             >
               <Icon name="copy" size={13} className="faint" />
               <span>Duplicate</span>
-            </div>
+            </button>
             {launched && (
-              <div
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
                 className="menu-item"
-                onMouseDown={(e) => {
-                  e.preventDefault()
+                onMouseDown={keepFocus}
+                onClick={() => {
                   close()
                   void recreateSession(launched, (draft) => onSelectSession(draft.id))
                 }}
               >
                 <Icon name="history" size={13} className="faint" />
                 <span>Recreate…</span>
-              </div>
+              </button>
             )}
             {readSession && (
-              <div
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
                 className="menu-item"
-                onMouseDown={(e) => {
-                  e.preventDefault()
+                onMouseDown={keepFocus}
+                onClick={() => {
                   close()
                   markUnread(row.id)
                 }}
               >
                 <Icon name="eye" size={13} className="faint" />
                 <span>Mark unread</span>
-              </div>
+              </button>
             )}
-            <div className="menu-item" onMouseDown={(e) => {
-              e.preventDefault()
-              close()
-              fire(() => window.gurt.archiveSession(row.id))
-            }}>
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="menu-item"
+              onMouseDown={keepFocus}
+              onClick={() => {
+                close()
+                fire(() => window.gurt.archiveSession(row.id))
+              }}
+            >
               <Icon name="archive" size={13} className="faint" />
               <span>Archive session</span>
-            </div>
-            <div className="menu-sep" />
-            <div
+            </button>
+            <div className="menu-sep" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
               className="menu-item danger"
-              onMouseDown={(e) => {
-                e.preventDefault()
+              onMouseDown={keepFocus}
+              onClick={() => {
                 close()
                 fire(() => deleteRow(row.id))
               }}
             >
               <Icon name="trash" size={13} className="faint" />
               <span>Delete session</span>
-            </div>
+            </button>
           </>
         )}
       </RowContextMenu>

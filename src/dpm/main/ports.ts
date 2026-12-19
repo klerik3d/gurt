@@ -5,7 +5,7 @@
 // here. From RPM it takes only types of src/rpm/core.
 //
 // `ws`, `task` and `repo` are the same strings everywhere.
-import type { ReviewMark, SettledTurn } from '../../rpm/core'
+import type { ReviewMark, RunStatus, SettledTurn } from '../../rpm/core'
 import type { SessionRole } from '../../shared/types'
 import type { CommitTree, DpmChatLine, DpmNotifyKind, Method, PrFacts } from '../core'
 
@@ -28,6 +28,8 @@ export interface RpmPort {
   enabled(executor: string): boolean
   /** `Rpm.owns`: a live run (writers are executors only). */
   live(executor: string): boolean
+  /** §16 R7: the executor's last run's status (`Rpm.overview`), for the texts; undefined with no run. */
+  status?(executor: string): RunStatus | undefined
   /** RPM's next run on the turn started by the message `key` reviews from these commits (§5.4). Resolves once it is
    *  durable: call it before `send`, so a restart in between keeps it (T7). */
   setBaseOverride(executor: string, key: string, base: { repo: string; commit: string }[]): Promise<void>
@@ -129,7 +131,10 @@ export interface GitPort {
   /** Under a hold: branch ref, index and working tree from the clone's HEAD to `to` (§8). `to` must already be in
    *  the clone's objects (`fetchBranch`, or a local `mergeTree` commit); it fetches nothing. */
   fastForward(ws: string, task: string, repo: string, to: string): Promise<'ok' | 'tree-moved'>
-  resetSoft(ws: string, task: string, repo: string, to: string): Promise<'ok' | 'tree-differs'>
+  /** Under a hold: the branch ref and the index to `to` (the merge commit), the working tree left as it is.
+   *  `kept` (§16 R4): the clone's HEAD had another tree than `to` — what differs stays in the working tree as
+   *  undelivered changes, for the next delivery. */
+  resetSoft(ws: string, task: string, repo: string, to: string): Promise<'ok' | 'kept'>
   /** §7 local update (T10): a commit object of `tree` with `parents`, published into the clone's object store.
    *  It moves no ref and reads no working tree (`commitTrees` needs working tree = tree; a merge commit of the
    *  default branch is not). The identity is the one `commitTrees` uses. */

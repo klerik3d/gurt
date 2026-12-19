@@ -511,7 +511,7 @@ test('fastForward refuses a tree that names a .git path, and an update dir swapp
   fs.renameSync(sub + '.real', sub)
 })
 
-test('resetSoft: the ref to a same-tree commit, index refreshed, undelivered edits kept', async () => {
+test('resetSoft: the ref to the merge commit, index refreshed, undelivered edits kept; another tree is kept too', async () => {
   const { clone, port } = setup('reset')
   const base = git(clone, 'rev-parse', 'HEAD')
   write(clone, 'a.txt', 'delivered\n')
@@ -520,11 +520,16 @@ test('resetSoft: the ref to a same-tree commit, index refreshed, undelivered edi
   const squash = git(clone, 'commit-tree', t, '-p', base, '-m', 'Squashed (#1)')
   write(clone, 'later.txt', 'not delivered yet\n')
 
-  assert.equal(await port.resetSoft(ws, task, 'reset', base), 'tree-differs')
   assert.equal(git(clone, 'rev-parse', 'HEAD'), tip)
   assert.equal(await port.resetSoft(ws, task, 'reset', squash), 'ok')
   assert.equal(git(clone, 'rev-parse', 'HEAD'), squash)
   assert.equal(git(clone, 'status', '--porcelain'), '?? later.txt')
+
+  // §16 R4: a merge commit of another tree — the ref moves, the working tree stays: the difference is undelivered.
+  assert.equal(await port.resetSoft(ws, task, 'reset', base), 'kept')
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), base)
+  assert.equal(fs.readFileSync(path.join(clone, 'a.txt'), 'utf8'), 'delivered\n')
+  assert.equal(git(clone, 'status', '--porcelain'), 'M a.txt\n?? later.txt', 'git output is trimmed')
 })
 
 test('localMerge and defaultContains: the local origin default fast-forwards by sha, or is behind', async () => {

@@ -12,6 +12,7 @@ export {
   deliveryStatus,
   statusText,
   callText,
+  callParts,
   coverageText,
   checksText,
   unitView,

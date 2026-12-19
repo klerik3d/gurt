@@ -62,7 +62,8 @@ jobs:
           pty="$app/Resources/app.asar.unpacked/node_modules/node-pty/build/Release"
           test -x "$pty/spawn-helper"
           for binary in "$app/MacOS/gurt" "$pty/pty.node" "$pty/spawn-helper"; do
-            lipo -verify_arch arm64 "$binary"
+            # Xcode 26 treats every argument after -verify_arch as an architecture.
+            lipo "$binary" -verify_arch arm64
           done
       # electron-builder writes to release/ (directories.output in
       # electron-builder.yml). latest-mac.yml is the update manifest

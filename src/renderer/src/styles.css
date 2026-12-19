@@ -321,6 +321,10 @@ button:disabled {
 .btn:hover:not(:disabled) {
   background: var(--hover);
 }
+/* Compact neutral buttons are muted. Filled variants own their text colour. */
+.btn:where(.btn-xs):not(:where(.btn-primary, .btn-danger)) {
+  color: var(--dim);
+}
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -350,7 +354,6 @@ button:disabled {
   padding: 3px 11px;
   font-size: var(--fs-12);
   border-radius: var(--r-sm);
-  color: var(--dim);
 }
 .btn-text {
   border-color: transparent;
@@ -654,10 +657,26 @@ textarea.input {
   cursor: pointer;
   white-space: nowrap;
 }
+/* A menu item that is a button (role="menuitem", keyboard-reachable) drops the
+   browser's button chrome and fills its row, so it reads like a div item. */
+button.menu-item {
+  width: 100%;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-size: var(--fs-13);
+  text-align: left;
+}
+/* The keyboard's item wears the pointer's highlight, plus the accent ring
+   drawn inside so the menu's edge doesn't clip it. */
 .menu-item:hover,
-.menu-item.active {
+.menu-item.active,
+.menu-item:focus-visible {
   background: var(--hover);
   color: var(--text);
+}
+.menu-item:focus-visible {
+  outline-offset: -2px;
 }
 .menu-sep {
   height: 1px;

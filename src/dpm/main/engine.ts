@@ -81,6 +81,13 @@ import { configKey, fullConfig, missedKey, queueKey, unitKey, type DeliveryRec, 
 import type { DpmPorts, ForgeError, SessionFacts } from './ports'
 
 interface Live { rec: DeliveryRec; state: DeliveryState }
+/** A failure's cause in one line for a call (§16 R7): the last meaningful line of git's or gh's text, capped. */
+function briefCause(detail: string): string {
+  const lines = detail.split('\n').map((l) => l.trim()).filter((l) => l && !/^(gh|git) exited with \d+$/.test(l))
+  const line = lines[0] ?? detail.trim()
+  return line.length > 240 ? `${line.slice(0, 239)}…` : line
+}
+
 /** What a `fail` entry may carry besides its reason (T10: a rerun's progress). */
 interface FailMore { rerun?: { head: string; runs: number[] } }
 type EntryOf<K extends Entry['kind']> = Extract<Entry, { kind: K }>
@@ -1528,7 +1535,7 @@ export class Engine {
     const commit = this.mergedAs(state)
     if (!commit) return this.failCall(u, rec, e.key, 'git', `the forge names no merge commit of PR #${state.pr?.number ?? '?'}`, 'git-failed')
     if (!this.ports.sessions.hold(u.ws, u.task, u.repo)) return this.fail(u, rec, e.key, 'not-quiet', 'a session started on the clone')
-    let r: 'ok' | 'tree-differs'
+    let r: 'ok' | 'kept'
     try {
       await this.ports.git.fetchDefault(u.ws, u.task, u.repo)
       if (this.isCut(rec, e.key)) return
@@ -1539,10 +1546,9 @@ export class Engine {
     } finally {
       this.ports.sessions.release(u.ws, u.task, u.repo)
     }
-    if (r === 'tree-differs') {
-      return this.failCall(u, rec, e.key, 'git', `the merge commit ${commit} has another tree than the branch: the PR was merged with other content`, 'external')
-    }
-    await this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit }))
+    // §16 R4: a merged PR ends the delivery whatever the trees; content beyond the merge stays undelivered.
+    const comment = r === 'kept' ? 'the clone has changes beyond the merge: they stay undelivered, for the next delivery' : undefined
+    await this.record(u, rec, e.key, (live) => this.append(u, live, { by: 'dpm', kind: 'reset', step: e.step, commit, ...(comment && { comment }) }))
   }
 
   // --- the merge queue (§6, §7; T11) ---------------------------------------------------------------------------
@@ -2038,7 +2044,8 @@ export class Engine {
     return this.record(u, rec, key, async (live) => {
       const step = live.state.step?.step ?? 0
       await this.append(u, live, { by: 'dpm', kind: 'fail', step, reason, detail, ...more })
-      await this.call(u, { rec: live.rec, state: fold(live.rec.entries) }, why, undefined, remote)
+      // §16 R7: the call carries the cause in one line, so the status and the chat line say what failed.
+      await this.call(u, { rec: live.rec, state: fold(live.rec.entries) }, why, briefCause(detail), remote)
     })
   }
 
