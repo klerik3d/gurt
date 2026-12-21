@@ -98,6 +98,7 @@ export function sessionState({ info, startError, lastTurn, formatTime }: Session
       reason: `${lastTurn?.outcome === 'limited' ? 'last turn hit a limit' : 'last turn errored'}${lastTurn?.detail ? `: ${clip(lastTurn.detail)}` : ''}`
     }
   if (info.queueWaiting) return { tone: 'accent', reason: `message waiting — ${info.queueWaiting}` }
+  if (info.pending?.length) return { tone: 'accent', reason: SESSION_DOT.queued.label }
   // An idle executor whose RPM run checks or reviews around it: the work is
   // the review slot's to show. Here it only keeps the unseen result from
   // asking for the user — the run will come back to the executor by itself.
