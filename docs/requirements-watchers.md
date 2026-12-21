@@ -1,5 +1,11 @@
 # Requirements: watchers — one long-lived session that watches an outside process
 
+> **Extended by `requirements-agent-events.md`** (proposal): subscriptions to
+> event topics wake a watcher. An event is an interrupt beside §6.4's one
+> pending thing, not a replacement for it (its §10.5). An `orchestrator` role
+> on this machinery may draft sessions, which relaxes §8 for that role only
+> (its §11). Inbound events, loopback only, are a later phase there (§17).
+
 Status: **phase 2 (`watch`) is implemented** on top of phase 1: the poller
 (`src/main/watchPoller.ts`), the tool, its pure rules in `src/shared/watchers.ts`,
 the composer row's watch form and Check now; tests in `scripts/watcher-watch.test.mjs`
