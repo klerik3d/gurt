@@ -395,7 +395,8 @@ export type SessionState = 'draft' | 'queued' | 'starting' | 'started'
  *              Never picked for an ordinary session: it exists only as a
  *              proactive agent's template and the runs copied from it.
  *
- * watcher    — the one session of a watcher (docs/requirements-watchers.md):
+ * watcher    — the one session of a watcher (docs/requirements-watchers.md),
+ *              shown as Orchestrator in the UI:
  *              monitors an outside process, wakes itself with `wake_me` and
  *              ends every turn with `wake_me`, `cancel_wakeup`-less or
  *              `finish_watch`. Its repos are always read-only. Never picked:
@@ -427,7 +428,14 @@ export const SESSION_ROLES: readonly SessionRole[] = [
 export const roleIsManagerOwned = (role: SessionRole): boolean => role === 'watcher' || role === 'reviewer'
 
 /** Who creates a manager-owned role — the refusal texts name it. */
-export const roleManagerName = (role: SessionRole): string => (role === 'reviewer' ? 'RPM' : 'the Watchers mode')
+export const roleManagerName = (role: SessionRole): string => (role === 'reviewer' ? 'RPM' : 'the Orchestrators mode')
+
+/** A role named in a refusal text, with its article — `watcher` is shown as
+ *  "orchestrator" in the UI. */
+export const roleNoun = (role: SessionRole): string => {
+  const name = role === 'watcher' ? 'orchestrator' : role
+  return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`
+}
 
 /** The roles a user picks for an ordinary session — every one but
  *  `proactive`, which only a proactive agent's template carries, and the

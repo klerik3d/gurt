@@ -12,6 +12,7 @@ import {
   isSessionRole,
   roleIsManagerOwned,
   roleManagerName,
+  roleNoun,
   sessionRole,
   type RepoConfig,
   type Tree
@@ -803,7 +804,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // §4, t3v2 §6.4): no edit makes a session one, or turns one into something else.
       if (patch.role !== undefined) {
         const owned = roleIsManagerOwned(patch.role) ? patch.role : info && roleIsManagerOwned(sessionRole(info)) ? sessionRole(info) : undefined
-        if (owned) throw new Error(`a ${owned} is created only by ${roleManagerName(owned)}, and keeps its role`)
+        if (owned) throw new Error(`${roleNoun(owned)} is created only by ${roleManagerName(owned)}, and keeps its role`)
       }
       if (info) await assertDraftTarget(info.workspace, patch.repos ?? [], patch.env, patch.agent)
       // Names become directories under the session's scratch dir, so the shape

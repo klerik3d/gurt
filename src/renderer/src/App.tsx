@@ -75,6 +75,7 @@ export type Selection =
 export const VIEWS = ['work', 'dashboard', 'archive', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
+// 'watchers' is shown as Orchestrators in the UI (the id is persisted in preferences).
 export const WORK_MODES = ['sessions', 'diff', 'files', 'proactive', 'watchers', 'delivery'] as const
 type WorkMode = (typeof WORK_MODES)[number]
 
@@ -1153,7 +1154,7 @@ export function App() {
           : workMode === 'files'
             ? `${fileScope?.task ? `${fileScope.task} · ` : ''}files`
           : workMode === 'watchers'
-            ? `${openWatcher ? `${openWatcher.name} · ` : ''}watchers`
+            ? `${openWatcher ? `${openWatcher.name} · ` : ''}orchestrators`
           : workMode === 'delivery'
             ? `${deliverySel && deliverySel.ws === ws?.name ? `${deliverySel.task} · ${deliverySel.repo} · ` : ''}delivery`
           : workMode === 'proactive'
@@ -1330,6 +1331,16 @@ export function App() {
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoDashboard)}</span>}
           </button>
           <button
+            className={`ab-item ${view === 'work' && workMode === 'watchers' ? 'active' : ''}`}
+            title={`Orchestrators · ${bindingLabel(hotkeys.gotoWatchers)}`}
+            aria-label="Orchestrators"
+            aria-pressed={view === 'work' && workMode === 'watchers'}
+            onClick={() => toggleWorkSidebar('watchers')}
+          >
+            <Icon name="hub" size={18} />
+            {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoWatchers)}</span>}
+          </button>
+          <button
             className={`ab-item ${view === 'work' && workMode === 'sessions' ? 'active' : ''}`}
             title={`Agents · ${bindingLabel(hotkeys.gotoTasks)}`}
             aria-pressed={view === 'work' && workMode === 'sessions'}
@@ -1367,16 +1378,6 @@ export function App() {
           >
             <Icon name="history" size={18} />
             {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoProactive)}</span>}
-          </button>
-          <button
-            className={`ab-item ${view === 'work' && workMode === 'watchers' ? 'active' : ''}`}
-            title={`Watchers · ${bindingLabel(hotkeys.gotoWatchers)}`}
-            aria-label="Watchers"
-            aria-pressed={view === 'work' && workMode === 'watchers'}
-            onClick={() => toggleWorkSidebar('watchers')}
-          >
-            <Icon name="bell" size={18} />
-            {modHeld && <span className="ab-badge">{bindingRestLabel(hotkeys.gotoWatchers)}</span>}
           </button>
           <button
             className={`ab-item ${view === 'work' && workMode === 'delivery' ? 'active' : ''}`}
@@ -1588,7 +1589,7 @@ export function App() {
               {workMode === 'watchers' && !openWatcher && (
                 <div className="placeholder">
                   <div className="placeholder-text">
-                    A watcher is one long-lived session that monitors an outside process and calls you
+                    An orchestrator is one long-lived session that monitors an outside process and calls you
                     when it needs you — pick one on the left, or add one with “+”
                   </div>
                 </div>
@@ -1750,8 +1751,8 @@ export function App() {
       )}
       {newWatcher && ws && (
         <NameModal
-          title={`New watcher in ${ws.name}`}
-          placeholder="watcher name, e.g. release-412"
+          title={`New orchestrator in ${ws.name}`}
+          placeholder="orchestrator name, e.g. release-412"
           onClose={() => setNewWatcher(false)}
           onSubmit={run(async (name) => {
             try {

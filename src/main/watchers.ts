@@ -40,7 +40,7 @@ const startedBy = (ws: string, name: string): StartBy => ({ actor: USER, cause: 
 
 /** A new watcher's instructions — a starting point the user rewrites. */
 const DEFAULT_WATCHER_INSTRUCTIONS =
-  'Describe what this watcher monitors and when to call you. For example:\n\n' +
+  'Describe what this orchestrator monitors and when to call you. For example:\n\n' +
   'Watch the Jenkins job "storefront-release" (build #412): first the CI environment is ' +
   'built (about 5 minutes), then the tests run (about 20 minutes). Look every few minutes. ' +
   'If the build or the tests fail, call notify_user with the names of the failed tests. ' +

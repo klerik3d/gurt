@@ -3,7 +3,7 @@
 // domain-shaped lives in kernel.ts and below.
 import { app, clipboard, dialog, ipcMain, shell } from 'electron'
 import { API_METHODS, type GurtApi } from '../shared/api'
-import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName } from '../shared/types'
+import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName, roleNoun } from '../shared/types'
 import { MCP_DEFS, isLocalMcpEntry, mcpEntryKind } from '../shared/mcp'
 import { USER, userCause, userStartBy } from '../shared/aim/cause'
 import type { StartBy } from '../shared/aim/types'
@@ -476,10 +476,10 @@ export function registerIpc(): void {
       // Only the watcher manager creates a watcher (docs/requirements-watchers.md §4),
       // only RPM a reviewer (t3v2 §6.4).
       if (role !== undefined && roleIsManagerOwned(role))
-        throw new Error(`a ${role} is created only by ${roleManagerName(role)}`)
+        throw new Error(`${roleNoun(role)} is created only by ${roleManagerName(role)}`)
       // A watcher's scope holds exactly its one session; the tree never lists its tasks.
       if (kernel.watchers.isWatcher(ref.workspace, ref.task))
-        throw new Error(`"${ref.task}" is a watcher — it holds exactly one session`)
+        throw new Error(`"${ref.task}" is an orchestrator — it holds exactly one session`)
       assertRepoModes(repoModes)
       // A fresh draft (App.tsx) names no agent up front — it falls back to the
       // workspace's default, same as an agent's own `create_session` request
@@ -522,12 +522,12 @@ export function registerIpc(): void {
     // Same boot gate as createSession — see the comment there.
     sessionRun: async (id) => {
       await kernel.ready
-      if (kernel.watchers.ofSession(id)) throw new Error('start a watcher with Start in the Watchers mode')
+      if (kernel.watchers.ofSession(id)) throw new Error('start an orchestrator with Start in the Orchestrators mode')
       kernel.sessions.run(id, startedByUser(kernel, id))
     },
     sessionEnqueue: async (id) => {
       await kernel.ready
-      if (kernel.watchers.ofSession(id)) throw new Error('start a watcher with Start in the Watchers mode')
+      if (kernel.watchers.ofSession(id)) throw new Error('start an orchestrator with Start in the Orchestrators mode')
       kernel.sessions.enqueue(id, startedByUser(kernel, id))
     },
     sessionCancelQueue: async (id) => kernel.sessions.cancelQueue(id),
@@ -541,7 +541,7 @@ export function registerIpc(): void {
     sessionDelete: async (id) => {
       // A watcher is its one session: deleting it alone would leave a scope
       // that cannot run. Delete the watcher from its panel (removeTask).
-      if (kernel.watchers.ofSession(id)) throw new Error('this is a watcher — delete it from the Watchers mode')
+      if (kernel.watchers.ofSession(id)) throw new Error('this is an orchestrator — delete it from the Orchestrators mode')
       kernel.sessions.deleteSession(id)
     },
     sessionSnapshot: async (id) => {

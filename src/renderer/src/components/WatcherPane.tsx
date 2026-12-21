@@ -101,7 +101,7 @@ export function WatcherPane({
   const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
 
-  if (!view) return <div className="pane-note">Watcher not found</div>
+  if (!view) return <div className="pane-note">Orchestrator not found</div>
   const info = snapshot?.info ?? view.session
   const config = view.config
   const w = info?.watcher
@@ -142,11 +142,11 @@ export function WatcherPane({
   const approve = async (rearm: boolean): Promise<void> => {
     const newDeadline = !!w && Date.parse(w.deadlineAt) <= Date.now() + config.minDelayMinutes * 60_000
     const ok = await confirmDialog(
-      `This watcher runs turns on its own: at most ${config.maxWakeups}` +
+      `This orchestrator runs turns on its own: at most ${config.maxWakeups}` +
         `${rearm && w ? ` (${Math.max(0, config.maxWakeups - w.wakeups)} left)` : ''}, ` +
         `${rearm ? (newDeadline ? `with a new deadline ${config.maxHours} h from now` : `keeping the deadline ${w ? clockText(w.deadlineAt, Date.now()) : ''}`) : `until ${config.maxHours} h after the start`}. ` +
         'It never changes code; it reads its sources and calls you when something needs you.',
-      { title: rearm ? 'Re-arm watcher' : 'Start watcher', confirmText: rearm ? 'Re-arm' : 'Start' }
+      { title: rearm ? 'Re-arm orchestrator' : 'Start orchestrator', confirmText: rearm ? 'Re-arm' : 'Start' }
     )
     if (!ok) return
     if (rearm) await window.gurt.watcherRearm(ws, name, newDeadline ? { maxHours: config.maxHours } : {})
@@ -154,8 +154,8 @@ export function WatcherPane({
   }
   const stop = async (): Promise<void> => {
     const ok = await confirmDialog(
-      `Stop "${name}"? It cancels the turn in flight, drops the wakeup and finishes the watcher.`,
-      { title: 'Stop watcher', confirmText: 'Stop', danger: true }
+      `Stop "${name}"? It cancels the turn in flight, drops the wakeup and finishes the orchestrator.`,
+      { title: 'Stop orchestrator', confirmText: 'Stop', danger: true }
     )
     if (ok) await window.gurt.watcherStop(ws, name)
   }
@@ -163,8 +163,8 @@ export function WatcherPane({
     onDuplicated(await window.gurt.watcherDuplicate(ws, name))
   }
   const del = async (): Promise<void> => {
-    const ok = await confirmDialog(`Delete the watcher "${name}"? Its conversation and container go with it.`, {
-      title: 'Delete watcher',
+    const ok = await confirmDialog(`Delete the orchestrator "${name}"? Its conversation and container go with it.`, {
+      title: 'Delete orchestrator',
       confirmText: 'Delete',
       danger: true
     })
@@ -223,7 +223,7 @@ export function WatcherPane({
     ? {
         text: phrase.text,
         title: stateLine(),
-        hint: 'A typed message wakes the watcher early and leaves a pending wakeup or watch in place. Esc or Cancel withdraws it; Pause stops every unattended turn and every poll.',
+        hint: 'A typed message wakes the orchestrator early and leaves a pending wakeup or watch in place. Esc or Cancel withdraws it; Pause stops every unattended turn and every poll.',
         actions
       }
     : undefined
@@ -272,10 +272,10 @@ export function WatcherPane({
           <Icon name="sliders" size={13} />
         </button>
       )}
-      <button className="icon-sq bordered" title="Duplicate: a new unstarted watcher with the same settings and start prompt" onClick={run(duplicate)}>
+      <button className="icon-sq bordered" title="Duplicate: a new unstarted orchestrator with the same settings and start prompt" onClick={run(duplicate)}>
         <Icon name="copy" size={13} />
       </button>
-      <button className="icon-sq bordered" title="Delete this watcher" onClick={run(del)}>
+      <button className="icon-sq bordered" title="Delete orchestrator" onClick={run(del)}>
         <Icon name="trash" size={13} />
       </button>
     </div>
@@ -297,7 +297,7 @@ export function WatcherPane({
       <span>min apart</span>
       <InfoDot
         text={
-          'A watcher runs turns on its own, only while gurt is open: a wakeup that falls due while it is ' +
+          'An orchestrator runs turns on its own, only while gurt is open: a wakeup that falls due while it is ' +
           'closed fires once at the next launch. Each wake is a full-context turn, so the caps bound the cost. ' +
           'At the last wakeup or the deadline it gets one final wake and must report.'
         }

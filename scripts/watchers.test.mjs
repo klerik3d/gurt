@@ -216,9 +216,9 @@ test('only the watcher manager creates a watcher, and it holds the only session'
   const id = kernel.sessions.listForTask(ws, 'rel')[0].id
   await assert.rejects(() => kernel.editDraft(id, { role: 'executor' }), /keeps its role/)
   const other = kernel.sessions.createSession({ workspace: ws, task: 'rel', env: 'dev' }, ['alpha'], 'a1', 'x', 'none', [], true, {}, 'researcher')
-  await assert.rejects(() => kernel.editDraft(other.id, { role: 'watcher' }), /only by the Watchers mode/)
+  await assert.rejects(() => kernel.editDraft(other.id, { role: 'watcher' }), /only by the Orchestrators mode/)
   kernel.sessions.deleteSession(other.id)
-  assert.throws(() => kernel.sessions.duplicateSession(id), /only the Watchers mode creates one/)
+  assert.throws(() => kernel.sessions.duplicateSession(id), /only the Orchestrators mode creates one/)
   assert.ok(kernel.watchers.isWatcher(ws, 'rel'))
   assert.ok(!kernel.watchers.isWatcher(ws, 'nope'))
 })
@@ -821,7 +821,7 @@ test('a watcher session cannot be deleted on its own through the API', async () 
 test('a watcher cannot be branched, run or enqueued through the general paths', async () => {
   const { id, live } = await stage('onesession')
   live.entries.push({ id: 99, kind: 'user', text: 'hi', at: Date.now() })
-  assert.throws(() => kernel.sessions.branchSession(id, 99), /watcher/)
+  assert.throws(() => kernel.sessions.branchSession(id, 99), /orchestrator/)
   assert.equal(kernel.sessions.listForTask(ws, 'onesession').length, 1, 'still exactly one session')
 })
 
