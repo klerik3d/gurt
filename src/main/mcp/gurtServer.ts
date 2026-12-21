@@ -24,6 +24,7 @@ import { buildStatelessMcpHttpServer } from './httpEndpoint'
 import { ARTIFACTS, CONTAINER_ROOT } from '../../shared/files'
 import { parseWakeWhen } from '../../shared/watchers'
 import type { RpmToolDef } from '../../rpm/core'
+import { SCOPE_SLUG_MAX } from '../../shared/proactive'
 
 const log = createLogger('mcp')
 
@@ -74,7 +75,8 @@ const RESEARCHER_INSTRUCTIONS =
   'something separately) in this same task — or, when something surfaces\n' +
   'that is beyond this task\'s scope, in a separate task named via `task`\n' +
   '(created on the spot if missing), so the current discussion stays on\n' +
-  'topic. A draft never runs by itself — the user reviews, edits and\n' +
+  'topic. Name a new task short: 2–4 words, kebab-case.\n' +
+  'A draft never runs by itself — the user reviews, edits and\n' +
   'launches it — so draft freely, and never wait for one: no result comes\n' +
   'back to you.\n' +
   'Got a draft wrong (role, repos, prompt, env, …)? Fix it with\n' +
@@ -99,7 +101,8 @@ const INSPECTOR_INSTRUCTIONS =
   'OPERATOR session with the change spelled out in its prompt. The draft\n' +
   'only runs once the user launches it — never wait for it. To correct a\n' +
   'draft you made, use `update_session` (`list_drafts` names them) instead\n' +
-  'of drafting another.\n' +
+  'of drafting another. To draft into a task of its own, name it via `task`,\n' +
+  'short: 2–4 words, kebab-case.\n' +
   'Credential VALUES are never available, to you or through you; you can see\n' +
   'which credentials exist and what links to them, nothing more.'
 
@@ -322,6 +325,43 @@ const PROPOSAL_SCHEMA = z
     }
   })
 
+/**
+ * Names an agent gives what it creates. Left alone, an agent names a scope
+ * after the whole ticket; a scope name is a branch and a tree row, and a title
+ * a list row, so both are capped well below what the user may type
+ * (SCOPE_NAME_MAX, src/shared/scopeName.ts) — on agent input only. The
+ * descriptions say what a good name is; the caps make an over-long one an
+ * error the agent corrects at the tool layer.
+ */
+const AGENT_TASK_MAX = 40
+const AGENT_TITLE_MAX = 48
+const PROPOSED_SCOPE_TITLE_MAX = 60
+
+const TASK_NAME_ADVICE =
+  'Name a new task short: 2–4 words, kebab-case, at most ~30 characters, no ticket prose — ' +
+  'e.g. "csv-export", "fix-login-redirect"'
+
+/** A task (scope) name given by an agent. */
+const agentTaskName = () =>
+  z
+    .string()
+    .min(1)
+    .max(
+      AGENT_TASK_MAX,
+      `task name is too long (at most ${AGENT_TASK_MAX} characters): use 2–4 kebab-case words, ` +
+        'e.g. "csv-export", "fix-login-redirect"'
+    )
+
+/** A session's display title given by an agent. */
+const AGENT_SESSION_TITLE = z
+  .string()
+  .min(1)
+  .max(
+    AGENT_TITLE_MAX,
+    `title is too long (at most ${AGENT_TITLE_MAX} characters): use 2–5 words, e.g. "fix review findings"`
+  )
+  .describe('display title: 2–5 words, at most ~40 characters — e.g. "fix review findings"')
+
 /** One repo of a drafted session and how it is mounted — the mode is required:
  *  an agent drafting a session states it exactly as a user does
  *  (docs/requirements-repo-mounts.md §4). */
@@ -369,17 +409,16 @@ function createSessionSchema(roles: SessionRole[], crossTask: boolean) {
     prompt: z.string().min(1).describe("the drafted session's start prompt — its whole input"),
     ...(crossTask
       ? {
-          task: z
-            .string()
-            .min(1)
+          task: agentTaskName()
             .optional()
             .describe(
               "task to draft into, created if missing; defaults to this session's task — " +
-                "use it to spin work outside this task's scope into its own task"
+                "use it to spin work outside this task's scope into its own task. " +
+                TASK_NAME_ADVICE
             )
         }
       : {}),
-    title: z.string().min(1).max(80).optional().describe('display title, e.g. "fix review findings"'),
+    title: AGENT_SESSION_TITLE.optional(),
     env: z
       .string()
       .min(1)
@@ -433,13 +472,12 @@ function updateSessionSchema(roles: SessionRole[], crossTask: boolean) {
       .describe('the new repo list, replacing the current one — each with its mode; [] for none'),
     ...(crossTask
       ? {
-          task: z
-            .string()
-            .min(1)
+          task: agentTaskName()
             .optional()
             .describe(
               'move the draft to this task (created if missing). The moved draft gets a NEW id — ' +
-                'use the one this call returns from then on'
+                'use the one this call returns from then on. ' +
+                TASK_NAME_ADVICE
             )
         }
       : {})
@@ -719,7 +757,7 @@ const PROPOSED_SESSION_SCHEMA = z.strictObject({
     .string()
     .min(1)
     .describe("the session's start prompt — its whole input, so make it self-contained"),
-  title: z.string().min(1).max(80).optional(),
+  title: AGENT_SESSION_TITLE.optional(),
   env: z
     .string()
     .min(1)
@@ -767,7 +805,19 @@ function registerProactiveTools(server: McpServer, p: ProactiveHooks): void {
         'is returned — `attach` to it instead. Refused once the user has as many scopes waiting ' +
         'as their limit allows: then finish the run without moving the cursor past the rest.',
       inputSchema: {
-        title: z.string().min(1).max(80).describe('short title; the scope name is derived from it'),
+        title: z
+          .string()
+          .min(1)
+          .max(
+            PROPOSED_SCOPE_TITLE_MAX,
+            `title is too long (at most ${PROPOSED_SCOPE_TITLE_MAX} characters): name the problem in ` +
+              'a few words, e.g. "Checkout crash on empty cart"'
+          )
+          .describe(
+            'short title, 2–5 words — e.g. "Checkout crash on empty cart". The scope name is ' +
+              `derived from it (kebab-cased, cut to ${SCOPE_SLUG_MAX} characters), so keep the ` +
+              'words that matter first and leave the detail to `summary`'
+          ),
         summary: z.string().min(1).max(4000).describe('what the problem is and why it needs doing'),
         refs: REF_LIST.min(1).max(50),
         sessions: z.array(PROPOSED_SESSION_SCHEMA).min(1).max(5)

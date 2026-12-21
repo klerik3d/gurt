@@ -321,6 +321,35 @@ test('create_session', async () => {
   assert.equal(op.isError, false, 'an inspector drafts a repo-less operator')
 })
 
+// --- names an agent gives: short, and capped below the user's own limit ----
+test('create_session: short task names and titles', async () => {
+  const props = (await tools('researcher')).create_session.inputSchema.properties
+  assert.match(props.task.description, /2–4 words, kebab-case/, 'the task field says what a good name is')
+  assert.match(props.task.description, /"csv-export"/)
+  assert.equal(props.task.maxLength, 40, 'an agent-given task name is capped at 40')
+  assert.match(props.title.description, /2–5 words/, 'so does the title')
+  assert.equal(props.title.maxLength, 48, 'an agent-given title is capped at 48')
+  for (const role of ['researcher', 'inspector'])
+    assert.match(instructionsFor(role, []), /short: 2–4 words, kebab-case/, `${role}: told to name new tasks short`)
+
+  const before = drafted.length
+  const atLimit = await call(
+    'create_session',
+    { role: 'executor', repos: [], prompt: 'p', task: 'x'.repeat(40), title: 'y'.repeat(48) },
+    'researcher'
+  )
+  assert.equal(atLimit.isError, false, 'names at the cap are taken')
+  const long = await call(
+    'create_session',
+    { role: 'executor', repos: [], prompt: 'p', task: 'x'.repeat(41), title: 'y'.repeat(49) },
+    'researcher'
+  )
+  assert.equal(long.isError, true, 'an over-long task name and title are refused')
+  assert.match(long.text, /task name is too long \(at most 40 characters\): use 2–4 kebab-case words/, 'with a message the agent can act on')
+  assert.match(long.text, /title is too long \(at most 48 characters\)/)
+  assert.equal(drafted.length, before + 1, 'the refused call never reached the host')
+})
+
 // --- create_session rejections ---------------------------------------------
 test('tool gating per role', async () => {
   const spawnGuard = drafted.length
@@ -369,6 +398,9 @@ test('update_session', async () => {
   assert.deepEqual(schema.required, ['session'], 'only the draft id is required — every field is optional')
   assert.equal(schema.additionalProperties, false, 'unknown keys are rejected')
   assert.match(schema.properties.task.description, /NEW id/, 'a cross-task role may move the draft, and is told the id changes')
+  assert.match(schema.properties.task.description, /2–4 words, kebab-case/, 'and how to name a new task')
+  assert.equal(schema.properties.task.maxLength, 40)
+  assert.equal(schema.properties.title.maxLength, 48, 'the title keeps its cap when edited')
   assert.deepEqual(schema.properties.role.enum, ['executor', 'researcher'], 'the role stays narrowed per spawner')
   assert.deepEqual(
     (await tools('inspector')).update_session.inputSchema.properties.role.enum,
@@ -402,6 +434,8 @@ test('update_session', async () => {
     ['an empty task', { session: 'sess-1', task: '' }],
     ['a repo without a mode', { session: 'sess-1', repos: [{ name: 'alpha' }] }],
     ['empty prompt', { session: 'sess-1', prompt: '' }],
+    ['an over-long title', { session: 'sess-1', title: 'y'.repeat(49) }],
+    ['an over-long task', { session: 'sess-1', task: 'x'.repeat(41) }],
     ['unknown key', { session: 'sess-1', bogus: 1 }]
   ]) {
     const r = await call('update_session', args, 'researcher')

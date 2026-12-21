@@ -306,7 +306,18 @@ otherwise have to re-derive from the diff:
   directory, so a missing `task.json` marker would leave a task invisible in
   the tree (the same invariant the IPC create boundary enforces). The name is
   agent input, so `createTask`'s `validateName` runs on it; an existing task is
-  simply drafted into. The timeline line appends `in task "<name>"` for a
+  simply drafted into.
+- **Agents name things short** (2026-12-21). Left alone, an agent names a task
+  after the whole ticket. The `task` description asks for 2–4 kebab-case words,
+  at most ~30 characters, no ticket prose (`csv-export`,
+  `fix-login-redirect`), the researcher's and inspector's instructions say
+  the same, and the session `title` asks for 2–5 words, at most ~40
+  characters ("fix review findings"). The schema caps agent input only —
+  `task` at 40 characters, `title` at 48, in `create_session`,
+  `update_session` and `propose_scope`'s sessions — so an over-long name is an
+  `isError` result saying the limit and what a good name looks like; the user's
+  own limit for a scope name stays 100 (`SCOPE_NAME_MAX`). One consequence: an
+  agent cannot draft into an existing task whose name is longer than 40. The timeline line appends `in task "<name>"` for a
   cross-task draft — the row it points at is not in this task's subtree.
 - **Read-only is about the clone, not about the network.** An MCP server the
   user attaches (`github` in full mode, say) is untouched by the role: the

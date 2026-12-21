@@ -219,19 +219,28 @@ export function normalizeRefs(refs: readonly string[]): string[] {
   return out
 }
 
+/** Longest scope name {@link scopeSlug} derives — short enough to read at a
+ *  glance in the tree and in a branch list. */
+export const SCOPE_SLUG_MAX = 30
+
 /**
- * A scope name from a title: lowercase ascii words joined by `-`, cut to a
- * length a branch name carries comfortably. Scope names become branch names
- * (`<task>` in every clone), so only what git accepts everywhere is kept.
+ * A scope name from a title: lowercase ascii words joined by `-`, cut to
+ * {@link SCOPE_SLUG_MAX}. Scope names become branch names (`<task>` in every
+ * clone), so only what git accepts everywhere is kept. The cut falls between
+ * words when a word ends in the second half of the limit, and mid-word only
+ * when none does (one very long word).
  */
 export function scopeSlug(title: string): string {
-  const slug = title
+  let slug = title
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/, '')
+  if (slug.length > SCOPE_SLUG_MAX) {
+    // Up to one past the limit, so a word that ends exactly at it is kept.
+    const boundary = slug.slice(0, SCOPE_SLUG_MAX + 1).lastIndexOf('-')
+    slug = slug.slice(0, boundary >= SCOPE_SLUG_MAX / 2 ? boundary : SCOPE_SLUG_MAX).replace(/-+$/, '')
+  }
   return slug || 'proactive'
 }
 
