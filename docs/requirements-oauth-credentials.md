@@ -402,6 +402,19 @@ actually consumes a subscription sign-in:
   the token on disk, and the CLI would treat it as its own login to
   refresh); `CLAUDE_CODE_OAUTH_REFRESH_TOKEN` (a refresh token in the
   container, racing the host keeper's rotation — §5.2's first rule).
+  The same browser sign-in also gets `CLAUDE_CODE_ARTIFACT=1`: the adapter
+  runs the CLI through the Agent SDK (entrypoint `sdk-*`), and an SDK launch
+  withholds the Artifact tools (`Artifact`, `ArtifactComments`,
+  `ArtifactData`, `ArtifactCheck`) as `sdk_default_off` unless that variable
+  is truthy. It asks for no scope and lifts only that gate — the CLI's
+  rollout flag and the org's Artifacts policy (plan pro/max/team/enterprise)
+  still decide after it. A setup-token would pass the env gate too, but it is
+  inference-only by design and artifacts live on claude.ai, so it gets
+  nothing here either. The agent instance's own env wins over `launchEnv`,
+  so `CLAUDE_CODE_ARTIFACT=0` in Settings → Clients switches the tools back
+  off. Verified against CLI 2.1.326 by reading its binary. Design-type
+  artifacts (`/v1/design/mcp`) would further need `user:design:read` /
+  `user:design:write`, which the sign-in does not request.
 - **codex** — the CLI ignores env vars for ChatGPT-plan auth and reads
   `~/.codex/auth.json`. `resolveLaunch` materializes that file in the
   container at **every adapter launch**, access-only (the freshly

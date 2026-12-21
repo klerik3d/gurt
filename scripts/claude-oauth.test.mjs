@@ -11,8 +11,9 @@
 //
 // Then the delivery half: an oauth sign-in's granted scopes ride
 // CLAUDE_CODE_OAUTH_SCOPES beside the token (that is what lets the CLI load
-// claude.ai connectors), a setup-token gets nothing extra, and both cases say
-// what they can't do.
+// claude.ai connectors) and CLAUDE_CODE_ARTIFACT=1 (the Agent SDK launch
+// otherwise withholds the Artifact tools), a setup-token gets nothing extra,
+// and both cases say what they can't do.
 //
 //   node scripts/claude-oauth.test.mjs
 import { test, before, after } from 'node:test'
@@ -223,8 +224,22 @@ test('an oauth sign-in declares its granted scopes beside the token', () => {
   assert.equal(env.CLAUDE_CODE_PROJECT_DIR_NAME, 's1')
   assert.equal(env.CLAUDE_CODE_OAUTH_SCOPES, CLI_LOGIN_SCOPES)
   assert.ok(env.CLAUDE_CODE_OAUTH_SCOPES.split(' ').includes(m.CONNECTORS_SCOPE))
-  // Never a token or the refresh token in the launch env — the scopes only.
-  assert.deepEqual(Object.keys(env).sort(), ['CLAUDE_CODE_OAUTH_SCOPES', 'CLAUDE_CODE_PROJECT_DIR_NAME'])
+  // Never a token or the refresh token in the launch env.
+  assert.deepEqual(Object.keys(env).sort(), [
+    'CLAUDE_CODE_ARTIFACT',
+    'CLAUDE_CODE_OAUTH_SCOPES',
+    'CLAUDE_CODE_PROJECT_DIR_NAME'
+  ])
+})
+
+// CLI 2.1.326 withholds the Artifact tools from an SDK launch (`sdk-*`
+// entrypoint) as `sdk_default_off` unless CLAUDE_CODE_ARTIFACT is truthy
+// ("1", "true", "yes", "on"). Only a browser sign-in opts in — the same
+// condition as its scopes; a setup-token, an old sign-in without a recorded
+// grant and no credential stay at the CLI's default (the case below).
+test('an oauth sign-in opts into the Artifact tools', () => {
+  for (const scopes of [CLI_LOGIN_SCOPES, 'user:inference'])
+    assert.equal(m.main.launchEnv({ sessionId: 's1', credential: signIn({ scopes }) }).CLAUDE_CODE_ARTIFACT, '1')
 })
 
 test('a setup-token, an old sign-in and no credential launch as before', () => {
