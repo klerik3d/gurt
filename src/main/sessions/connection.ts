@@ -390,6 +390,12 @@ export async function attachUncoalesced(mgr: ConnectionCtx, s: Session): Promise
         })
         throw e
       }
+      // The agent runs in a replacement container: the one it replaced, kept
+      // until now, can go (docs/requirements-live-session-config.md §5.2).
+      if (s.info.container?.retiring)
+        await mgr.events.retireReplacedContainer?.(s.info.id).catch((e: unknown) =>
+          log.warn('container.retire.fail', { s: s.info.id, err: e })
+        )
     }
     return conn
   } finally {

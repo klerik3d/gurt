@@ -41,7 +41,7 @@ await bundle({
   stdin: {
     contents: `
       export * from ${S('src/main/provision.ts')}
-      export { ContainerManager, containerLayout, historyHostMounts, projectPathsOf } from ${S('src/main/containers.ts')}
+      export { ContainerManager, containerLayout, historyHostMounts, projectPathsOf, sameMounts } from ${S('src/main/containers.ts')}
       export { cloneDir, sessionHistoryDir } from ${S('src/main/store.ts')}
       export { agentDef } from ${S('src/shared/agents.ts')}
       export { flushSync } from ${S('src/main/log.ts')}
@@ -857,6 +857,7 @@ function seedWorkspace(env) {
 }
 const managerFor = (sess) =>
   new m.ContainerManager({
+    persist: async () => {},
     bus: { emit: noop },
     session: () => sess,
     sessions: () => [sess],
@@ -1048,4 +1049,188 @@ test('projectLinkScript: links what the anchor has, never replaces a real entry,
   assert.match(script, /if \[ -L '\/workspaces\/AGENTS.md' \] \|\| \[ ! -e '\/workspaces\/AGENTS.md' \]/, 'a real file or a mount stays')
   assert.match(script, /elif \[ -L '\/workspaces\/.claude' \]; then rm -f '\/workspaces\/.claude'/)
   assert.ok(!script.includes('../x') && !script.includes('a/b'), 'only plain top-level names')
+})
+
+// --- docs/requirements-live-session-config.md §5.2, §7: replacing a container ---
+
+/** The workspace with two repos, both cloned from the same origin. */
+function seedTwoRepos(env) {
+  seedWorkspace(env)
+  const file = path.join(GURT_ROOT, 'wse', 'workspace.json')
+  const ws = JSON.parse(fs.readFileSync(file, 'utf8'))
+  ws.repos.push({ name: 'other', url: ws.repos[0].url })
+  fs.writeFileSync(file, JSON.stringify(ws))
+}
+/** A session moved from `repo` alone to `repo` + `other` (read), its record
+ *  still naming the container built for `repo`. */
+const movedSession = (id, over = {}) => ({
+  id, workspace: 'wse', task: 'task', env: 'dev', role: 'executor',
+  repos: ['repo', 'other'], repoModes: { repo: 'write', other: 'read' },
+  container: { status: 'stopped', id: 'cid-old', remoteWorkspaceFolder: '/workspaces', user: 'dev', path: '/x', repos: ['repo'], readonlyRepos: [], artifacts: true },
+  ...over
+})
+
+test('sameMounts: repos, their order and the read-only set count; read ↔ read-locked does not', () => {
+  const info = (repos, repoModes) => ({ role: 'executor', repos, repoModes })
+  const c = { repos: ['repo', 'other'], readonlyRepos: ['other'] }
+  assert.equal(m.sameMounts(c, info(['repo', 'other'], { repo: 'write', other: 'read' })), true)
+  assert.equal(m.sameMounts(c, info(['repo', 'other'], { repo: 'write', other: 'read-locked' })), true, 'a lock is not a mount')
+  assert.equal(m.sameMounts(c, info(['repo', 'other'], { repo: 'write', other: 'write' })), false)
+  assert.equal(m.sameMounts(c, info(['other', 'repo'], { repo: 'write', other: 'read' })), false)
+  assert.equal(m.sameMounts(c, info(['repo'], { repo: 'write' })), false)
+  assert.equal(m.sameMounts({ repos: ['repo'] }, info(['repo'], { repo: 'read' })), true, 'an old record reads as matching')
+})
+
+test('ensure (mounts changed): the old container is stopped and kept as retiring, the new one committed, then the old one retired', async () => {
+  seedTwoRepos({ name: 'dev', image: 'img:1', setup: 'echo prep' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n' })
+  /** @type {any} */
+  const sess = movedSession('lr1')
+  const persisted = []
+  const detached = []
+  const manager = new m.ContainerManager({
+    persist: async () => { persisted.push(sess.container.id) },
+    bus: { emit: noop },
+    session: () => sess,
+    sessions: () => [sess],
+    patchContainer: (_id, c) => { sess.container = c },
+    isSessionIdle: () => true,
+    detach: (id) => detached.push(id)
+  })
+  const c = await manager.ensure('lr1')
+  assert.notEqual(c.id, 'cid-old')
+  assert.deepEqual(fake.of('stop').map((x) => x.args.at(-1)), ['cid-old'], 'stopped before the new one comes up')
+  assert.equal(fake.of('rm').length, 0, 'not removed yet')
+  assert.ok(detached.includes('lr1'))
+  assert.equal(sess.container.retiring.id, 'cid-old')
+  assert.equal(sess.container.retiring.status, 'stopped')
+  assert.deepEqual(sess.container.readonlyRepos, ['other'])
+  assert.deepEqual(persisted, [c.id], 'one awaited write names the new container')
+  assert.ok(createMounts().some((x) => x.endsWith('target=/workspaces/other,readonly')), createMounts().join(' | '))
+  // A restart in place before the agent attached keeps the link.
+  fake.ctl({ psSession: `cid-old\n${c.id}\n` })
+  sess.container = { ...sess.container, status: 'stopped' }
+  await manager.ensure('lr1')
+  assert.equal(fake.of('rm').length, 0, 'the retiring container is named, not swept')
+  assert.equal(sess.container.retiring?.id, 'cid-old')
+  await manager.retireReplaced('lr1')
+  assert.deepEqual(fake.of('rm').map((x) => x.args.at(-1)), ['cid-old'])
+  assert.equal(sess.container.retiring, undefined)
+  assert.equal(sess.container.id, c.id)
+})
+
+test('ensure (replacement whose setup keeps failing): the new container goes, the record names the old one with the error', async () => {
+  seedTwoRepos({ name: 'dev', image: 'img:1', setup: 'npm i' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n', exec: [{ match: 'npm i', codes: [1] }] })
+  /** @type {any} */
+  const sess = movedSession('lr2')
+  const manager = managerFor(sess)
+  await assert.rejects(manager.ensure('lr2'), /setup script failed/)
+  assert.equal(sess.container.id, 'cid-old', 'the record names the old container')
+  assert.deepEqual(sess.container.repos, ['repo'])
+  assert.equal(sess.container.status, 'error')
+  assert.ok(!fake.of('rm').some((x) => x.args.at(-1) === 'cid-old'), 'the old one is kept')
+  // The record keeps the new repos, so the next wake tries again.
+  fake.ctl({ exec: [] })
+  const c = await manager.ensure('lr2')
+  assert.notEqual(c.id, 'cid-old')
+  assert.equal(sess.container.retiring.id, 'cid-old')
+})
+
+test('ensure (a failed commit write): the new container goes, the record names the old one', async () => {
+  seedTwoRepos({ name: 'dev', image: 'img:1' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n' })
+  /** @type {any} */
+  const sess = movedSession('lr3')
+  const manager = new m.ContainerManager({
+    persist: async () => { throw new Error('disk full') },
+    bus: { emit: noop },
+    session: () => sess,
+    sessions: () => [sess],
+    patchContainer: (_id, c) => { sess.container = c },
+    isSessionIdle: () => true,
+    detach: noop
+  })
+  await assert.rejects(manager.ensure('lr3'), /disk full/)
+  assert.equal(sess.container.id, 'cid-old')
+  assert.equal(sess.container.retiring, undefined)
+  const removed = fake.of('rm').map((x) => x.args.at(-1))
+  assert.ok(removed.length === 1 && removed[0] !== 'cid-old', `the new one is removed, the old kept: ${removed}`)
+})
+
+test('ensure (read ↔ read-locked only): the container is restarted in place, not replaced', async () => {
+  seedTwoRepos({ name: 'dev', image: 'img:1' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n' })
+  const sess = movedSession('lr4', { repoModes: { repo: 'write', other: 'read-locked' } })
+  sess.container = { ...sess.container, repos: ['repo', 'other'], readonlyRepos: ['other'] }
+  const c = await managerFor(sess).ensure('lr4')
+  assert.equal(c.id, 'cid-old')
+  assert.equal(fake.of('create').length, 0)
+})
+
+test('ensure (codex, mounts changed): ~/.codex is carried from the old container into the new one, without auth.json', async () => {
+  withAgent('codex')
+  seedTwoRepos({ name: 'dev', image: 'img:1' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n', cpOut: 'ROLLOUTS' })
+  /** @type {any} */
+  const sess = movedSession('lr5', { agent: 'ag' })
+  sess.container.adapters = m.adaptersVolumeName(m.agentDef('codex'), 'amd64')
+  const c = await managerFor(sess).ensure('lr5')
+  const out = fake.of('cp').find((x) => x.args[2] === '-')
+  const into = fake.of('cp', '-')[0]
+  assert.equal(out.args[1], 'cid-old:/home/dev/.codex', 'out of the old container, from its agent home')
+  assert.equal(into.args[2], `${c.id}:/tmp/gurt-carry`)
+  assert.equal(into.stdin, 'ROLLOUTS', 'streamed through, never written on the host')
+  const move = fake.execs().find((e) => e.cmd.join(' ').includes('/tmp/gurt-carry/.codex'))
+  assert.ok(move, 'moved into place')
+  assert.equal(move.user, 'root')
+  assert.match(move.cmd.at(-1), /case "\$n" in 'auth.json'\) continue;; esac/)
+  assert.match(move.cmd.at(-1), /chown -R 'dev': '\/home\/dev\/.codex'/, 'handed to the agent user: root made it')
+  assert.equal(sess.container.retiring.id, 'cid-old')
+})
+
+test('ensure (codex, the carry-over fails): the replacement is given up and the old container kept', async () => {
+  withAgent('codex')
+  seedTwoRepos({ name: 'dev', image: 'img:1' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n', cpInFails: 1 })
+  /** @type {any} */
+  const sess = movedSession('lr6', { agent: 'ag' })
+  sess.container.adapters = m.adaptersVolumeName(m.agentDef('codex'), 'amd64')
+  await assert.rejects(managerFor(sess).ensure('lr6'), /could not copy the agent history/)
+  assert.equal(sess.container.id, 'cid-old')
+  const removed = fake.of('rm').map((x) => x.args.at(-1))
+  assert.ok(removed.length === 1 && removed[0] !== 'cid-old', `the new one is removed, the old kept: ${removed}`)
+})
+
+test('carryOverHistory: an old container without the directory carries nothing, and that is not an error', async () => {
+  fake.reset({ cpMissing: 'Error response from daemon: Could not find the file /home/dev/.codex in container cid-old' })
+  const carried = await m.carryOverHistory('cid-old', { containerId: 'cid-new', user: 'dev', cwd: '/workspaces' }, { dir: '.codex', exclude: ['auth.json'] }, noop)
+  assert.equal(carried, false)
+})
+
+test('ensure: a daemon that does not answer about the container to replace changes nothing', async () => {
+  seedTwoRepos({ name: 'dev', image: 'img:1' })
+  fake.reset({ volumeExists: true, volumeReady: true, psSession: 'cid-old\n', inspectUnknown: true })
+  /** @type {any} */
+  const sess = movedSession('lr7')
+  await assert.rejects(managerFor(sess).ensure('lr7'), /Docker did not answer/)
+  assert.equal(fake.of('create').length, 0, 'no replacement without its history')
+  assert.equal(sess.container.id, 'cid-old')
+})
+
+test('reconcile: with a retiring container beside it, the record keeps naming the one it names', async () => {
+  // The daemon lists one container per session label: here, the old one.
+  fake.ctl({ ps: 'lr8 cid-old docker\n', psSession: 'cid-new\ncid-old\n' })
+  const { sessions, manager } = reconcileSetup([
+    { id: 'lr8', container: { status: 'stopped', id: 'cid-new', repos: [], retiring: { status: 'stopped', id: 'cid-old', repos: [] } } }
+  ])
+  await manager.reconcile()
+  assert.equal(sessions[0].container.id, 'cid-new')
+  assert.equal(sessions[0].container.retiring.id, 'cid-old')
+  // Only the old one is left: the record goes back to it, so the next start
+  // replaces it again.
+  fake.ctl({ ps: 'lr8 cid-old docker\n', psSession: 'cid-old\n' })
+  await manager.reconcile()
+  assert.equal(sessions[0].container.id, 'cid-old')
+  assert.equal(sessions[0].container.retiring, undefined)
 })

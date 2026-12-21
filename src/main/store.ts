@@ -174,6 +174,20 @@ export async function ensureSessionHistory(
   for (const entry of historyPaths) await fs.mkdir(path.join(dir, historySlug(entry)), { recursive: true })
 }
 
+/** Whether the agent has written anything into this session's host history
+ *  dir: its container carried the history bind, so the conversation
+ *  survives a recreation (docs/requirements-live-session-config.md §6). An
+ *  absent or empty dir — a container from before the bind existed — says no. */
+export async function hasSessionHistory(ws: string, task: string, sessionId: string): Promise<boolean> {
+  const dir = sessionHistoryDir(ws, task, sessionId)
+  const entries = await fs.readdir(dir).catch(() => [] as string[])
+  for (const entry of entries) {
+    const inner = await fs.readdir(path.join(dir, entry)).catch(() => [] as string[])
+    if (inner.length) return true
+  }
+  return false
+}
+
 /** Path segments gurt itself owns inside the parent dir of each kind — a repo
  *  named `sessions` would collide with the task's session-log dir, etc.
  *  Compared case-insensitively (macOS default FS is case-insensitive). */

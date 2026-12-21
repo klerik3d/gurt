@@ -1,7 +1,6 @@
 # Requirements: changing a running session's repositories and MCP servers
 
-Status: phases 1–2 implemented, live checks pending (§11) · phases 3–4
-planned, simplified by decision 8, for a follow-up change · Target: gurt
+Status: phases 1–4 implemented, live checks pending (§11) · Target: gurt
 Electron MVP (this repo)
 
 This document is a work order. Read `requirements-session-container.md` (the
@@ -10,8 +9,9 @@ claims, the anchor), `requirements-acp-v2.md` §3 "Live MCP" and
 `requirements-agent-history.md` (the agent's history on the host) first.
 
 > **Changes** the workdir rule of `requirements-repo-mounts.md` §2.3: the
-> workdir is always `/workspaces` (§3). Once phase 4 lands, it also changes
-> that document's §2 ("modes are structural … fixed once it has run").
+> workdir is always `/workspaces` (§3), and that document's §2 ("modes are
+> structural … fixed once it has run"): a started session's repos and modes
+> change between turns (§5).
 > **Extends** `requirements-acp-v2.md` §3 "Live MCP" to every session.
 
 ## 1. Motivation
@@ -131,7 +131,7 @@ user:
   A sleeping session's change blocks wakes while it is written (`draining`,
   `mcpApplying`) and is undone in memory if the write fails.
 
-## 5. Repos and modes (phase 4, planned)
+## 5. Repos and modes (phase 4)
 
 ### 5.1 Applying a change
 
@@ -180,6 +180,24 @@ A container record from before `readonlyRepos` existed reads as matching any
 read-only set. The first change stamps the mounts it was created with (its
 current read-only set) before the record changes.
 
+As built, beside the steps above:
+
+- Before step 1, `ensure` asks the daemon whether the old container is
+  there (`dockerContainerPresence`). `absent`: there is nothing to keep or
+  carry, and a fresh container is created. A daemon that does not answer
+  fails the wake with nothing changed, rather than create a replacement
+  without the history.
+- `retiring` stays linked across later wakes, restarts and re-creations of
+  its successor until an agent has resumed after it (`connection.ts` calls
+  `retireReplacedContainer` after a successful `session/load` /
+  `session/resume`). The sweep of unnamed containers in `ensure` skips it.
+  A second replacement before that names the newer old container as
+  `retiring` and removes the older one after its commit.
+- The boot `reconcile` sees one container per session label. When the
+  record has a `retiring` link, it looks the named container up by id. If
+  only the old one is left, the record goes back to it (its own repos), so
+  the next wake replaces it again and carries its history.
+
 ### 5.3 Known limit
 
 `dockerRemove` swallows its errors, so a refused removal of the `retiring`
@@ -196,8 +214,8 @@ Repos (`liveRepoBlock`, shown on the disabled control):
 |---|---|
 | the agent kind keeps no history across a recreation (`historyPaths` empty and no carry-over: gemini, opencode, pi) | "<Agent> keeps its conversation inside the container; changing repositories would lose it." |
 | this session's history is not on the host (a container from before the history bind, and an empty host history dir), or, for a carry-over kind, no container is recorded to copy from | "This session started before its conversation was kept outside the container; changing repositories would lose it." |
-| the session runs a proactive template or a review | "This session's repositories are set by gurt." |
-| a turn, start, recovery, permission prompt, queued prompt or background work is in progress | "Repositories can be changed between turns." |
+| the session's role mounts everything `read` (proactive, watcher, reviewer), or RPM holds its clones for a review | "This session's repositories are set by gurt." |
+| a turn, start, recovery, permission prompt, queued prompt, background work, or a container coming up without an agent (`building`/`post`) is in progress | "Repositories can be changed between turns." |
 
 Per option, shown disabled with a hint, never hidden:
 
@@ -215,9 +233,10 @@ none is writable.
 MCP (`mcpEditBlock`): between turns (`canEditMcp` when attached,
 `canEditAsleep` when not), plus no background work on the reconnect path.
 
-## 7. codex history (phase 3, planned)
+## 7. codex history (phase 3)
 
-Mechanism B, carry-over, is the plan. Mechanism A (links into the host bind)
+Mechanism B, carry-over, is what is built (`carryOverHistory`,
+`carryOverScript` in `provision.ts`). Mechanism A (links into the host bind)
 needs a live check of SQLite over a Docker Desktop bind mount and the
 version-named index files; B needs neither.
 
@@ -230,8 +249,11 @@ version-named index files; B needs neither.
 - The old container is stopped first, so the SQLite files and their
   `-wal`/`-shm` are at rest. An old container without `~/.codex` carries
   nothing; any other failure fails the replacement (§5.2 step 5).
-- Re-verify the codex pin first (the table in `requirements-agent-history.md`
-  §3 was taken on 1.11.0; the pin is 2.7.0), and run the live check of §9.
+- Not yet done: re-verify the codex pin (the table in
+  `requirements-agent-history.md` §3 was taken on 1.11.0; the pin is 2.7.0),
+  and run the live check of §9. The check also covers a codex thread
+  started in an older container whose cwd was `/workspaces/<repo>`: the
+  replacement resumes it with cwd `/workspaces`.
 - Rejected: pointing `CODEX_HOME` into the bind (it would put `auth.json` on
   the host's disk).
 
@@ -255,11 +277,11 @@ version-named index files; B needs neither.
 2. **MCP** (§4) — *implemented.* Check live: a v1 claude-code session and a
    v2 codex session gain a newly added server and keep their conversation; a
    sleeping session applies the new selection on wake.
-3. **codex history** (§7) — *planned.* Check live on Linux and Docker
+3. **codex history** (§7) — *implemented.* Check live on Linux and Docker
    Desktop for macOS: a codex session, one turn, a repo change, the next
    message; `session/load` succeeds and the agent answers a question about
    the first turn; `auth.json` is not carried.
-4. **Repo change** (§5, §6, §8) — *planned.* Unit tests for the stop-then-
+4. **Repo change** (§5, §6, §8) — *implemented.* Unit tests for the stop-then-
    change flow, the option reasons, `sameMounts`, the replacement on wake
    (kept old container, commit, failure before the commit), and the
    carry-over; live: a claude-code and a codex session each get a repo added
@@ -278,27 +300,59 @@ phase.
   recreation.
 - Repo changes for kinds without host history.
 - Failure windows that need a crash or a Docker timeout at one exact moment
-  (decision 9), unless they lose data; F4 (§5.3) is one.
+  (decision 9), unless they lose data; F4 (§5.3) is one. Known others:
+  - Apply's stop fails (a Docker timeout): the adapter is already detached
+    and the record is unchanged; the next message reattaches to the same
+    container.
+  - The claims are checked at Apply. Another session may take a clone before
+    the next wake; that wake then waits for it, as any start does.
+  - The successor of a codex container is removed outside gurt (by hand, or
+    the daemon losing it) after the commit and before an agent resumed: the
+    next wake creates a fresh container without carrying the history over.
+    The old one stays linked as `retiring`, so nothing is deleted, but the
+    agent cannot resume until it is carried by hand.
+  - The retention sweep (`gcStopped`) removes a stopped codex container with
+    its history, as before this change; after that the repos of that
+    session cannot change (§6).
 
-## 11. As built (phases 1–2), and what is not verified
+## 11. As built, and what is not verified
 
-Key code: `src/main/containers.ts` (`containerLayout`, `projectPathsOf`,
-the scripts' `scriptDir`, the link call in `ensure`), `src/main/provision.ts`
-(`projectLinkScript`, `linkProjectPaths`, `scriptDir` in `createContainer` and
-`restartContainer`), `src/main/mcp/gurtServer.ts` (the workdir line in the
-instructions), `src/main/sessions/start.ts` (`setLiveMcp`,
-`reconnectWithMcp`, `dropAdapter`), `src/main/sessions/pure.ts`
-(`canEditAsleep`, `mcpApplyPath`, `mcpEditBlock`, `liveMcpOf`),
-`src/plugins/agents/*/manifest.ts` (`projectPaths`),
-`src/renderer/src/components/ChatSessionControls.tsx`.
+Key code:
+
+- Workdir (§3): `src/main/containers.ts` (`containerLayout`,
+  `projectPathsOf`, the scripts' `scriptDir`, the link call in `ensure`),
+  `src/main/provision.ts` (`projectLinkScript`, `linkProjectPaths`,
+  `scriptDir` in `createContainer` and `restartContainer`),
+  `src/main/mcp/gurtServer.ts` (the workdir line in the instructions),
+  `src/plugins/agents/*/manifest.ts` (`projectPaths`).
+- MCP (§4): `src/main/sessions/start.ts` (`setLiveMcp`, `reconnectWithMcp`,
+  `dropAdapter`), `src/main/sessions/pure.ts` (`canEditAsleep`,
+  `mcpApplyPath`, `mcpEditBlock`, `liveMcpOf`),
+  `src/renderer/src/components/ChatSessionControls.tsx`.
+- Repos (§5, §6): `src/main/sessions/liveRepos.ts` (`liveRepoBlock`,
+  `optionBlock`, `liveRepoOptions`, `setLiveRepos`); `src/main/containers.ts`
+  (`sameMounts`, `readonlyReposOf`, the replacement in `ensure`,
+  `retireReplaced`, `reconcile`); `src/main/sessions/connection.ts` (the
+  retire after a resume); `SessionContainer.readonlyRepos`, `history`,
+  `retiring` in `src/shared/types.ts`; the `LiveRepos` block in
+  `src/renderer/src/components/ConfigTab.tsx`.
+- codex history (§7): `AgentManifest.historyCarryOver`,
+  `src/plugins/agents/codex/manifest.ts`, `carryOverHistory` and
+  `carryOverScript` in `src/main/provision.ts`.
 
 Tested without Docker or a real agent: `scripts/docker-runtime.test.mjs`
-(layout, scripts in the anchor directory, project links),
+(layout, scripts in the anchor directory, project links, `sameMounts`, the
+replacement kept as `retiring` and retired, a failed setup and a failed
+commit write, read ↔ read-locked restarted in place, the codex carry-over
+and its failure, a daemon that does not answer, `reconcile` with a
+`retiring` container), `scripts/live-repos.test.mjs` (the reasons of §6, the
+stop-then-change flow, a failed write, the stamp of an old record, no wake
+during the write, the retire after a resume and not after a failed one),
 `scripts/operator-role.test.mjs` (layout), `scripts/acp-v2-polish.test.mjs`
 (MCP in place, reconnect, a missing server, a failed write, asleep).
 
-Not verified live (no Docker daemon or agent where this was built): §9
-items 1 and 2.
+Not verified live (no Docker daemon or agent where this was built): all of
+§9's live checks, items 1–4.
 
 The first implementation of phases 3–4 (hot replacement under an attached
 agent) is not part of this change; it is kept outside the repository for

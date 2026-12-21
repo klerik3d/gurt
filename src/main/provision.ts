@@ -798,6 +798,29 @@ async function inspectImage(image: string): Promise<{ user: string; arch: string
   }
 }
 
+/** Whether the daemon has this container, without reading its silence as
+ *  "no": `absent` only on the daemon's own "no such container", `unknown` on a
+ *  timeout or any other failure. What a container replacement asks before it
+ *  decides there is nothing to carry over
+ *  (docs/requirements-live-session-config.md §5.2) — `dockerContainerExists`
+ *  folds `unknown` into `false`. */
+export function dockerContainerPresence(containerId: string): Promise<'present' | 'absent' | 'unknown'> {
+  return new Promise((resolve) => {
+    const child = spawn('docker', ['inspect', '-f', '{{.Id}}', containerId])
+    killAfter(child, PROBE_TIMEOUT_MS)
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()))
+    child.stderr.on('data', (d: Buffer) => (err += d.toString()))
+    child.on('error', () => resolve('unknown'))
+    child.on('close', (code) => {
+      if (code === 0 && out.trim()) resolve('present')
+      else if (code !== 0 && /no such (object|container)/i.test(err)) resolve('absent')
+      else resolve('unknown')
+    })
+  })
+}
+
 /** True if a container with this id exists (running or not). */
 export async function dockerContainerExists(containerId: string): Promise<boolean> {
   return run('docker', ['inspect', '-f', '{{.Id}}', containerId], () => {}, {
@@ -1518,6 +1541,86 @@ export async function linkProjectPaths(
   const { code } = await dockerExec({ ...t, user: 'root', cwd: root }, ['sh', '-c', script], log)
   if (code === 0) log(`project files of ${anchor} linked into ${root}: ${entries.join(', ')}`)
   else log(`could not link the project files of ${anchor} into ${root} (exit ${code})`)
+}
+
+/** Where a carried-over history is staged inside the new container. */
+const CARRY_STAGE = '/tmp/gurt-carry'
+
+/** The script that moves a staged history into place, as root: every
+ *  top-level entry of the staged `dir` except the excluded ones replaces the
+ *  same entry under `<home>/<dir>`; the directory goes to the agent user (and
+ *  its login group), and the stage is removed, excluded files included.
+ *  Pure, for its test. */
+export function carryOverScript(home: string, dir: string, exclude: readonly string[], user: string): string {
+  const src = shQuote(`${CARRY_STAGE}/${path.posix.basename(dir)}`)
+  const dst = shQuote(`${home}/${dir}`)
+  const skip = exclude.length ? `case "$n" in ${exclude.map(shQuote).join('|')}) continue;; esac; ` : ''
+  return (
+    `set -e; if [ -d ${src} ]; then mkdir -p ${dst}; ` +
+    `for e in ${src}/* ${src}/.[!.]* ${src}/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; ` +
+    `n=$(basename "$e"); ${skip}rm -rf ${dst}/"$n"; cp -a "$e" ${dst}/"$n"; done; ` +
+    `chown -R ${shQuote(user)}: ${dst}; fi; rm -rf ${CARRY_STAGE}`
+  )
+}
+
+/**
+ * Carry the agent's history from a replaced container into its replacement
+ * (docs/requirements-live-session-config.md §7): `docker cp` of
+ * `$HOME/<dir>` out of the old container (stopped, so its files are at rest),
+ * piped straight into a stage in the new one, then moved into place without
+ * the excluded entries (the credential file). Nothing is written to the
+ * host's disk: the archive only passes through this process's pipes.
+ *
+ * `$HOME` is the new container's: the same image and user as the old one, so
+ * the same path. An old container without that directory (its agent never
+ * wrote one) carries nothing, which is not an error. Any other failure
+ * throws: the caller gives up the replacement and keeps the old container,
+ * rather than start an agent that has lost its conversation.
+ */
+export async function carryOverHistory(
+  oldId: string,
+  t: ExecTarget,
+  carry: { dir: string; exclude: readonly string[] },
+  log: LogSink
+): Promise<boolean> {
+  const homeProbe = await dockerExec(t, ['sh', '-c', 'printf %s "$HOME"'], log, { quiet: true })
+  const home = homeProbe.stdout.trim()
+  if (homeProbe.code !== 0 || !home.startsWith('/')) throw new Error('could not read the agent home in the new container')
+  const root: ExecTarget = { ...t, user: 'root' }
+  const stage = await dockerExec(root, ['sh', '-c', `rm -rf ${CARRY_STAGE} && mkdir -m 700 ${CARRY_STAGE}`], log, { quiet: true })
+  if (stage.code !== 0) throw new Error('could not prepare the history stage in the new container')
+  const copied = await new Promise<{ ok: boolean; missing: boolean; err: string }>((resolve, reject) => {
+    const out = spawn('docker', ['cp', `${oldId}:${home}/${carry.dir}`, '-'])
+    const into = spawn('docker', ['cp', '-', `${t.containerId}:${CARRY_STAGE}`])
+    let err = ''
+    let outCode: number | null | undefined
+    let intoCode: number | null | undefined
+    const settle = (): void => {
+      if (outCode === undefined || intoCode === undefined) return
+      const missing = outCode !== 0 && /no such file|could not find/i.test(err)
+      resolve({ ok: outCode === 0 && intoCode === 0, missing, err: err.trim() })
+    }
+    out.stderr.on('data', (d: Buffer) => { err += d.toString() })
+    into.stderr.on('data', (d: Buffer) => { err += d.toString() })
+    out.on('error', reject)
+    into.on('error', reject)
+    // A missing source ends `out` at once; `into` then reads an empty archive
+    // and fails on its own — the source's verdict is the one kept.
+    into.stdin.on('error', () => {})
+    out.stdout.pipe(into.stdin)
+    out.on('close', (code) => { outCode = code; settle() })
+    into.on('close', (code) => { intoCode = code; settle() })
+  })
+  if (copied.missing) {
+    await dockerExec(root, ['rm', '-rf', CARRY_STAGE], log, { quiet: true })
+    log(`history: nothing to carry over (~/${carry.dir} is not in the old container)`)
+    return false
+  }
+  if (!copied.ok) throw new Error(`could not copy the agent history out of the old container${copied.err ? `: ${copied.err}` : ''}`)
+  const moved = await dockerExec(root, ['sh', '-c', carryOverScript(home, carry.dir, carry.exclude, t.user)], log, { quiet: true })
+  if (moved.code !== 0) throw new Error(`could not move the carried history into place (exit ${moved.code})`)
+  log(`history: carried ~/${carry.dir} over from the replaced container`)
+  return true
 }
 
 /**

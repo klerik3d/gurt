@@ -11,6 +11,7 @@ import type {
   DiffTarget,
   EnvConfig,
   EnvRef,
+  LiveRepoOptions,
   McpSelection,
   PromptContext,
   PromptImage,
@@ -434,6 +435,13 @@ export interface GurtApi {
   sessionCancel(id: string): Promise<void>
   sessionStopBackgroundTask(id: string, kind: string, taskId: string): Promise<void>
   sessionSetLiveMcp(id: string, selection: McpSelection[]): Promise<void>
+  /** What a started session's repos may change to right now, per repo and
+   *  mode, with the reasons for what may not
+   *  (docs/requirements-live-session-config.md §6). */
+  sessionLiveRepoOptions(id: string): Promise<LiveRepoOptions>
+  /** Change a started session's repos and modes between turns: stops its
+   *  container; the next wake recreates it with the new mounts (§5). */
+  sessionSetLiveRepos(id: string, repos: string[], repoModes: Record<string, RepoMode>): Promise<void>
   /** Empty this session's prompt queue and return what was in it, so the caller
    *  can put the text back in the composer instead of losing it (see
    *  {@link PendingPromptInfo}). */
@@ -789,6 +797,8 @@ const METHODS = {
   sessionPrompt: 'none', //     driving another agent
   sessionStopBackgroundTask: 'none',
   sessionSetLiveMcp: 'none',
+  sessionLiveRepoOptions: 'none',
+  sessionSetLiveRepos: 'none',
   sessionCancel: 'none', //     driving another agent
   sessionClearPending: 'none',
   sessionCancelPending: 'none',

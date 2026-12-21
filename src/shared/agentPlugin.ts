@@ -130,6 +130,16 @@ export interface AgentManifest {
    *  today — a pin bump re-checks this field, same rule as `skillsDir`.
    *  (docs/requirements-agent-history.md §3) */
   historyPaths: readonly string[]
+  /** For a kind whose history cannot be bound to the host (`historyPaths`
+   *  empty): the directory under `$HOME` that gurt carries from a replaced
+   *  container into its replacement — `docker cp` streamed through the host,
+   *  never written to its disk (docs/requirements-live-session-config.md §7).
+   *  `exclude` names top-level entries of `dir` that stay behind: the
+   *  credential file, which gurt writes afresh at every launch. A kind with
+   *  this set keeps its conversation across a repo change; a container
+   *  removed outside gurt's control (the boot reconcile, the retention sweep)
+   *  still takes it along. */
+  historyCarryOver?: { dir: string; exclude: readonly string[] }
   /** Repo paths this kind's CLI loads as instructions or settings when it
    *  works in a checkout: a name matches that file at any depth, a name
    *  ending in `/` that directory at any depth (case-insensitive). A reviewed

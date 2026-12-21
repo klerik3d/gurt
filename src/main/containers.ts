@@ -40,6 +40,7 @@ import {
   assertDockerDaemon,
   createContainer,
   dockerContainerExists,
+  dockerContainerPresence,
   dockerRemove,
   dockerInspectRunning,
   dockerRunning,
@@ -60,6 +61,7 @@ import {
   timedPhase,
   linkContainerHistory,
   linkProjectPaths,
+  carryOverHistory,
   writeContainerUserFile,
   SKILLS_MOUNT,
   HISTORY_MOUNT,
@@ -92,6 +94,37 @@ export function projectPathsOf(agent: Pick<AgentManifest, 'projectPaths'> | unde
 function sameRepos(a: string[] | undefined, b: string[]): boolean {
   return !!a && a.length === b.length && a.every((r, i) => r === b[i])
 }
+
+/** The repos a session mounts read-only, in its repo order. */
+export function readonlyReposOf(info: Pick<SessionInfo, 'role' | 'repos' | 'repoModes'>): string[] {
+  return info.repos.filter((r) => repoModeIsReadOnly(repoMode(info, r)))
+}
+
+/** Whether a container's mount list is the one the session needs: the same
+ *  repos in the same order, and the same of them read-only. `read` and
+ *  `read-locked` are the same mount — they differ only in the clone claim,
+ *  which the scheduler holds, not the container — so a change between them
+ *  restarts the container in place (docs/requirements-live-session-config.md
+ *  §5.2). A record from before `readonlyRepos` existed reads as matching. */
+export function sameMounts(
+  c: Pick<SessionContainer, 'repos' | 'readonlyRepos'>,
+  info: Pick<SessionInfo, 'role' | 'repos' | 'repoModes'>
+): boolean {
+  if (!sameRepos(c.repos, info.repos)) return false
+  if (!c.readonlyRepos) return true
+  const want = readonlyReposOf(info)
+  return c.readonlyRepos.length === want.length && want.every((r) => c.readonlyRepos!.includes(r))
+}
+
+/** A container record without its `retiring` link — what `retiring` holds. */
+function withoutRetiring(c: SessionContainer): Omit<SessionContainer, 'retiring'> {
+  const { retiring: _retiring, ...rest } = c
+  return rest
+}
+
+/** Whether two container ids name the same container: `docker ps` and
+ *  `docker create` disagree on short vs. full ids. */
+const sameId = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a)
 
 /** Whether this session's container carries the skills bind: it picked a skill
  *  at all, *and* its agent kind reads a skills directory (`AgentManifest.skillsDir`,
@@ -215,6 +248,9 @@ export interface ContainerManagerDeps {
   sessions(): SessionInfo[]
   /** Write the session's container state (persist + announce). */
   patchContainer(id: string, patch: SessionContainer | undefined): void
+  /** Write the session's record to disk now, awaited — the commit of a
+   *  container replacement (docs/requirements-live-session-config.md §5.2). */
+  persist(id: string): Promise<void>
   /** True when the session is neither busy nor mid-start. */
   isSessionIdle(id: string): boolean
   /**
@@ -278,6 +314,22 @@ export class ContainerManager {
 
   container(id: string): SessionContainer | undefined {
     return this.deps.session(id)?.container
+  }
+
+  /** Remove the container a replacement kept as `retiring`, once the agent
+   *  has attached to its successor (docs/requirements-live-session-config.md
+   *  §5.2 step 4). `dockerRemove` swallows its errors, so a removal the
+   *  daemon refused still drops the link (§5.3, deferred). */
+  async retireReplaced(sessionId: string): Promise<void> {
+    const old = this.container(sessionId)?.retiring
+    if (!old) return
+    if (old.id) {
+      this.forget(old.id)
+      await dockerRemove(old.id, this.logFor(sessionId))
+      this.logFor(sessionId)(`removed container ${old.id.slice(0, 12)}, replaced by ${this.container(sessionId)?.id?.slice(0, 12) ?? 'its successor'}`)
+    }
+    const now = this.container(sessionId)
+    if (now?.retiring && now.retiring.id === old.id) this.deps.patchContainer(sessionId, withoutRetiring(now))
   }
 
   status(id: string): SessionContainer['status'] {
@@ -395,7 +447,7 @@ export class ContainerManager {
       owned.id &&
       owned.remoteWorkspaceFolder &&
       owned.path &&
-      sameRepos(owned.repos, info.repos) &&
+      sameMounts(owned, info) &&
       adaptersCurrent(owned) &&
       (await dockerRunning(owned.id))
     )
@@ -420,55 +472,64 @@ export class ContainerManager {
     const invalid = validateEnvConfig(envCfg)
     if (invalid) throw new Error(`env "${envCfg.name}": ${invalid}`)
 
-    // A container this session owns but can no longer use — it was built for a
-    // different repo set. A stopped one on the same repo set is restarted in
-    // place, so only a repo change forces a rebuild.
-    // The same goes for one whose adapters volume is not the current one: a
-    // container from before the volume existed, or from before a pin bump. A
-    // mount cannot be added to or swapped in a live container, so it is
-    // re-created — what the old in-container `npm install -g` redid in place.
-    const adaptersStale = !!owned?.id && !adaptersCurrent(owned)
-    // An outdated container on the same repos is removed only once its
-    // replacement's image and volumes are ready (below, `retire`): a pull,
-    // build or first-use npm failure must leave the session as it was.
-    const retireLater = adaptersStale && !!owned?.id && sameRepos(owned.repos, info.repos) ? owned.id : undefined
-    if (owned?.id && !retireLater && ((owned.repos.length && !sameRepos(owned.repos, info.repos)) || adaptersStale)) {
-      this.deps.detach(sessionId)
-      this.forget(owned.id)
-      await dockerRemove(owned.id, provisionLog)
-    }
+    // A container this session owns but can no longer use. Built for another
+    // mount list — its repos, their order or which are read-only — it is
+    // replaced: the old one is stopped and *kept* (`retiring`) until the new
+    // one is committed to the record and the agent has attached to it, so a
+    // failure before the commit leaves the session on it, and a kind that
+    // carries its history over (§7) copies from it
+    // (docs/requirements-live-session-config.md §5.2).
+    // One on the same mounts whose adapters volume is not the current one (a
+    // container from before the volume existed, or from before a pin bump) is
+    // re-created too — a mount cannot be added to a live container — and
+    // removed once its replacement's image and volumes are ready
+    // (`retireLater`): a pull, build or first-use npm failure must leave the
+    // session as it was.
+    const ownedId = owned?.id
+    const adaptersStale = !!ownedId && !!owned && !adaptersCurrent(owned)
+    const mountsChanged = !!ownedId && !!owned && !sameMounts(owned, info)
+    const retireLater = adaptersStale && !mountsChanged ? ownedId : undefined
+    // Whether the container to replace is still there decides whether its
+    // history is carried over or there is none. A daemon that does not answer
+    // is neither: nothing is changed.
+    const presence = mountsChanged && ownedId ? await dockerContainerPresence(ownedId) : undefined
+    if (presence === 'unknown')
+      throw new Error(`Docker did not answer about container ${ownedId?.slice(0, 12)}; nothing was changed — try again`)
+    const replaced = mountsChanged && presence === 'present' ? owned : undefined
 
     // Containers carrying this session's label that its record cannot name.
     // `create` stamps the label but the id only reaches the record once `setup`
     // succeeded, so a start that died in between — the app quit, the machine
     // slept, Docker restarted — leaves one behind, possibly stopped part-way
     // through the setup script. Nothing may adopt it: the session would come up
-    // against a workspace the script never finished preparing.
+    // against a workspace the script never finished preparing. The container a
+    // replacement keeps as `retiring` is named, and stays.
     const recorded = owned?.id
+    const retiringId = owned?.retiring?.id
     const labeled = (await dockerSessionContainerIds(sessionId)) ?? []
     for (const id of labeled) {
       // Prefix, not equality — `docker ps` and `docker create` disagree on
       // short vs. full ids, the same way `teardown` has to allow for.
-      if (recorded && (id.startsWith(recorded) || recorded.startsWith(id))) continue
+      if ((recorded && sameId(id, recorded)) || (retiringId && sameId(id, retiringId))) continue
       provisionLog(`removing container ${id.slice(0, 12)} left by an unfinished start`)
       this.forget(id)
       await dockerRemove(id, provisionLog)
     }
 
-    // The container to restart in place: the record names one, on the same repo
-    // set, with the artifacts bind, and the daemon still has it. Anything else
+    // The container to restart in place: the record names one, on the same
+    // mounts, with the artifacts bind, and the daemon still has it. Anything else
     // is a fresh create — the mount list is fixed at create time, so a
     // container from before the artifacts bind existed is re-created once.
     const existing =
       owned?.id &&
-      sameRepos(owned.repos, info.repos) &&
+      !mountsChanged &&
       owned.artifacts &&
       adaptersCurrent(owned) &&
       (await dockerContainerExists(owned.id))
         ? owned
         : undefined
     if (owned?.id && !existing) {
-      if (sameRepos(owned.repos, info.repos) && !owned.artifacts)
+      if (!mountsChanged && !owned.artifacts)
         provisionLog(`re-creating the container to add the scope's shared ${CONTAINER_ROOT}/${ARTIFACTS} directory`)
       this.forget(owned.id)
     }
@@ -480,8 +541,9 @@ export class ContainerManager {
       {
         repos: info.repos,
         // An outdated container awaiting its replacement stays named until
-        // the replacement is ready — a failed start must not orphan it.
-        ...(existing ?? (retireLater ? owned : {})),
+        // the replacement is ready (or, replaced for its mounts, committed) —
+        // a failed start must not orphan it.
+        ...(existing ?? (retireLater || replaced ? owned : {})),
         status: 'building',
         error: undefined
       },
@@ -492,6 +554,10 @@ export class ContainerManager {
     // costs (a cold image build vs. a restart of an existing container).
     let phase: 'clone' | 'image' | 'up' = 'clone'
     let since = Date.now()
+    /** A replacement's new container, once it exists — removed again by a
+     *  failure before the commit. */
+    let createdId: string | undefined
+    let committed = false
     /** Close the running phase, logging its duration; opens `next` if given. */
     const enter = (next?: typeof phase): void => {
       log.info('provision.phase', { s: sessionId, phase, ms: Date.now() - since })
@@ -601,6 +667,16 @@ export class ContainerManager {
           this.forget(retireLater)
           await dockerRemove(retireLater, provisionLog)
         }
+        if (replaced?.id) {
+          provisionLog(`replacing container ${replaced.id.slice(0, 12)} for the session's new repositories`)
+          if (adaptersStale) await prepareReplacementVolumes(image, agent, provisionLog, sessionId)
+          // Nothing of the agent's may run in the old one while the new one
+          // comes up on the same clones, and a carry-over copies files at
+          // rest. Stopped unconditionally — a stop of a stopped container is
+          // a no-op — and a stop that fails fails the replacement.
+          this.deps.detach(sessionId)
+          await dockerStop(replaced.id, provisionLog)
+        }
         enter('up')
         const created = await createContainer(
           { session: sessionId, image, env: envCfg, workdir, scriptDir, mounts, skipSetup, ...(agent ? { agent } : {}) },
@@ -609,9 +685,17 @@ export class ContainerManager {
             // The container exists and its setup script starts: flip to `post`.
             // No id yet — a record naming a half-provisioned container is the
             // one thing that must never be written.
+            // A replacement leaves the record naming the old container until
+            // the commit below.
             onCreated: () =>
-              this.setStatus(sessionId, { repos: info.repos, artifacts: true, status: 'post' }, 'user'),
-            onSetupDone: (id, user, adapters) =>
+              this.setStatus(
+                sessionId,
+                replaced ? { ...replaced, status: 'post' } : { repos: info.repos, artifacts: true, status: 'post' },
+                'user'
+              ),
+            onSetupDone: (id, user, adapters) => {
+              createdId = id
+              if (replaced) return
               this.setStatus(
                 sessionId,
                 {
@@ -625,8 +709,10 @@ export class ContainerManager {
                 },
                 'user'
               )
+            }
           }
         )
+        createdId = created.containerId
         adapters = created.adapters
         execT = {
           containerId: created.containerId,
@@ -652,6 +738,11 @@ export class ContainerManager {
       // whose workdir is `/workspaces` — an older one still works in the repo.
       if (execT.cwd === CONTAINER_ROOT)
         await linkProjectPaths(execT, CONTAINER_ROOT, anchor?.cfg.name, projectPathsOf(agent), provisionLog)
+      // A kind whose history cannot be bound to the host carries it from the
+      // container being replaced (§7). A failure fails the replacement: an
+      // agent that lost its conversation is worse than the old mounts.
+      if (replaced?.id && agent?.historyCarryOver)
+        await carryOverHistory(replaced.id, execT, agent.historyCarryOver, provisionLog)
       // Deleted mid-start: this container was born after its session's delete
       // had already looked for one to take down, so nothing owns it and nothing
       // records it (`patchContainer` on a gone session is a no-op). Remove it
@@ -668,15 +759,49 @@ export class ContainerManager {
         user: execT.user,
         ...(execT.path ? { path: execT.path } : {}),
         repos: info.repos,
+        readonlyRepos: readonlyReposOf(info),
         artifacts: true,
-        ...(adapters ? { adapters } : {})
+        ...(adapters ? { adapters } : {}),
+        // Created with the history bind, or restarted as one that was.
+        ...(historyMounts.length && (!existing || existing.history) ? { history: true } : {}),
+        // A container kept by an earlier replacement stays named until an
+        // agent has attached after it — whatever happened to its successor.
+        ...(replaced
+          ? { retiring: { ...withoutRetiring(replaced), status: 'stopped' as const, error: undefined } }
+          : owned?.retiring
+            ? { retiring: owned.retiring }
+            : {})
       }
       this.setStatus(sessionId, next, 'user')
+      // The commit of a replacement (§5.2 step 3): on disk before anything
+      // relies on it. Until it lands, a failure puts the old container back.
+      if (replaced) await this.deps.persist(sessionId)
+      committed = true
+      // A container an earlier replacement kept, never retired (its agent did
+      // not attach), and now replaced by this one's own retiring entry: the
+      // record no longer names it.
+      if (replaced?.retiring?.id) {
+        this.forget(replaced.retiring.id)
+        await dockerRemove(replaced.retiring.id, provisionLog)
+      }
       enter()
       provisionLog('container is running')
       return next
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
+      if (replaced && !committed) {
+        // A replacement that failed before its commit: its container goes, and
+        // the record names the old one, stopped, with the error (§5.2 step 5).
+        // The record keeps the new repos, so the next wake tries again.
+        if (createdId) {
+          this.forget(createdId)
+          await dockerRemove(createdId, provisionLog)
+        }
+        this.setStatus(sessionId, { ...replaced, status: 'error', error: message }, 'error')
+        log.error('provision.fail', { s: sessionId, phase, code: errCtx(e).code, err: e })
+        provisionLog(`error: ${message} — kept container ${replaced.id!.slice(0, 12)}`)
+        throw e
+      }
       // Keep whatever the record already names (a container whose setup
       // succeeded, kept after a failed start script) — never invent an id.
       this.setStatus(
@@ -1246,9 +1371,22 @@ export class ContainerManager {
     const known = new Set<string>()
     for (const info of this.deps.sessions()) {
       known.add(info.id)
-      const c = info.container
-      if (!c) continue
-      const actual = live.get(info.id)
+      if (!info.container) continue
+      let actual = live.get(info.id)
+      // A replacement keeps its old container (`retiring`) beside the new
+      // one, and the daemon lists one container per session label: the one
+      // the record names is the one to check, if the daemon still has it.
+      // When only the old one is left, the record goes back to it — its own
+      // repos, so the next start replaces it again, carrying its history.
+      let c = info.container
+      if (actual && c.retiring && c.id && !sameId(actual, c.id)) {
+        const recorded = c.id
+        const retiring = c.retiring
+        const ids = await dockerSessionContainerIds(info.id)
+        const named = ids?.find((id) => sameId(id, recorded))
+        if (named) actual = named
+        else if (ids && retiring.id && sameId(actual, retiring.id)) c = { ...retiring }
+      }
       if (!actual) {
         // Container gone: keep the session, drop the record it can't use.
         this.deps.patchContainer(info.id, undefined)

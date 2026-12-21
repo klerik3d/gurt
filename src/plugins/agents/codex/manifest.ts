@@ -53,6 +53,13 @@ export const manifest: AgentManifest = {
   // `auth.json`, and stores an absolute `rollout_path` — binding those
   // files individually needs a live resume check first. Empty until then.
   historyPaths: [],
+  // Carried instead (docs/requirements-live-session-config.md §7): the whole
+  // `~/.codex` — rollouts, the sqlite index and its -wal/-shm — goes from a
+  // replaced container into its replacement, except `auth.json`, which gurt
+  // writes at every launch. The index stores an absolute `rollout_path`:
+  // still valid, because `$HOME` comes from the env's image, which a repo
+  // change cannot touch (the anchor is fixed).
+  historyCarryOver: { dir: '.codex', exclude: ['auth.json'] },
   // Instructions come from the cross-vendor AGENTS.md (the core's); project
   // config from `.codex/`.
   instructionPaths: ['.codex/'],

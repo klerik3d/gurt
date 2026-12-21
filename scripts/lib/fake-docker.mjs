@@ -65,6 +65,8 @@ if (a[0] === 'exec') {
     if (r.stderr) err(r.stderr)
     done(codes[Math.min(n, codes.length - 1)])
   }
+  // The agent home, as a login-less shell reports it (history carry-over).
+  if (joined.includes('printf %s "$HOME"')) { out(ctl.home ?? '/home/dev'); done(0) }
   if (joined.includes('__GURT_ENV__')) {
     out('noise__GURT_ENV__/home/dev__GURT_ENV__/usr/local/bin:/usr/bin:/bin__GURT_ENV__')
     done(0)
@@ -106,6 +108,8 @@ if (a[0] === 'ps') {
   else out(ctl.ps || '')
   done(0)
 }
+// ctl.inspectUnknown: 'inspect' fails without saying "no such" (a timeout).
+if (a[0] === 'inspect' && ctl.inspectUnknown) { err('context deadline exceeded\\n'); done(1) }
 if (a[0] === 'inspect') {
   if (ctl.inspectExit) { err('Error: No such object: ' + a[a.length - 1] + '\\n'); done(ctl.inspectExit) }
   const f = flag('-f')
@@ -113,6 +117,15 @@ if (a[0] === 'inspect') {
   done(0)
 }
 if (a[0] === 'network' && a[1] === 'ls') { out(ctl.netLs || ''); done(0) }
+// docker cp: 'cp <c>:<path> -' writes ctl.cpOut (a stand-in for the tar
+// stream), or fails with ctl.cpMissing's message; 'cp - <c>:<dir>' records
+// what it was fed and exits with ctl.cpInFails.
+if (a[0] === 'cp' && a[2] === '-') {
+  if (ctl.cpMissing) { err(ctl.cpMissing + '\\n'); done(1) }
+  out(ctl.cpOut ?? 'TAR')
+  done(0)
+}
+if (a[0] === 'cp' && a[1] === '-') { entry.stdin = fs.readFileSync(0, 'utf8'); done(ctl.cpInFails || 0) }
 done(0)
 `
 

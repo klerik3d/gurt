@@ -17,7 +17,9 @@ import {
   type ChatEntry,
   type ChatEntryBase,
   type EnvRef,
+  type LiveRepoOptions,
   type McpSelection,
+  type RepoMode,
   type SkillSelection,
   type PendingPromptInfo,
   type PersistedSession,
@@ -103,6 +105,7 @@ import { autoAllowOfMode } from './modes'
 import * as lifecycle from './lifecycle'
 import * as rpm from './rpm'
 import * as dpm from './dpm'
+import * as liveRepos from './liveRepos'
 import type { CloneHold, DpmHold } from './queue'
 
 /** One context object per manager instance and module: the modules take what they
@@ -632,6 +635,12 @@ export class SessionManager {
   private recordsFor(ws: string, task: string): PersistedSession[] { return persistence.recordsFor(SessionManager.persistenceCtx(this), ws, task) }
   private sessionsFor(ws: string, task: string): Session[] { return persistence.sessionsFor(SessionManager.persistenceCtx(this), ws, task) }
   private persistNow(s: Session): Promise<void> { return persistence.persistNow(SessionManager.persistenceCtx(this), s) }
+  /** Write one session's record to disk now — the container manager's commit
+   *  of a replacement (docs/requirements-live-session-config.md §5.2). */
+  async persistSession(sessionId: string): Promise<void> {
+    const s = this.sessions.get(sessionId)
+    if (s) await this.persistNow(s)
+  }
   flushForRestart(): Promise<void> { return persistence.flushForRestart(SessionManager.persistenceCtx(this)) }
   flushTask(ws: string, task: string): Promise<void> { return persistence.flushTask(SessionManager.persistenceCtx(this), ws, task) }
   private flushSessions(sessions: Session[]): Promise<void> { return persistence.flushSessions(SessionManager.persistenceCtx(this), sessions) }
@@ -832,6 +841,10 @@ export class SessionManager {
 
   stopBackgroundTask(sessionId: string, kind: string, id: string): Promise<void> { return start.stopBackgroundTask(SessionManager.startCtx(this), sessionId, kind, id) }
   setLiveMcp(sessionId: string, selection: McpSelection[]): Promise<void> { return start.setLiveMcp(SessionManager.startCtx(this), sessionId, selection) }
+  liveRepoOptions(sessionId: string): Promise<LiveRepoOptions> { return liveRepos.liveRepoOptions(SessionManager.liveReposCtx(this), sessionId) }
+  setLiveRepos(sessionId: string, repos: string[], repoModes: Record<string, RepoMode>): Promise<void> {
+    return liveRepos.setLiveRepos(SessionManager.liveReposCtx(this), sessionId, { repos, repoModes })
+  }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
     this.assertSessionWritable(sessionId)
@@ -1153,6 +1166,33 @@ export class SessionManager {
       get sessions() { return m.sessions },
       startMeta: (agent, configValues) => m.startMeta(agent, configValues),
       vocabulary: (s) => m.vocabulary(s)
+    }))
+  }
+
+  private static liveReposCtx(m: SessionManager): liveRepos.LiveReposCtx {
+    return cachedCtx(m, 'liveRepos', () => ({
+      assertSessionWritable: (sessionId) => m.assertSessionWritable(sessionId),
+      get bus() { return m.bus },
+      claims: (s) => m.claims(s),
+      drainPending: (s) => m.drainPending(s),
+      holdsClone: (s) => m.holdsClone(s),
+      reviewHolds: (sessionId) => m.cloneHolds.has(sessionId),
+      persistNow: (s) => m.persistNow(s),
+      push: (s, entry) => { m.push(s, entry) },
+      queuedSessions: () => m.queuedSessions(),
+      schedule: () => m.schedule(),
+      get sessions() { return m.sessions },
+      agentManifest: async (s) => {
+        const agent = s.info.agent || (await m.events.defaultAgentForWorkspace(s.ref.workspace))
+        const kind = agent ? m.agentKinds.get(agent) : undefined
+        return kind ? agentDef(kind) : undefined
+      },
+      workspaceRepos: async (ws) => (await m.events.workspaceRepos?.(ws)) ?? [],
+      hasHostHistory: async (s) => (await m.events.hasHostHistory?.(s.ref, s.info.id)) ?? false,
+      stopContainer: async (sessionId) => {
+        if (!m.events.stopContainer) throw new Error('cannot stop the container')
+        await m.events.stopContainer(sessionId)
+      }
     }))
   }
 

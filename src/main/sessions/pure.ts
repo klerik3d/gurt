@@ -215,7 +215,7 @@ export function canEditAsleep(s: Session): boolean {
   return s.info.state === 'started' && !s.attached && !s.busy && !s.draining &&
     !s.promptRunning && !s.nudgePending && !s.loading && !s.startInFlight &&
     !s.recovering && !s.polling && !s.pending.length && !s.pendingPermissions.size &&
-    !s.mcpApplying
+    !s.mcpApplying && !s.reposApplying
 }
 
 /** How a change of MCP servers reaches this session
@@ -240,7 +240,7 @@ export function mcpApplyPath(
  *  adapter, so it also needs no background work running. */
 export function mcpEditBlock(s: Session, path: McpApplyPath): string | undefined {
   if (s.info.state !== 'started') return 'MCP servers can be changed on a started session'
-  if (s.mcpApplying) return 'Applying the previous change.'
+  if (s.mcpApplying || s.reposApplying) return 'Applying the previous change.'
   if (path === 'asleep') return canEditAsleep(s) ? undefined : 'MCP servers can be changed between turns'
   if (!canEditMcp(s)) return 'MCP servers can be changed between turns'
   if (path === 'reconnect' && s.background?.length)

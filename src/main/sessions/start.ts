@@ -665,12 +665,6 @@ export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: Mc
   }
 }
 
-/** The reconnect path of {@link setLiveMcp}: kill the adapter (the container
- *  stays up), and attach a fresh one — the same reattach a wake does, which
- *  rebuilds the proxy scope from the record and resumes the agent session
- *  (`session/load` on v1, `session/resume` on v2) with the new list. The
- *  record carries the new selection while it attaches; a failure puts the
- *  old one back and attaches again with it. */
 /** Kill the session's adapter (the container stays up) so the next attach
  *  spawns a fresh one. The killed process is taken out of the slot at once
  *  and marked superseded: otherwise the next attach could find it still
@@ -683,6 +677,12 @@ export function dropAdapter(mgr: Pick<StartCtx, 'connections' | 'detach'>, sessi
   if (mgr.connections.get(sessionId) === conn) mgr.connections.delete(sessionId)
 }
 
+/** The reconnect path of {@link setLiveMcp}: kill the adapter (the container
+ *  stays up), and attach a fresh one — the same reattach a wake does, which
+ *  rebuilds the proxy scope from the record and resumes the agent session
+ *  (`session/load` on v1, `session/resume` on v2) with the new list. The
+ *  new selection rides `pendingMcp` while it attaches; a failure puts the
+ *  old one back and attaches again with it. */
 async function reconnectWithMcp(mgr: StartCtx, s: Session, selection: McpSelection[]): Promise<void> {
   const sessionId = s.info.id
   const old = s.info.mcp
