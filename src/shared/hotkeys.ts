@@ -34,7 +34,7 @@ export type HotkeyActionId =
   | 'gotoDiff'
   | 'gotoFiles'
   | 'gotoProactive'
-  | 'gotoWatchers'
+  | 'gotoWatchers' // shown as "Go to orchestrators"; the id is persisted in users' hotkey config
   | 'gotoArchive'
   | 'toggleTerminal'
   | 'gotoSettings'
@@ -60,7 +60,7 @@ export const HOTKEY_DEFS: HotkeyDef[] = [
   { id: 'gotoDiff', label: 'Go to diff', hint: 'show or hide scope changes, focusing the list' },
   { id: 'gotoFiles', label: 'Go to files', hint: 'show or hide scope files, focusing the tree' },
   { id: 'gotoProactive', label: 'Go to proactive', hint: 'show or hide proactive agents, focusing the list' },
-  { id: 'gotoWatchers', label: 'Go to watchers', hint: 'show or hide watchers, focusing the list' },
+  { id: 'gotoWatchers', label: 'Go to orchestrators', hint: 'show or hide orchestrators, focusing the list' },
   { id: 'gotoArchive', label: 'Go to archive', hint: 'open the archive' },
   { id: 'toggleTerminal', label: 'Toggle terminal', hint: 'show or hide the scope terminal' },
   { id: 'gotoSettings', label: 'Go to settings', hint: 'open settings' },

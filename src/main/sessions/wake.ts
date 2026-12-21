@@ -268,7 +268,7 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
  *  been stopped — `session/cancel` has nothing to cancel before the request
  *  went out (§3). Typed turns of a finished watcher are allowed. */
 export function assertNotStopped(s: Session): void {
-  if (s.turnGuard && s.info.watcher?.end) throw new Error('the watcher was stopped')
+  if (s.turnGuard && s.info.watcher?.end) throw new Error('the orchestrator was stopped')
 }
 
 /** The wake prompts this session has queued, final ones included. */
@@ -326,7 +326,7 @@ export function patchWatcher(mgr: WakeCtx, sessionId: string,
 export function wakeNow(mgr: WakeCtx, sessionId: string): void {
   const s = mgr.sessions.get(sessionId)
   const w = s?.info.watcher
-  if (!s || !watcherActive(w)) throw new Error('this watcher is not active')
+  if (!s || !watcherActive(w)) throw new Error('this orchestrator is not active')
   if (w.final) throw new Error('only finish_watch is left')
   if (mgr.watcherPaused(s)) throw new Error('paused — resume it first')
   if (mgr.queuedWakes(s).length) return
@@ -354,7 +354,7 @@ export function endWatcher(mgr: WakeCtx, sessionId: string, end: NonNullable<Wat
   s.info.wake = undefined
   drop(mgr, s, (p) => mgr.isWakeWork(p), 'watcher-ended')
   s.info.limitedUntil = s.pending.some((p) => p.auto) ? s.info.limitedUntil : undefined
-  mgr.push(s, { kind: 'system', text: `watcher finished · ${end.outcome} — ${end.summary}` })
+  mgr.push(s, { kind: 'system', text: `orchestrator finished · ${end.outcome} — ${end.summary}` })
   mgr.schedulePersist(s.ref)
   mgr.bus.emit('session.changed', { sessionId })
   mgr.bus.emit('tree.changed', undefined)
@@ -394,7 +394,7 @@ export function onWakeFailed(mgr: WakeCtx, s: Session, reason: string): void {
   if (!watcherActive(w) || !cfg) return
   if (w.final) {
     mgr.endWatcher(s.info.id, { outcome: 'expired', summary: `the final turn failed: ${reason}`, at: new Date().toISOString(), by: 'host' })
-    mgr.watcherHooks?.notify(s.info.id, 'error', `watcher expired — the final turn failed: ${reason}`, 'expired')
+    mgr.watcherHooks?.notify(s.info.id, 'error', `orchestrator expired — the final turn failed: ${reason}`, 'expired')
     return
   }
   s.wakeFailures = (s.wakeFailures ?? 0) + 1
@@ -422,7 +422,7 @@ export function onWatcherIncomplete(mgr: WakeCtx, s: Session): void {
     const last = [...s.entries].reverse().find((e) => e.kind === 'agent')
     const summary = (last && 'text' in last ? last.text : 'no report').slice(0, 500) || 'no report'
     mgr.endWatcher(s.info.id, { outcome: 'expired', summary, at: now, by: 'host' })
-    mgr.watcherHooks?.notify(s.info.id, 'warning', `watcher expired without a conclusion — ${summary}`, 'expired')
+    mgr.watcherHooks?.notify(s.info.id, 'warning', `orchestrator expired without a conclusion — ${summary}`, 'expired')
     return
   }
   const text = 'stopped without scheduling its next look'
@@ -452,7 +452,7 @@ export function onLimited(mgr: WakeCtx, s: Session, limit: { resetAt?: string | 
   // account's hold above stays, the automatic `continue` does not come back.
   const ended = s.info.watcher?.end
   if (ended && s.turnStartedAt !== undefined && Date.parse(ended.at) >= s.turnStartedAt) {
-    mgr.push(s, { kind: 'system', text: `limit reached — not continued, the watcher was stopped (resets ${formatResetAt(until, now)})` })
+    mgr.push(s, { kind: 'system', text: `limit reached — not continued, the orchestrator was stopped (resets ${formatResetAt(until, now)})` })
     return until
   }
   // A proactive run is not continued after the reset: its turn has ended, and

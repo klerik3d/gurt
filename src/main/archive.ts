@@ -160,8 +160,8 @@ export class ArchiveManager {
       if (config.proactive) throw new Error('Proactive agents cannot be archived')
       // A finished watcher archives whole (docs/requirements-watchers.md §2.3).
       if (config.watcher) {
-        if (automatic) throw new Error('Watchers are not auto-archived')
-        if (!this.kernel.sessions.listForTask(ws, task)[0]?.watcher?.end) throw new Error('A watcher can be archived once it has finished')
+        if (automatic) throw new Error('Orchestrators are not auto-archived')
+        if (!this.kernel.sessions.listForTask(ws, task)[0]?.watcher?.end) throw new Error('An orchestrator can be archived once it has finished')
       }
       return this.kernel.sessions.withTaskFrozen(ws, task, () =>
         this.kernel.terminals.withScopeBlocked(ws, task, () => withTaskChangesPaused(ws, task, async () => {
@@ -260,7 +260,7 @@ export class ArchiveManager {
       const { workspace: ws, task } = info
       this.protect(ws, task)
       if ((await store.getTask(ws, task)).proactive) throw new Error('Proactive runs cannot be archived separately')
-      if ((await store.getTask(ws, task)).watcher) throw new Error('A watcher cannot be archived')
+      if ((await store.getTask(ws, task)).watcher) throw new Error('An orchestrator cannot be archived')
       return this.kernel.sessions.withTaskFrozen(ws, task, async () => {
         if (this.kernel.sessions.taskHasPendingWork(ws, task))
           throw new Error('Finish or cancel queued and running work in this scope before archiving')

@@ -1,5 +1,10 @@
 # Requirements: watchers — one long-lived session that watches an outside process
 
+> **Shown as "Orchestrators" in the UI since 2026-12-21; internal ids unchanged**
+> (role `watcher`, `task.json.watcher`, work mode `watchers`, hotkey `gotoWatchers`,
+> notification type `watcher`, the MCP tools). The rest of this document keeps
+> the internal name.
+
 > **Extended by `requirements-agent-events.md`** (proposal): subscriptions to
 > event topics wake a watcher. An event is an interrupt beside §6.4's one
 > pending thing, not a replacement for it, and pending events ride whatever
