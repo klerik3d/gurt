@@ -455,8 +455,13 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       const origin = origins.get(key(ws, bound))
       // A scope whose drafts never landed (the app died between the scope and
       // its sessions) is finished here instead of answered empty.
-      if (!existing.length && origin?.agent === a.name) {
-        const prepared = await prepare()
+      const prepared = !existing.length && origin?.agent === a.name ? await prepare() : undefined
+      if (input.branch !== undefined) {
+        sessions.assertTaskWritable(ws, bound)
+        await store.setTaskBranch(ws, bound, input.branch)
+        if (!prepared) bus.emit('tree.changed', undefined)
+      }
+      if (prepared) {
         const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, bound, p, inherit))
         if (a.config.autoRun) autoRun(a, bound, drafted.map((d) => d.id))
         bus.emit('tree.changed', undefined)
@@ -481,14 +486,18 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     const taken = (n: string): boolean => {
       if (store.taskExists(ws, n) || agents.has(key(ws, n))) return true
       try {
-        store.validateNewTaskName(ws, n)
+        if (input.branch !== undefined) store.validateScopeIdentity(ws, n)
+        else store.validateNewTaskName(ws, n)
         return false
       } catch {
         return true // a reserved name ("skills", "repos", "main", …) or a branch clash
       }
     }
     let scope = base
-    for (let i = 2; taken(scope); i++) scope = `${base}-${i}`
+    for (let i = 2; taken(scope); i++) {
+      if (i > 1000) throw new Error('Cannot find a free scope name. Try another title.')
+      scope = `${base}-${i}`
+    }
     const origin: ProactiveOrigin = {
       agent: a.name,
       run: active.id,
@@ -499,7 +508,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       ...(a.config.label ? { label: a.config.label } : {})
     }
     // One write: the scope exists exactly when its refs are bound.
-    await store.createTask(ws, scope, { origin })
+    await store.createTask(ws, scope, { origin, ...(input.branch !== undefined && { branch: input.branch }) })
     indexOrigin(ws, scope, origin)
     const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, scope, p, inherit))
     if (a.config.autoRun) autoRun(a, scope, drafted.map((d) => d.id))

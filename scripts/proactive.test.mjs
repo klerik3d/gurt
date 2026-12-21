@@ -181,6 +181,7 @@ test('a run: list, propose, idempotency, attach', async () => {
 
   const made = await p.proposeScope({
     title: 'Checkout crash',
+    branch: 'fix/cart',
     summary: 'NPE in cart',
     refs: ['sentry:1'],
     sessions: [executor()]
@@ -188,6 +189,7 @@ test('a run: list, propose, idempotency, attach', async () => {
   assert.equal(made.created, true)
   assert.equal(made.scope, 'checkout-crash')
   const file = await m.getTask(ws, 'checkout-crash')
+  assert.equal(file.branch, 'fix/cart')
   assert.deepEqual(file.origin.refs, ['sentry:1'], 'the refs are written with the scope')
   assert.equal(file.origin.agent, 'triage')
   assert.equal(file.origin.run, run1)
@@ -308,10 +310,18 @@ test("a deleted scope frees its refs: they may be raised again", async () => {
 test('crash recovery: a scope whose drafts never landed is finished', async () => {
   // The app died between the scope's write and its drafts' persist.
   const origin = { agent: 'triage', run: 'gone', refs: ['sentry:77'], title: 'Orphan', summary: 'x', createdAt: new Date().toISOString() }
-  await m.createTask(ws, 'orphan', { origin })
+  await m.createTask(ws, 'orphan', { origin, branch: 'original' })
   await kernel.proactive.load({ workspaces: [{ name: ws, tasks: [{ name: 'orphan', origin }], proactive: [] }] })
   const run4 = await kernel.proactive.runNow(ws, 'triage')
-  const r = await tools(run4).proposeScope({ title: 'Orphan', summary: 'x', refs: ['sentry:77'], sessions: [executor()] })
+  const retry = { title: 'Orphan', summary: 'x', refs: ['sentry:77'], branch: 'replacement' }
+  await assert.rejects(
+    tools(run4).proposeScope({ ...retry, sessions: [executor(), { ...executor(), repos: ['unknown-repo'] }] }),
+    /unknown-repo/
+  )
+  assert.equal((await m.getTask(ws, 'orphan')).branch, 'original')
+  assert.equal(kernel.sessions.listForTask(ws, 'orphan').length, 0)
+  const r = await tools(run4).proposeScope({ ...retry, sessions: [executor()] })
+  assert.equal((await m.getTask(ws, 'orphan')).branch, 'replacement')
   assert.equal(r.created, false)
   assert.equal(r.scope, 'orphan')
   assert.equal(r.drafted.length, 1)
@@ -539,6 +549,7 @@ test('the proactive tool set', async () => {
       name: 'propose_scope',
       arguments: {
         title: 't',
+        branch: 'fix/cart',
         summary: 's',
         refs: ['sentry:1'],
         sessions: [{ role: 'executor', repos: [{ name: 'alpha', mode: 'write' }], prompt: 'p' }]
@@ -546,6 +557,7 @@ test('the proactive tool set', async () => {
     })
     assert.equal(ok.isError, undefined)
     assert.equal(calls.at(-1)[0], 'proposeScope')
+    assert.equal(calls.at(-1)[1].branch, 'fix/cart')
     const [proposed] = calls.at(-1)[1].sessions
     assert.deepEqual([proposed.repos, proposed.repoModes], [['alpha'], { alpha: 'write' }], 'repos reach the host as names + modes')
     const bare = await post('tools/call', {

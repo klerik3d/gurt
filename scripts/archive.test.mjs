@@ -89,6 +89,7 @@ test('rejects traversal, writes through symlinks, truncated streams and bad chec
 
 test('scope archive hides live scope, previews chat without extracting and restores only Gurt state and agent history', async () => {
   const info = await scope('feature/archived')
+  await store.setTaskBranch('work', info.task, 'review/archived')
   const dir = store.taskDir('work', info.task)
   const log = [{ seq: 1, type: 'entry', entry: { id: 1, kind: 'user', text: 'Important chat' } },
     { seq: 2, type: 'entry', entry: { id: 2, kind: 'agent', text: 'Saved answer' } }]
@@ -124,7 +125,11 @@ test('scope archive hides live scope, previews chat without extracting and resto
   assert.equal((await kernel.archive.readSession(archive.id, info.id))[1].text, 'Saved answer')
   assert.equal((await kernel.archive.readSession(archive.id, info.id))[2].text, 'saved@example.test')
   assert.equal(store.taskExists('work', info.task), false, 'preview never restores the scope')
+  await store.createTask('work', 'other-branch-owner', { branch: 'review/archived' })
+  await assert.rejects(kernel.archive.restore(archive.id), /already exists/)
+  await store.setTaskBranch('work', 'other-branch-owner', 'feature')
   await kernel.archive.restore(archive.id)
+  assert.equal(store.branchFor('work', info.task), 'review/archived')
   assert.equal(fs.existsSync(path.join(dir, 'repo')), false)
   assert.equal(fs.readFileSync(path.join(history, 'native.jsonl'), 'utf8'), 'agent state')
   assert.equal(kernel.sessions.snapshot(info.id).entries[1].text, 'Saved answer')

@@ -7,7 +7,7 @@ import { writeJsonDurable, syncDirectory } from './durableWrite'
 import type { Kernel } from './kernel'
 import * as store from './store'
 import { packScope, unpackScope } from './archiveFormat'
-import { applyLog, isActionable, sessionRole, type ChatEntry } from '../shared/types'
+import { applyLog, isActionable, sessionRole, type ChatEntry, type TaskFile } from '../shared/types'
 import { canAutoArchive, normalizeArchiveSettings, type ArchiveSettings, type ScopeArchive } from '../shared/archive'
 import { getTaskChanges, withTaskChangesPaused } from './changes'
 import { createLogger, dropSessionLog } from './log'
@@ -363,7 +363,6 @@ export class ArchiveManager {
         await this.restoreSessionIntoScope(meta)
         return
       }
-      store.validateNewTaskName(ws, task)
       const destination = store.taskDir(ws, task)
       if (existsSync(destination)) throw new Error('A scope or directory with this name already exists')
       const staging = await fs.mkdtemp(path.join(root(), '.restore-'))
@@ -379,8 +378,12 @@ export class ArchiveManager {
           r.info.archiveSeenAt = undefined
         }
         await writeJsonDurable(path.join(staging, 'sessions.json'), stored, { mode: 0o600, pretty: false })
-        await this.restoreTables(ws, task, stored.map((r) => r.info.id), staging)
-        await fs.rename(staging, destination)
+        const marker = JSON.parse(await fs.readFile(path.join(staging, 'task.json'), 'utf8')) as TaskFile
+        await store.withScopeWrite(ws, async () => {
+          store.validateNewTaskName(ws, task, undefined, marker.branch)
+          await this.restoreTables(ws, task, stored.map((r) => r.info.id), staging)
+          await fs.rename(staging, destination)
+        })
         // Its `dpm/` came back with it: whatever DPM kept of the name is stale.
         this.kernel.dpm.forget(ws, task)
         const restored = []

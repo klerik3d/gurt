@@ -958,9 +958,10 @@ export class Engine {
     const withStep = fold(rec.entries.slice(0, i + 1))
     // The first RPM executor step of a review-entry run carries the goal (§7.2): the fold before the step
     // says whether one went out already, so a re-send after a restart carries it too.
+    const facts = this.ports.sessions.info(executor)
     const brief: Brief | undefined =
       before.goal !== undefined && !before.briefed
-        ? { goal: before.goal, base: before.base, branch: this.ports.sessions.info(executor)?.task ?? '' }
+        ? { goal: before.goal, base: before.base, branch: facts ? this.ports.git.branchFor(facts.ws, facts.task) : '' }
         : undefined
     let text: string
     let line
@@ -1144,7 +1145,7 @@ export class Engine {
         const read = this.ports.forge ? await this.ports.forge.readPr(f.ws, f.task, input, repos) : { error: 'Reading pull requests is not available here.' }
         if ('error' in read) return refuse(`The pull request "${input}" cannot be reviewed: ${read.error}`)
         pr = read
-        const why = prProblem(pr, f)
+        const why = prProblem(pr, f, this.ports.git.branchFor(f.ws, f.task))
         if (why) return refuse(why)
         // …and its HEAD contains the PR's head commit (§11): a clone whose branch of that name holds other
         // commits, or lags behind a later push, would be reviewed with the PR attached. Fetched first, so a
@@ -1378,10 +1379,10 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * The PR a review entry's start refuses (§11): its repository is not mounted for write, or the scope is not its
  * head branch, so the clone does not continue it.
  */
-function prProblem(pr: PrRef, f: SessionFacts): string | undefined {
+function prProblem(pr: PrRef, f: SessionFacts, branch: string): string | undefined {
   if (!f.writeRepos.includes(pr.repo)) return `The pull request's repository "${pr.repo}" is not mounted for write.`
-  if (f.task !== pr.head) {
-    return `The scope \`${f.task}\` is not the PR's head branch \`${pr.head}\`, so its clone does not continue the PR. Start the review in a scope named \`${pr.head}\` (rename this one, or create it).`
+  if (branch !== pr.head) {
+    return `The scope branch "${branch}" is not the PR's head branch "${pr.head}". Start the review in a scope with branch "${pr.head}" set before its first clone.`
   }
   return undefined
 }

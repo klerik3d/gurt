@@ -1682,7 +1682,7 @@ export function App() {
             are already chosen — the footer shows them as it does for a started session. */}
         {activeInfo && (
           <span className="foot-env">
-            <EnvRepoMarks env={activeInfo.env} repos={activeInfo.repos} task={activeInfo.task} session={activeInfo} />
+            <EnvRepoMarks env={activeInfo.env} repos={activeInfo.repos} branch={workspaces.find(w => w.name === activeInfo.workspace)?.tasks.find(t => t.name === activeInfo.task)?.branch} session={activeInfo} />
             {activeContainer && <span>{containerDot(activeContainer.status).label}</span>}
           </span>
         )}

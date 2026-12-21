@@ -58,7 +58,7 @@ ideas, not its code.
 - **gurt merges on a forge.** This replaces the old rule that nothing is ever
   merged on a forge. Merging stays opt-in: `autoMerge`, per session (§3).
 - **The unit of delivery is (workspace, scope, repo), not a session.** A scope
-  is one branch `<task>`, and its clone is shared by all of its sessions
+  has one effective branch, and its clone is shared by all of its sessions
   (`architecture.md` → Model). So there is one PR per (scope, repo) at a time.
   Sessions only contribute *sources* and configuration.
 - **Unattended host git writes to an agent-writable clone** (commit, ref
@@ -249,21 +249,21 @@ tree, no update and no merge runs: the delivery waits for eligibility or calls.
   sₖ.tree, the step stops without moving the ref (`fail: tree-moved`) and the
   decision is taken again.
 - Commits made by the agent stay orphaned objects. That is intended.
-- HEAD must be `ref: refs/heads/<task>`, otherwise the delivery calls you
+- HEAD must be `ref: refs/heads/<branch>`, otherwise the delivery calls you
   (`wrong-branch`).
 
 ### 5.2 push
 
-- The host pushes `<sha>:refs/heads/<task>` to the URL from `RepoConfig`. It
+- The host pushes `<sha>:refs/heads/<branch>` to the URL from `RepoConfig`. It
   never reads remotes from the clone.
 - No force. Exception: after `adopt`, or after you choose `retry` on
-  `external`, `--force-with-lease=<task>:<last pushed sha>`.
+  `external`, `--force-with-lease=<branch>:<last pushed sha>`.
 - A non-fast-forward rejection calls you (`external`).
 - `local` method: no push (§7).
 
 ### 5.3 open-pr and watch
 
-- `gh pr create --repo <owner/name> --head <task> --base <default>
+- `gh pr create --repo <owner/name> --head <branch> --base <default>
   [--draft]`. The title and body come from s₁'s `pr` text, or else from its
   commit text. The body ends with one line of RPM facts when the chain has a
   mark ("Reviewed by gurt: R<n> reviews · <closed>/<rejected>/<deferred>").
@@ -379,7 +379,7 @@ config, hooks, filters, `core.fsmonitor`, remotes and alternates are hostile.
   store (`GIT_OBJECT_DIRECTORY=<clone>/.git/objects`), so the agent and RPM
   see them. Reads use it the same way.
 - The host writes refs and the index itself, atomically: a loose ref file
-  (temp + rename) for `refs/heads/<task>` and `refs/remotes/origin/<default>`;
+  (temp + rename) for `refs/heads/<branch>` and `refs/remotes/origin/<default>`;
   the index is built in the throwaway dir (`GIT_INDEX_FILE`) and renamed into
   `.git/index`. HEAD is read by hand as in `rpmPorts/git.ts` (`readHead`).
 - The working tree is changed only by a fast-forward. It runs under a hold and
@@ -563,9 +563,9 @@ interface DpmPorts {
     firstParents(ws, task, repo, sha, count): Promise<{ sha; tree; parents: string[] }[]>  // read-only: the commit probe (T9)
     commitTrees(ws, task, repo, c: { parent: string; commits: { tree: string; message: string; extraParent?: string }[]; expectTree: string }): Promise<string[] | 'tree-moved'>
     push(ws, task, repo, sha: string, lease?: string): Promise<'ok' | 'rejected'>
-    remoteHead(ws, task, repo): Promise<string | undefined>          // ls-remote refs/heads/<task> on the RepoConfig URL: the push probe
+    remoteHead(ws, task, repo): Promise<string | undefined>          // ls-remote refs/heads/<branch> on the RepoConfig URL: the push probe
     fetchDefault(ws, task, repo): Promise<{ commit: string; tree: string }>
-    fetchBranch(ws, task, repo): Promise<{ commit: string; tree: string } | undefined>  // refs/heads/<task> objects into the clone, no ref moves
+    fetchBranch(ws, task, repo): Promise<{ commit: string; tree: string } | undefined>  // refs/heads/<branch> objects into the clone, no ref moves
     fastForward(ws, task, repo, to: string): Promise<'ok' | 'tree-moved'>
     resetSoft(ws, task, repo, to: string): Promise<'ok' | 'tree-differs'>
     localMerge(ws, task, repo, sha: string): Promise<'ok' | 'behind'>
@@ -913,7 +913,7 @@ tree check. T9 should call `git.tree` when it records a source while the clone
 is at that tree, or T7 has RPM publish.
 
 `commitTrees`:
-- throws when HEAD is not on `refs/heads/<task>` (the engine reads `branchRef`
+- throws when HEAD is not on `refs/heads/<branch>` (the engine reads `branchRef`
   first, for `wrong-branch`);
 - does not compare the branch ref with `parent`, because agent commits are
   orphaned by design;
@@ -999,7 +999,7 @@ or the GraphQL query would be classified as if `gh` had said it ("rate limit"
 in a title is not a rate limit).
 
 **Calls:**
-- `findPr`: `gh pr list --head=<task> --state all`. A fork's PR from a branch of
+- `findPr`: `gh pr list --head=<branch> --state all`. A fork's PR from a branch of
   the same name is dropped (`isCrossRepository`). An open PR is preferred, else
   the newest one.
 - `openPr`: on "already exists", the open PR of that head is returned.
@@ -1308,7 +1308,7 @@ re-read before it calls.
 - `pause`: refused when already paused.
 - `resume`: refused unless paused or called. Like any command, it lifts a call.
 - `retry`: refused unless called.
-- `adopt`: needs quiet, HEAD on `refs/heads/<task>`, a commit, and HEAD ≠
+- `adopt`: needs quiet, HEAD on `refs/heads/<branch>`, a commit, and HEAD ≠
   tip. It journals HEAD and `treeOf(HEAD)`, not the working tree.
 - `stop`: writes `end stopped` at once (by dpm) when no step runs. With a step
   running, the engine interrupts it and ends the delivery (T9). Removing a
@@ -1704,7 +1704,7 @@ The read side (`add -A` by path, T5) is unchanged.
   `fastForward`. `commitTree` publishes the commit object only and moves no
   ref, which closes T5's open point.
 - The merge commit is `[tip, origin default]`, «Merge branch '<default>' into
-  <task>».
+  <branch>».
 - `conflict` and `unsupported` journal `fail conflict`, and `next` answers
   fix(conflict).
 - `updated` clears `seen.local.behind`. Filling `behind` stays T11's work
@@ -2018,8 +2018,7 @@ workspace.
 **Rename** (T8's and T11's open points) is refused while a delivery of the
 scope is open or waiting to open: `renameRefusal` first, then `freezeScope`
 after the containers stop. Such a delivery names the scope in its journal
-(`start`), in its queue item and in its PR's branch, and renaming all of those
-is not wiring. After the move, both names are forgotten, which also lets the
+(`start`) and in its queue item. Its PR branch stays fixed. After the move, both names are forgotten, which also lets the
 old one go. Ended deliveries keep the old task in `start`, and the views show
 it. **Open for T14.**
 
@@ -2387,7 +2386,7 @@ tasks adapt to these facts.
 8. **Holds**: `holdClones(sessionId)` is per session (`cloneHolds`), and the
    held session's own queued work still passes (`earlierQueueItem`). §9's hold
    blocks every writer, so it is a new kind of claim.
-9. **Names**: the branch is the scope name itself (`scopeBranch`). It may
+9. **Names**: the branch defaults to the scope name. Both may
    contain `/` (so loose-ref writes need parent dirs) and `#`, so a queue item
    `<task>#<n>` is split at the last `#`.
 10. **RPM runs**: `engine.ts` already opens a run for any settled `changes`

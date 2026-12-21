@@ -664,7 +664,7 @@ export async function createAgentDraft(mgr: DraftsCtx, spawnerId: string,
   // the `task.json` marker if missing — the session's first persist would
   // otherwise mkdir its way into a directory that is not a task (invisible
   // in the tree; see the same invariant at the IPC create boundary).
-  if (task !== spawner.ref.task) await mgr.events.ensureTask(spawner.ref.workspace, task)
+  if (task !== spawner.ref.task || req.branch !== undefined) await mgr.events.ensureTask(spawner.ref.workspace, task, req.branch)
   const info = mgr.createPreparedDraft(spawner.ref.workspace, task, prepared, inherit)
   // The one link `update_session` trusts: the spawner may correct this draft,
   // and nobody else's (the record is the stored one, so this persists with it).
@@ -779,7 +779,10 @@ export async function updateAgentDraft(mgr: DraftsCtx, spawnerId: string, sessio
         })
       : undefined
   // Validated and created if missing, as on create — see createAgentDraft.
-  if (moving) await mgr.events.ensureTask(ws, task)
+  if (moving || upd.branch !== undefined) {
+    target()
+    await mgr.events.ensureTask(ws, task, upd.branch)
+  }
   // The checks awaited: the user may have launched or deleted it meanwhile.
   target()
   const patch: SessionDraftPatch = {

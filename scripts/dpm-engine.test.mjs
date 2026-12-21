@@ -298,6 +298,7 @@ function world(name) {
       chatLine: (id, line) => w.lines.push({ id, kind: line.kind, label: line.label })
     },
     git: {
+      branchFor: (_ws, task) => task,
       method: async () => w.method,
       // One clone stands in for every scope's: on the task branch, it is on each scope's own.
       tree: async (_ws, task) => {

@@ -326,6 +326,7 @@ export interface SessionContainer {
  * the clones live on disk as `<task>/<repo>` and are discovered from there.
  */
 export interface TaskFile {
+  branch?: string
   /** ISO timestamp the task was created. Absent on tasks made before this was
    *  recorded — `buildTree` stands in the marker file's own birth time there,
    *  so the tree always carries one. */
@@ -572,6 +573,7 @@ export const roleDraftsCrossTask = (role: SessionRole): boolean => role === 'res
  * follows the *target repo* instead (see below).
  */
 export interface AgentSessionRequest {
+  branch?: string
   role: SessionRole
   /** Repo names, any number; their order is the session's. */
   repos: string[]
@@ -883,6 +885,9 @@ export interface Tree {
     /** Saved settings presets — see `WorkspaceFile.presets`. */
     presets?: WorkspacePresets
     tasks: {
+      branch: string
+      branchExplicit: boolean
+      branchLocked: boolean
       name: string
       /** ISO timestamp the task was created — see {@link TaskFile.createdAt}.
        *  Always present here (backfilled from the filesystem when the file has
@@ -1396,7 +1401,7 @@ export interface ThreadCommit {
   /** Full SHA; the UI shows the short prefix. */
   sha: string
   subject: string
-  /** Reachable from `origin/<task>`. */
+  /** Reachable from `origin/<branch>`. */
   pushed: boolean
 }
 

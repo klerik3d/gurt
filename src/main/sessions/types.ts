@@ -423,7 +423,7 @@ export interface SessionEvents {
   /** Make sure the task exists (create it if missing) — a draft may not land in
    *  a task directory without its `task.json` marker, so a cross-task
    *  `create_session` materializes its target first. */
-  ensureTask: (ws: string, task: string) => Promise<void>
+  ensureTask: (ws: string, task: string, branch?: string) => Promise<void>
   /** Destroy the container this session owns, if any — on delete, or when a
    *  draft is re-pointed at another repo/env. The clone stays. Resolves once
    *  the container is actually gone: the delete path waits for that before

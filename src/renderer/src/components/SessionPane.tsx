@@ -25,6 +25,7 @@ import { EntrySwitch, GOAL_PLACEHOLDER, ReviewTab, useReviewEntry } from '../../
 import { DeliveryTab } from '../../../dpm/ui'
 import { clearReviewJump, useReviewJump } from '../reviewJump'
 import { ReviewHost } from './ReviewHost'
+import { ScopeBranchField } from './ScopeControls'
 
 export function SessionPane({
   tree,
@@ -346,6 +347,9 @@ function NonStartedPane({
             prText={entry.prText}
             disabled={submitting}
           />
+          {entry.review && entry.prText.trim() && (
+            <ScopeBranchField tree={tree} ws={info.workspace} task={info.task} review />
+          )}
           <textarea
             aria-label="Session prompt"
             className="draft-prompt"

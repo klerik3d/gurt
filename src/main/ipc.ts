@@ -391,6 +391,11 @@ export function registerIpc(): void {
     watcherWakeNow: async (ws, name) => kernel.watchers.wakeNow(ws, name),
     watcherCheckNow: async (ws, name) => kernel.watchers.checkNow(ws, name),
     watcherCancelWake: async (ws, name) => kernel.watchers.cancelWake(ws, name),
+    setTaskBranch: async (ws, name, branch) => {
+      kernel.sessions.assertTaskWritable(ws, name)
+      await store.setTaskBranch(ws, name, branch)
+      kernel.bus.emit('tree.changed', undefined)
+    },
     renameTask: (ws, name, newName) => kernel.renameTask(ws, name, newName),
     taskDirtyRepos: (ws, name) => kernel.taskDirtyRepos(ws, name),
     setTaskMaxConcurrentSessions: (ws, name, max) =>

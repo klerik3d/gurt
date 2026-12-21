@@ -7,11 +7,10 @@ import path from 'node:path'
 import type { ChangedFile, DiffPair, DiffTarget, RepoChanges, ThreadCommit } from '../shared/types'
 import type { GitCommitOptions, GitPushOptions, UpdateStrategy } from '../shared/api'
 import { run } from './proc'
-import { cloneDir, taskDir } from './store'
+import { branchFor, cloneDir, taskDir } from './store'
 import { hostGitAccessForRepo, type HostGitAccess } from './git/env'
 import { isolated } from './git/isolated'
 import { canonicalRepoId } from '../shared/repoId'
-import { scopeBranch } from '../shared/scopeName'
 import { createLogger } from './log'
 import { openInTerminal } from './terminal'
 import { keyedChain } from './keyedChain'
@@ -81,7 +80,7 @@ export async function git(dir: string, access: HostGitAccess, args: string[], op
   })
 }
 
-export const branchFor = scopeBranch
+export { branchFor }
 
 /** SHA of `ref`, or '' when it does not exist. */
 async function revParse(dir: string, access: HostGitAccess, ref: string): Promise<string> {
@@ -150,13 +149,13 @@ const FORGES: {
 ]
 
 /** Compare URL for the task branch, or null when the origin matches no forge. */
-async function compareUrl(dir: string, access: HostGitAccess, task: string): Promise<string | null> {
+async function compareUrl(dir: string, access: HostGitAccess, branch: string): Promise<string | null> {
   const origin = (await git(dir, access, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
   const parsed = parseOrigin(origin)
   if (!parsed) return null
   const forge = FORGES.find((f) => f.match(parsed.host))
   if (!forge) return null
-  return forge.compareUrl(parsed, await defaultBranch(dir, access), branchFor(task))
+  return forge.compareUrl(parsed, await defaultBranch(dir, access), branch)
 }
 
 /**
@@ -168,9 +167,9 @@ async function compareUrl(dir: string, access: HostGitAccess, task: string): Pro
  *
  * Failure is non-fatal — the caller renders last-known refs, with no error UI.
  */
-function fetchPrune(dir: string, access: HostGitAccess, task: string): Promise<void> {
+function fetchPrune(dir: string, access: HostGitAccess, branch: string): Promise<void> {
   return serialized(dir, async () => {
-    const remoteRef = `refs/remotes/origin/${branchFor(task)}`
+    const remoteRef = `refs/remotes/origin/${branch}`
     const before = await revParse(dir, access, remoteRef)
     try {
       await git(dir, access, ['fetch', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS })
@@ -194,7 +193,7 @@ function fetchPrune(dir: string, access: HostGitAccess, task: string): Promise<v
 async function threadCommits(
   dir: string,
   access: HostGitAccess,
-  task: string,
+  branch: string,
   base: string | null
 ): Promise<ThreadCommit[]> {
   const commits = await git(dir, access, [
@@ -202,7 +201,7 @@ async function threadCommits(
     '--format=%H%x00%s',
     base ? `${base}..HEAD` : 'HEAD'
   ]).catch(() => '')
-  const remoteRef = `refs/remotes/origin/${branchFor(task)}`
+  const remoteRef = `refs/remotes/origin/${branch}`
   const pushed = new Set(
     (
       await git(dir, access, ['rev-list', base ? `${base}..${remoteRef}` : remoteRef]).catch(
@@ -231,7 +230,8 @@ async function repoChanges(
 ): Promise<RepoChanges> {
   const dir = cloneDir(ws, task, repo)
   const access = await hostGitAccessForRepo(ws, repo)
-  if (fetch) await fetchPrune(dir, access, task)
+  const branch = branchFor(ws, task)
+  if (fetch) await fetchPrune(dir, access, branch)
 
   // `-uall` lists every untracked file individually; the default `normal` mode
   // collapses a wholly-untracked directory into one `newdir/` entry, hiding its files.
@@ -253,14 +253,14 @@ async function repoChanges(
 
   const def = await defaultBranch(dir, access)
   // A clone of an empty remote has no `origin/<def>` to compare against, and it
-  // stays that way for the life of the clone — pushes go to `<task>`, never
+  // stays that way for the life of the clone — pushes go to the scope branch, never
   // to the default branch — so this is resolved on every call, not once.
   const base = (await revParse(dir, access, `origin/${def}`)) ? `origin/${def}` : null
-  const commits = await threadCommits(dir, access, task, base)
+  const commits = await threadCommits(dir, access, branch, base)
   const marker = await revParse(dir, access, 'refs/gurt/integrated')
   const integrated =
     commits.length === 0 || (!!marker && marker === (await revParse(dir, access, 'HEAD')))
-  const url = commits.some((c) => c.pushed) ? await compareUrl(dir, access, task) : null
+  const url = commits.some((c) => c.pushed) ? await compareUrl(dir, access, branch) : null
   const behindOut = base
     ? await git(dir, access, ['rev-list', '--count', `HEAD..${base}`]).catch(() => '0')
     : '0'
@@ -542,19 +542,22 @@ export async function push(
   const dir = cloneDir(ws, task, repo)
   const access = await hostGitAccessForRepo(ws, repo)
   await serialized(dir, async () => {
+    const branch = branchFor(ws, task)
+    // A leading '+' in a short branch name would force a raw refspec.
+    const ref = `refs/heads/${branch}`
     try {
       await git(dir, access, [
         'push', '-u',
         ...(options.forceWithLease === true ? ['--force-with-lease'] : []),
         ...(options.followTags === true ? ['--follow-tags'] : []),
         ...(options.noVerify === true ? ['--no-verify'] : []),
-        'origin', branchFor(task)
+        'origin', `${ref}:${ref}`
       ], { timeoutMs: PUSH_TIMEOUT_MS })
     } catch (e) {
       // docs/requirements-delivery.md §16 R7: git's hint, said as what happened and what to do.
       if (/non-fast-forward|fetch first|tip of your current branch is behind|\[rejected\]/i.test(String(e)))
         throw new Error(
-          `The remote branch ${branchFor(task)} has commits this clone does not have (pushed from elsewhere: a delivery, the forge, another clone). ` +
+          `The remote branch ${branch} has commits this clone does not have (pushed from elsewhere: a delivery, the forge, another clone). ` +
           'Push with "force with lease" to replace them with this clone\'s history, or look at the PR first.',
           { cause: e }
         )
@@ -610,7 +613,7 @@ export async function mergeToMain(ws: string, task: string, repo: string): Promi
     if (base) {
       const behind = await git(dir, access, ['rev-list', '--count', `HEAD..origin/${def}`])
       if (parseInt(behind.trim(), 10) > 0)
-        throw new Error(`${branchFor(task)} is behind ${def} — update from ${def} first`)
+        throw new Error(`${branchFor(ws, task)} is behind ${def} — update from ${def} first`)
     }
     await git(dir, access, ['push', 'origin', `HEAD:refs/heads/${def}`], {
       timeoutMs: PUSH_TIMEOUT_MS
@@ -619,52 +622,12 @@ export async function mergeToMain(ws: string, task: string, repo: string): Promi
   })
 }
 
-/** MVP delivery: the forge's compare URL for <task> (the IPC layer opens it). */
+/** MVP delivery: the forge's compare URL for the scope branch (the IPC layer opens it). */
 export async function prUrl(ws: string, task: string, repo: string): Promise<string> {
   const dir = cloneDir(ws, task, repo)
-  const url = await compareUrl(dir, await hostGitAccessForRepo(ws, repo), task)
+  const url = await compareUrl(dir, await hostGitAccessForRepo(ws, repo), branchFor(ws, task))
   if (!url) throw new Error('origin is not a known forge remote')
   return url
-}
-
-/**
- * Best-effort follow-up to a task rename: point each clone's local task branch
- * at the new name. Runs against the already-moved task dir, so `task` is the
- * new name and `oldTask` the one to look for. A clone with no such branch yet
- * (never provisioned, or provisioned under a different scheme) is skipped
- * rather than failing the whole rename.
- */
-export async function renameTaskBranches(ws: string, task: string, oldTask: string): Promise<void> {
-  const dir = taskDir(ws, task)
-  for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
-    if (!entry.isDirectory()) continue
-    const repoDir = path.join(dir, entry.name)
-    if (!existsSync(path.join(repoDir, '.git'))) continue
-    const access = await hostGitAccessForRepo(ws, entry.name)
-    const oldBranch = branchFor(oldTask)
-    if (!(await revParse(repoDir, access, oldBranch))) continue
-    await git(repoDir, access, ['branch', '-m', oldBranch, branchFor(task)]).catch((e: unknown) =>
-      log.warn('branch rename failed', { dir: repoDir, err: e })
-    )
-  }
-}
-
-/**
- * Clones of the task where a local branch named `newName` already exists, so
- * `renameTaskBranches` could not move the task branch onto it. Checked before
- * a rename starts rather than discovered half-way through it.
- */
-export async function taskBranchClashes(ws: string, task: string, newName: string): Promise<string[]> {
-  const clashes: string[] = []
-  const dir = taskDir(ws, task)
-  for (const entry of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
-    if (!entry.isDirectory()) continue
-    const repoDir = path.join(dir, entry.name)
-    if (!existsSync(path.join(repoDir, '.git'))) continue
-    const access = await hostGitAccessForRepo(ws, entry.name)
-    if (await revParse(repoDir, access, `refs/heads/${branchFor(newName)}`)) clashes.push(entry.name)
-  }
-  return clashes
 }
 
 export function openTaskInTerminal(ws: string, task: string): Promise<void> {

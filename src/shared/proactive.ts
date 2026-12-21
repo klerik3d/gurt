@@ -190,6 +190,9 @@ export const PROACTIVE_RUNS_KEPT = 50
 
 /** What the renderer's mode reads for one agent. */
 export interface ProactiveAgentView {
+  branch?: string
+  branchLocked?: boolean
+  branchExplicit?: boolean
   name: string
   config: ProactiveConfig
   state: ProactiveState
@@ -225,8 +228,7 @@ export const SCOPE_SLUG_MAX = 30
 
 /**
  * A scope name from a title: lowercase ascii words joined by `-`, cut to
- * {@link SCOPE_SLUG_MAX}. Scope names become branch names (`<task>` in every
- * clone), so only what git accepts everywhere is kept. The cut falls between
+ * {@link SCOPE_SLUG_MAX}. Scope names are inherited as branch names by default, so only what git accepts everywhere is kept. The cut falls between
  * words when a word ends in the second half of the limit, and mid-word only
  * when none does (one very long word).
  */
