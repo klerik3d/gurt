@@ -31,7 +31,9 @@ export const manifest: AgentManifest = {
   // so either version resumes the other's sessions.
   acpV2: true,
   // This pin acknowledges resume on an open thread, but the app server
-  // keeps its previous MCP configuration, even after a completed turn.
+  // keeps its previous MCP configuration, even after a completed turn. So a
+  // change reaches a codex session by reconnecting: a fresh adapter process
+  // resumed with the new list (docs/requirements-live-session-config.md §4).
   acpV2LiveMcpUnavailable: 'Codex ACP 2.7.0 cannot change MCP servers on an open session.',
   secretEnv: 'OPENAI_API_KEY',
   // §5.2.1: fed through a materialized `~/.codex/auth.json`, with the env var
@@ -54,6 +56,9 @@ export const manifest: AgentManifest = {
   // Instructions come from the cross-vendor AGENTS.md (the core's); project
   // config from `.codex/`.
   instructionPaths: ['.codex/'],
+  // AGENTS.md comes from the core; the project config is `.codex/`
+  // (docs/requirements-live-session-config.md §3).
+  projectPaths: ['.codex'],
 
   // An MCP tool call titled `Tool: <server>/<tool>` — the form gurt has read
   // for codex. Stale: codex-acp@2.2.2 titles one `mcp.<server>.<tool>`, and

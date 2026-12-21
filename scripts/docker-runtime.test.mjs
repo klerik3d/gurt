@@ -41,7 +41,7 @@ await bundle({
   stdin: {
     contents: `
       export * from ${S('src/main/provision.ts')}
-      export { ContainerManager, containerLayout, historyHostMounts } from ${S('src/main/containers.ts')}
+      export { ContainerManager, containerLayout, historyHostMounts, projectPathsOf } from ${S('src/main/containers.ts')}
       export { cloneDir, sessionHistoryDir } from ${S('src/main/store.ts')}
       export { agentDef } from ${S('src/shared/agents.ts')}
       export { flushSync } from ${S('src/main/log.ts')}
@@ -160,16 +160,18 @@ const info = (role, repos, repoModes) => ({
   ...(repoModes ? { repoModes } : {})
 })
 
-test('layout: single read-write clone → /workspaces/<repo>, workdir is the clone', () => {
+test('layout: single read-write clone → /workspaces/<repo>; workdir is /workspaces, scripts run in the clone', () => {
   const l = m.containerLayout(info('executor', ['alpha'], { alpha: 'write' }), [{ name: 'alpha', dir: '/h/alpha' }])
   assert.deepEqual(l.mounts, [{ type: 'bind', source: '/h/alpha', target: '/workspaces/alpha' }])
-  assert.equal(l.workdir, '/workspaces/alpha')
+  assert.equal(l.workdir, '/workspaces')
+  assert.equal(l.scriptDir, '/workspaces/alpha')
 })
 
 test('layout: mounted sessions → /workspaces/<name>, readonly per repo mode', () => {
   const one = m.containerLayout(info('researcher', ['a'], { a: 'read-locked' }), [{ name: 'a', dir: '/h/a' }])
   assert.deepEqual(one.mounts, [{ type: 'bind', source: '/h/a', target: '/workspaces/a', readonly: true }])
-  assert.equal(one.workdir, '/workspaces/a')
+  assert.equal(one.workdir, '/workspaces')
+  assert.equal(one.scriptDir, '/workspaces/a')
   // the role says nothing about the mount: a researcher may write
   const rw = m.containerLayout(info('researcher', ['a'], { a: 'write' }), [{ name: 'a', dir: '/h/a' }])
   assert.equal(rw.mounts[0].readonly, undefined)
@@ -184,6 +186,12 @@ test('layout: mounted sessions → /workspaces/<name>, readonly per repo mode', 
     ['/workspaces/c', true]
   ])
   assert.equal(multi.workdir, '/workspaces')
+  assert.equal(multi.scriptDir, '/workspaces/a', 'the anchor: the first write repo')
+  const readers = m.containerLayout(
+    info('researcher', ['b', 'c'], { b: 'read', c: 'read-locked' }),
+    [{ name: 'b', dir: '/h/b' }, { name: 'c', dir: '/h/c' }]
+  )
+  assert.equal(readers.scriptDir, '/workspaces/b', 'no write repo: the first repo')
   // a proactive run reads, whatever its record says
   const pro = m.containerLayout(info('proactive', ['a'], { a: 'write' }), [{ name: 'a', dir: '/h/a' }])
   assert.equal(pro.mounts[0].readonly, true)
@@ -191,6 +199,7 @@ test('layout: mounted sessions → /workspaces/<name>, readonly per repo mode', 
   const op = m.containerLayout(info('operator', []), [])
   assert.deepEqual(op.mounts, [])
   assert.equal(op.workdir, '/workspaces')
+  assert.equal(op.scriptDir, '/workspaces')
   assert.throws(() => m.containerLayout(info('executor', ['a']), []), /no repository/)
 })
 
@@ -869,13 +878,14 @@ test('ensure (executor, image env): clone → create with the clone at /workspac
   const mounts = create.args.flatMap((x, i) => (create.args[i - 1] === '--mount' ? [x] : []))
   assert.ok(mounts.includes(`type=bind,source=${clone},target=/workspaces/repo`), mounts.join(' | '))
   assert.ok(mounts.includes(`type=bind,source=${path.join(GURT_ROOT, 'wse', 'task', 'artifacts')},target=/workspaces/artifacts`), 'the scope artifacts dir, read-write')
-  assert.equal(create.args[create.args.indexOf('-w') + 1], '/workspaces/repo')
-  assert.deepEqual(
-    fake.execs().filter((e) => e.cmd.some((x) => x === 'echo prep' || x === 'echo go')).map((e) => e.cmd.at(-1)),
-    ['echo prep', 'echo go'],
-    'setup then start'
-  )
-  assert.equal(c.remoteWorkspaceFolder, '/workspaces/repo')
+  assert.equal(create.args[create.args.indexOf('-w') + 1], '/workspaces')
+  const scripts = fake.execs().filter((e) => e.cmd.some((x) => x === 'echo prep' || x === 'echo go'))
+  assert.deepEqual(scripts.map((e) => e.cmd.at(-1)), ['echo prep', 'echo go'], 'setup then start')
+  assert.deepEqual(scripts.map((e) => e.cwd), ['/workspaces/repo', '/workspaces/repo'], 'in the anchor repo')
+  assert.equal(c.remoteWorkspaceFolder, '/workspaces')
+  const link = fake.execs().find((e) => e.user === 'root' && e.cmd.join(' ').includes('ln -sfn'))
+  assert.ok(link, "the anchor's project files are linked into /workspaces")
+  assert.ok(link.cmd.at(-1).includes("'/workspaces/repo/AGENTS.md'"), link.cmd.at(-1))
   assert.equal(fake.of('pull').length, 0, 'an image already in the store is not pulled')
 })
 
@@ -1022,4 +1032,20 @@ test('ensure: an env with no image or Dockerfile fails the start before anything
   await assert.rejects(managerFor(sess).ensure('ex4'), /image or a Dockerfile is required/)
   assert.equal(fake.of('create').length, 0)
   assert.equal(sess.container, undefined, 'refused before anything is provisioned')
+})
+
+// --- docs/requirements-live-session-config.md §3: the workdir ---------------
+
+test('projectPathsOf: AGENTS.md always, then the kind\'s own', () => {
+  assert.deepEqual(m.projectPathsOf(undefined), ['AGENTS.md'])
+  assert.deepEqual(m.projectPathsOf(m.agentDef('claude-code')), ['AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md', '.claude', '.mcp.json'])
+  assert.deepEqual(m.projectPathsOf(m.agentDef('codex')), ['AGENTS.md', '.codex'])
+})
+
+test('projectLinkScript: links what the anchor has, never replaces a real entry, drops a stale link', () => {
+  const script = m.projectLinkScript('/workspaces', 'api', ['AGENTS.md', '.claude', '../x', 'a/b'])
+  assert.match(script, /ln -sfn '\/workspaces\/api\/AGENTS.md' '\/workspaces\/AGENTS.md'/)
+  assert.match(script, /if \[ -L '\/workspaces\/AGENTS.md' \] \|\| \[ ! -e '\/workspaces\/AGENTS.md' \]/, 'a real file or a mount stays')
+  assert.match(script, /elif \[ -L '\/workspaces\/.claude' \]; then rm -f '\/workspaces\/.claude'/)
+  assert.ok(!script.includes('../x') && !script.includes('a/b'), 'only plain top-level names')
 })

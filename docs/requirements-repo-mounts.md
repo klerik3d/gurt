@@ -16,6 +16,11 @@ mount table), `src/main/store.ts` (migration),
 > everything else about roles — turn contract, drafts as approval, the admin
 > surface — which is unchanged unless this document says otherwise.
 
+> **Superseded in part** by `requirements-live-session-config.md`: the
+> workdir is always `/workspaces`, with the anchor's project files linked in
+> (§3 there). Changing repos and modes on a started session is planned there
+> (§5).
+
 ## 1. Motivation
 
 A session's repos were simply "mounted"; whether they were writable, locked

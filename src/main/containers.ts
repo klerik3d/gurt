@@ -59,6 +59,7 @@ import {
   adaptersKeyOfVolume,
   timedPhase,
   linkContainerHistory,
+  linkProjectPaths,
   writeContainerUserFile,
   SKILLS_MOUNT,
   HISTORY_MOUNT,
@@ -79,6 +80,12 @@ import { proxyEnv, type ProxyConfig } from '../shared/proxy'
 import { ARTIFACTS, CONTAINER_ROOT } from '../shared/files'
 
 const log = createLogger('containers')
+
+/** What an agent of this kind reads from its cwd and gurt links in from the
+ *  anchor: the cross-vendor `AGENTS.md` plus the kind's own `projectPaths`. */
+export function projectPathsOf(agent: Pick<AgentManifest, 'projectPaths'> | undefined): string[] {
+  return [...new Set(['AGENTS.md', ...(agent?.projectPaths ?? [])])]
+}
 
 /** Order-sensitive: a reorder changes which repo is the build anchor, so it
  *  counts as a real change (forces a rebuild) same as adding/removing one. */
@@ -132,16 +139,20 @@ export function historyHostMounts(
  *
  * - every repo → `/workspaces/<name>`, read-only unless its mode is `write`
  *   (docs/requirements-repo-mounts.md §2.3), whether the session has one repo
- *   or several, so file paths never depend on the count; the workdir is that
- *   repo's directory when there is exactly one, else `/workspaces`. A repo-less
- *   session (an operator, say) has no repo mounts and works in `/workspaces`;
+ *   or several, so file paths never depend on the count;
+ * - the workdir is always `/workspaces`, whatever the repo count, so a change
+ *   of the repo set never moves the agent's cwd
+ *   (docs/requirements-live-session-config.md §3);
+ * - `scriptDir`, where the env's setup and start scripts run, is the anchor's
+ *   directory: an env belongs to its anchor repo and its scripts are written
+ *   for that repo's root. A repo-less session runs them in `/workspaces`;
  * - `extra` binds (skills, history) land at their own absolute targets.
  */
 export function containerLayout(
   info: SessionInfo,
   clones: { name: string; dir: string }[],
   extra: { hostDir: string; target: string; readonly?: boolean }[] = []
-): { mounts: ContainerMount[]; workdir: string } {
+): { mounts: ContainerMount[]; workdir: string; scriptDir: string } {
   const bind = (source: string, target: string, ro?: boolean): ContainerMount => ({
     type: 'bind',
     source,
@@ -154,10 +165,10 @@ export function containerLayout(
   const mounts = clones.map((c) =>
     bind(c.dir, `${CONTAINER_ROOT}/${c.name}`, repoModeIsReadOnly(repoMode(info, c.name)))
   )
-  const [only] = clones
-  const workdir = clones.length === 1 && only ? `${CONTAINER_ROOT}/${only.name}` : CONTAINER_ROOT
+  const anchor = anchorRepo(info)
+  const scriptDir = anchor && clones.some((c) => c.name === anchor) ? `${CONTAINER_ROOT}/${anchor}` : CONTAINER_ROOT
   for (const m of extra) mounts.push(bind(m.hostDir, m.target, m.readonly))
-  return { mounts, workdir }
+  return { mounts, workdir: CONTAINER_ROOT, scriptDir }
 }
 
 /**
@@ -548,7 +559,7 @@ export class ContainerManager {
         hostDir: await store.ensureArtifactsDir(info.workspace, info.task),
         target: `${CONTAINER_ROOT}/${ARTIFACTS}`
       }
-      const { mounts, workdir } = containerLayout(
+      const { mounts, workdir, scriptDir } = containerLayout(
         info,
         clones.map(({ cfg, dir }) => ({ name: cfg.name, dir })),
         [...skillMounts, ...historyMounts, artifactsMount]
@@ -573,7 +584,7 @@ export class ContainerManager {
           cwd: existing.remoteWorkspaceFolder ?? workdir,
           ...(existing.path ? { path: existing.path } : {})
         }
-        const execPath = await restartContainer(t, envCfg, bindSources, provisionLog, sessionId)
+        const execPath = await restartContainer(t, envCfg, bindSources, provisionLog, sessionId, scriptDir)
         execT = { ...t, path: execPath }
       } else {
         enter('image')
@@ -592,7 +603,7 @@ export class ContainerManager {
         }
         enter('up')
         const created = await createContainer(
-          { session: sessionId, image, env: envCfg, workdir, mounts, skipSetup, ...(agent ? { agent } : {}) },
+          { session: sessionId, image, env: envCfg, workdir, scriptDir, mounts, skipSetup, ...(agent ? { agent } : {}) },
           provisionLog,
           {
             // The container exists and its setup script starts: flip to `post`.
@@ -635,6 +646,12 @@ export class ContainerManager {
       })
       if (historyMounts.length)
         await linkContainerHistory(execT, sessionId, kind ?? 'unknown', historyPaths, provisionLog)
+      // The agent works in `/workspaces`, above the repos: the anchor's
+      // instructions and project settings are linked in where it looks
+      // (docs/requirements-live-session-config.md §3). Only into a container
+      // whose workdir is `/workspaces` — an older one still works in the repo.
+      if (execT.cwd === CONTAINER_ROOT)
+        await linkProjectPaths(execT, CONTAINER_ROOT, anchor?.cfg.name, projectPathsOf(agent), provisionLog)
       // Deleted mid-start: this container was born after its session's delete
       // had already looked for one to take down, so nothing owns it and nothing
       // records it (`patchContainer` on a gone session is a no-op). Remove it

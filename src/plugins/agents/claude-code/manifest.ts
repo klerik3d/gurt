@@ -56,6 +56,9 @@ export const manifest: AgentManifest = {
   // Project memory, its local variant, project settings / agents / commands,
   // and the project MCP servers it offers to load.
   instructionPaths: ['CLAUDE.md', 'CLAUDE.local.md', '.claude/', '.mcp.json'],
+  // What it reads from its cwd at startup — linked into `/workspaces` from
+  // the anchor repo (docs/requirements-live-session-config.md §3).
+  projectPaths: ['CLAUDE.md', 'CLAUDE.local.md', '.claude', '.mcp.json'],
 
   clientConfig: {
     path: '.claude/settings.json',

@@ -1253,7 +1253,18 @@ export interface SessionSnapshot {
    *  agent reports none. While any runs the session is not idle (auto-stop). */
   backgroundWork?: number | undefined
   backgroundTasks?: BackgroundTask[] | undefined
-  liveMcp?: { connected: string[]; applying: boolean; editable: boolean; unavailable?: string | undefined } | undefined
+  /** The session's MCP servers as the chat header edits them
+   *  (docs/requirements-live-session-config.md §4): present on every started
+   *  session. `path` is how a change reaches it — only the record while it
+   *  sleeps, the open connection (ACP v2 that applies it), or a fresh adapter
+   *  process. `unavailable` is why it cannot be edited right now. */
+  liveMcp?: {
+    connected: string[]
+    applying: boolean
+    editable: boolean
+    unavailable?: string | undefined
+    path: 'asleep' | 'in-place' | 'reconnect'
+  } | undefined
   /** ACP v2: the agent is doing work of its own outside gurt's turns — the
    *  background work above, or a foreground cycle it started itself
    *  (`running`, `requires_action`, `unknown`). The session is not idle, and

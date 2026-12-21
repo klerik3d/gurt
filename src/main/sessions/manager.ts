@@ -63,7 +63,7 @@ import {
   assertNotTemplate,
   awaitingUser,
   backgroundTaskTitle,
-  canEditMcp,
+  liveMcpOf,
   REWIND_NEEDS_FORK,
   syncAwaiting,
 } from './pure'
@@ -452,14 +452,7 @@ export class SessionManager {
       ...(s.acpSessionVersion === 2 ? { acpSessionVersion: 2 as const } : {}),
       ...(s.acpSessionVersion === 2 && s.forkless ? { rewindUnavailable: REWIND_NEEDS_FORK } : {}),
       ...(backgroundTasks?.length ? { backgroundWork: backgroundTasks.length, backgroundTasks } : {}),
-      ...(s.acpSessionVersion === 2 && (!conn || conn.protocol.version === 2) ? {
-        liveMcp: {
-          connected: s.attached ? s.attachedMcp ?? [] : [],
-          applying: !!s.mcpApplying,
-          editable: !conn?.protocol.capabilities.liveMcpUnavailable && canEditMcp(s),
-          unavailable: conn?.protocol.capabilities.liveMcpUnavailable
-        }
-      } : {}),
+      ...(s.info.state === 'started' ? { liveMcp: liveMcpOf(s, conn) } : {}),
       ...(agentWorking(s) ? { agentWorking: true as const } : {}),
       ...(modeless ? { modeless: true as const } : { modes: s.modes ?? cached?.modes }),
       plan: s.plan,

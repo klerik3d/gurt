@@ -1045,7 +1045,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
         {!skillsUnsupported &&
           skills.map((r) => <SkillTag key={r.selection.name} {...r} />)}
         <NetTag network={info.network} />
-        <InfoDot text="role, environment, repository, MCP, skills and network are fixed once a session leaves draft — duplicate it to change them and start over" />
+        <InfoDot text="role, environment, repository, skills and network are fixed once a session leaves draft — duplicate it to change them and start over. MCP servers change in the chat header." />
       </div>
       {skillsUnsupported && skills.length > 0 && (
         <div className="hc-note">

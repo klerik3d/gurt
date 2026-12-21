@@ -230,7 +230,14 @@ function mountsText(role: SessionRole, mounts: readonly { repo: string; mode: Re
         "`complete`'s `repos` ({ repo, commit, pr? }); a shared `commit` covers the\n" +
         'writable repos without an entry of their own.'
       : ''
-  return `Repositories:\n${lines.join('\n')}${multi}`
+  // The workdir is always the root, above the repos
+  // (docs/requirements-live-session-config.md §3): only the anchor's project
+  // files are linked there, so the agent is told where the others' are.
+  const cwd =
+    `\nYour working directory is ${CONTAINER_ROOT}, above the repositories. Each\n` +
+    'repository keeps its own instructions (AGENTS.md and the like) in its root —\n' +
+    'read them before you work in it.'
+  return `Repositories:\n${lines.join('\n')}${multi}${cwd}`
 }
 
 /** The scope's shared scratch dir, as every session's instructions state it. */

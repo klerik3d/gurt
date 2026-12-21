@@ -190,6 +190,10 @@ export interface Session {
   remoteCwd?: string | undefined
   busy: boolean
   mcpApplying?: boolean | undefined
+  /** While a reconnect applies a new MCP selection: the selection the
+   *  reattach uses, kept out of `info` (the persisted record) until the
+   *  adapter has resumed with it (docs/requirements-live-session-config.md §4). */
+  pendingMcp?: McpSelection[] | undefined
   attachedMcp?: string[] | undefined
   interrupted?: boolean | undefined
   recovering?: boolean | undefined

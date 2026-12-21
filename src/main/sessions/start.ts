@@ -28,7 +28,7 @@ import { resolveProxyPlan, type ResolvedProxyPlan } from '../proxy/config'
 import { timedPhase } from '../provision'
 import { sessionStarted, submitStart, type InvocationsCtx } from './invocations'
 import { autoAllowOfMode, modeOption, modesOfOption, nextModeId, normalizeConfigOptions, normalizeModes } from './modes'
-import { assertNotTemplate, canEditMcp, noteConnection } from './pure'
+import { assertNotTemplate, mcpApplyPath, mcpEditBlock, noteConnection } from './pure'
 import type { Connection, Session, SessionEvents, TurnOrigin } from './types'
 
 // Starting a session: the MCP servers and skills it gets, the config the agent is
@@ -89,7 +89,7 @@ export interface StartCtx extends InvocationsCtx {
  * the way up" is written.
  */
 export function noteUnattachedMcp(mgr: StartCtx, s: Session, attached: AcpHttpMcpServer[]): void {
-  for (const sel of s.info.mcp ?? []) {
+  for (const sel of s.pendingMcp ?? s.info.mcp ?? []) {
     if (attached.some((m) => m.name === sel.id)) continue
     mgr.bus.emit('provision.log', {
       key: s.info.id,
@@ -121,7 +121,7 @@ export async function attachMcp(
   // a host listener coming up): a watch armed after it would outlive the
   // teardown it was supposed to be undone by.
   const epoch = mgr.detachEpoch.get(s.info.id) ?? 0
-  const selection = desired ?? s.info.mcp
+  const selection = desired ?? s.pendingMcp ?? s.info.mcp
   // A renewal of the old selection must not enqueue a push after this edit.
   if (s.mcpApplying) scopeKeeper.unwatch(s.info.id)
   const isCurrent = () => (mgr.detachEpoch.get(s.info.id) ?? 0) === epoch && mgr.sessions.get(s.info.id) === s
@@ -560,27 +560,60 @@ async function resumeWithMcp(mgr: StartCtx, s: Session, conn: Connection, acpSes
   await mgr.applyAutoAllow(s, conn)
 }
 
-/** Change a connected ACP v2 session's MCP servers between turns: push the new
- *  scope to the proxy and resume the live adapter with the new routes. On
- *  failure, restore the previous selection; if even that fails, disconnect the
- *  session and revoke its proxy scope. */
+/** Change a started session's MCP servers between turns, by whichever path
+ *  reaches it (`mcpApplyPath`, docs/requirements-live-session-config.md §4):
+ *  - asleep: only the record changes; the next wake attaches the new list;
+ *  - in place (ACP v2 that applies it): push the new scope to the proxy and
+ *    resume the live adapter with the new routes;
+ *  - reconnect (anything else): a fresh adapter process, resumed with the
+ *    new list. The container stays up.
+ *  On failure, the previous selection is restored; if even that fails, the
+ *  session is disconnected and its proxy scope revoked. */
 export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: McpSelection[]): Promise<void> {
   mgr.assertSessionWritable(sessionId)
   const s = mgr.sessions.get(sessionId)
-  const conn = mgr.connections.get(sessionId)
-  if (!s?.acpSessionId || conn?.protocol.version !== 2 || !conn.mcpContext || !s.attached)
-    throw new Error('MCP editing requires a connected ACP v2 session')
-  if (conn.protocol.capabilities.liveMcpUnavailable) throw new Error(conn.protocol.capabilities.liveMcpUnavailable)
-  if (!canEditMcp(s)) throw new Error('MCP servers can be changed between turns')
+  if (!s) throw new Error('unknown session')
   if (!Array.isArray(selection) || selection.some((item) => !item ||
     typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(item.id) || item.id === 'gurt' ||
     (item.mode !== 'read-only' && item.mode !== 'full')) ||
     new Set(selection.map(({ id }) => id)).size !== selection.length)
     throw new Error('Invalid MCP selection')
+  const conn = mgr.connections.get(sessionId)
+  const path = mcpApplyPath(s, conn)
+  const blocked = mcpEditBlock(s, path)
+  if (blocked) throw new Error(blocked)
   const old = s.info.mcp
-  if (selection.length === (old?.length ?? 0) &&
-    selection.every(({ id, mode }) => old?.some((item) => item.id === id && item.mode === mode)) &&
-    selection.every(({ id }) => s.attachedMcp?.includes(id))) return
+  const same = selection.length === (old?.length ?? 0) &&
+    selection.every(({ id, mode }) => old?.some((item) => item.id === id && item.mode === mode))
+  if (path === 'asleep') {
+    if (same) return
+    // Nothing wakes the session while the write runs: a wake would attach
+    // the new list from the record and could keep it after the write failed.
+    // A prompt that arrives waits in the queue.
+    s.draining = true
+    s.mcpApplying = true
+    mgr.bus.emit('session.changed', { sessionId })
+    s.info.mcp = selection
+    try {
+      await mgr.persistNow(s)
+    } catch (e) {
+      // Not on disk, so not applied: the next wake must not pick it up.
+      if (old) s.info.mcp = old
+      else delete s.info.mcp
+      throw e
+    } finally {
+      s.mcpApplying = undefined
+      s.draining = false
+      mgr.bus.emit('session.changed', { sessionId })
+      if (mgr.sessions.get(sessionId) === s) void mgr.drainPending(s)
+      mgr.bus.emit('session.mcpSettled', { sessionId })
+    }
+    mgr.bus.emit('session.changed', { sessionId })
+    return
+  }
+  if (same && selection.every(({ id }) => s.attachedMcp?.includes(id))) return
+  if (path === 'reconnect') return reconnectWithMcp(mgr, s, selection)
+  if (!s.acpSessionId || !conn?.mcpContext) throw new Error('The session disconnected')
 
   const acpSessionId = s.acpSessionId
   const ctx = conn.mcpContext
@@ -624,6 +657,90 @@ export async function setLiveMcp(mgr: StartCtx, sessionId: string, selection: Mc
     const message = e instanceof Error ? e.message : String(e)
     throw new Error(ctx.proxy.token ? message.replaceAll(ctx.proxy.token, '[redacted]') : message, { cause: e })
   } finally {
+    s.mcpApplying = undefined
+    s.draining = false
+    mgr.bus.emit('session.changed', { sessionId })
+    if (mgr.sessions.get(sessionId) === s) void mgr.drainPending(s)
+    mgr.bus.emit('session.mcpSettled', { sessionId })
+  }
+}
+
+/** The reconnect path of {@link setLiveMcp}: kill the adapter (the container
+ *  stays up), and attach a fresh one — the same reattach a wake does, which
+ *  rebuilds the proxy scope from the record and resumes the agent session
+ *  (`session/load` on v1, `session/resume` on v2) with the new list. The
+ *  record carries the new selection while it attaches; a failure puts the
+ *  old one back and attaches again with it. */
+/** Kill the session's adapter (the container stays up) so the next attach
+ *  spawns a fresh one. The killed process is taken out of the slot at once
+ *  and marked superseded: otherwise the next attach could find it still
+ *  cached, and its late exit would reset the session its successor runs. */
+export function dropAdapter(mgr: Pick<StartCtx, 'connections' | 'detach'>, sessionId: string): void {
+  const conn = mgr.connections.get(sessionId)
+  mgr.detach(sessionId)
+  if (!conn) return
+  conn.superseded = true
+  if (mgr.connections.get(sessionId) === conn) mgr.connections.delete(sessionId)
+}
+
+async function reconnectWithMcp(mgr: StartCtx, s: Session, selection: McpSelection[]): Promise<void> {
+  const sessionId = s.info.id
+  const old = s.info.mcp
+  s.draining = true
+  s.mcpApplying = true
+  mgr.bus.emit('session.activity', { sessionId })
+  mgr.bus.emit('session.changed', { sessionId })
+  /** Back to the old list: the record, the scope and a fresh adapter on it. */
+  const restore = async (cause: unknown): Promise<void> => {
+    s.pendingMcp = undefined
+    if (old) s.info.mcp = old
+    else delete s.info.mcp
+    if (mgr.sessions.get(sessionId) !== s) return
+    dropAdapter(mgr, sessionId)
+    try {
+      await mgr.attach(s)
+    } catch {
+      mgr.detach(sessionId)
+      await mgr.events.revokeProxyScope(sessionId)
+      throw new Error('MCP changes failed and the previous setup could not be restored. Send a message to reconnect.', { cause })
+    }
+  }
+  try {
+    // Prepared against the live adapter's context first, as the in-place path
+    // does: a server that cannot be attached fails here, before the adapter
+    // is touched, and the old scope is pushed back.
+    const ctx = mgr.connections.get(sessionId)?.mcpContext
+    if (ctx) {
+      try {
+        await attachMcp(mgr, s, ctx, selection)
+      } catch (e) {
+        await attachMcp(mgr, s, ctx).catch(() => undefined)
+        throw e
+      }
+    }
+    // The reattach reads the new list from `pendingMcp`; the record keeps the
+    // old one until the adapter has resumed with it, so nothing persisted in
+    // the meantime (another session's save of the same file) carries it.
+    s.pendingMcp = selection
+    dropAdapter(mgr, sessionId)
+    try {
+      await mgr.attach(s)
+      // The reattach builds its own plan and, unlike the check above, drops a
+      // server it cannot attach instead of failing: what actually came up
+      // decides, not what was checked a moment earlier.
+      const missing = selection.filter(({ id }) => !s.attachedMcp?.includes(id))
+      if (missing.length) throw new Error(`Could not attach MCP servers: ${missing.map(({ id }) => id).join(', ')}`)
+      s.info.mcp = selection
+      s.pendingMcp = undefined
+      // Applied only once it is on disk: a failed write goes back to the old
+      // list everywhere — the record, the scope and the adapter.
+      await mgr.persistNow(s)
+    } catch (e) {
+      await restore(e)
+      throw e
+    }
+  } finally {
+    s.pendingMcp = undefined
     s.mcpApplying = undefined
     s.draining = false
     mgr.bus.emit('session.changed', { sessionId })

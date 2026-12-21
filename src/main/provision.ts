@@ -1154,6 +1154,10 @@ interface ContainerSpec {
   env: EnvConfig
   /** Container-side working directory of every exec. */
   workdir: string
+  /** Where the env's setup and start scripts run: the anchor repo's
+   *  directory (docs/requirements-live-session-config.md §3). Absent: the
+   *  workdir. */
+  scriptDir?: string
   /** Every mount except the node runtime and adapters volumes, added here. */
   mounts: ContainerMount[]
   /** The session's agent kind: its adapters volume is mounted read-only at
@@ -1331,13 +1335,14 @@ export async function createContainer(
     })
     hooks.onCreated?.()
     const target: ExecTarget = { containerId, user, cwd: spec.workdir }
+    const scripts: ExecTarget = { ...target, cwd: spec.scriptDir ?? spec.workdir }
     await alignUserUid(target, log)
     if (spec.env.setup?.trim()) {
       if (spec.skipSetup)
         log('read-only mount session: skipping the setup script (this role does not install dependencies)')
       else {
         log('running the setup script ...')
-        const r = await timedPhase(spec.session, 'setup', () => runScript(target, spec.env.setup!, log))
+        const r = await timedPhase(spec.session, 'setup', () => runScript(scripts, spec.env.setup!, log))
         if (r.code !== 0) {
           await dockerRemove(containerId, log)
           if (setupRetries < MAX_SETUP_RETRIES) {
@@ -1356,7 +1361,7 @@ export async function createContainer(
     hooks.onSetupDone?.(containerId, user, adapters)
     if (spec.env.start?.trim()) {
       log('running the start script ...')
-      const r = await timedPhase(spec.session, 'start', () => runScript(target, spec.env.start!, log))
+      const r = await timedPhase(spec.session, 'start', () => runScript(scripts, spec.env.start!, log))
       if (r.code !== 0) throw startScriptError(r)
     }
     const path = await timedPhase(spec.session, 'exec-path-probe', () => probeExecPath(target, log))
@@ -1371,20 +1376,22 @@ function startScriptError(r: ExecResult): Error {
 
 /**
  * Bring a stopped container of this session back (§3.4, restart): `docker
- * start` → the `start` script → the cached env probe (a missing one is probed
- * again — a container created by an older build has none recorded).
+ * start` → the `start` script (in `scriptDir`, the anchor's directory, when
+ * given) → the cached env probe (a missing one is probed again — a container
+ * created by an older build has none recorded).
  */
 export async function restartContainer(
   t: ExecTarget,
   env: EnvConfig,
   bindSources: string[],
   log: LogSink,
-  session?: string
+  session?: string,
+  scriptDir?: string
 ): Promise<string> {
   await timedPhase(session, 'docker-start', () => dockerStart(t.containerId, bindSources, log))
   if (env.start?.trim()) {
     log('running the start script ...')
-    const r = await timedPhase(session, 'start', () => runScript(t, env.start!, log))
+    const r = await timedPhase(session, 'start', () => runScript(scriptDir ? { ...t, cwd: scriptDir } : t, env.start!, log))
     if (r.code !== 0) throw startScriptError(r)
   }
   return t.path ?? (await timedPhase(session, 'exec-path-probe', () => probeExecPath(t, log)))
@@ -1457,6 +1464,60 @@ export async function linkContainerHistory(
     log(`history mounted at ${HISTORY_MOUNT}, linked as ${linked.map((e) => `~/${e}`).join(', ')}`)
   for (const f of failed)
     log(`could not link ${HISTORY_MOUNT} entry ~/${f.entry} into the agent's home (exit ${f.code})`)
+}
+
+/** A project path an agent reads from its cwd: one plain top-level name. */
+const PROJECT_PATH = /^[A-Za-z0-9._-]+$/
+
+/** POSIX single-quote, for a value that reaches `sh -c`. */
+const shQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`
+
+/**
+ * The script {@link linkProjectPaths} runs, as a pure function for its test.
+ * For each entry: when the anchor has it, `<root>/<entry>` becomes a link to
+ * it — unless that name is already something real (a repo mount, the
+ * artifacts directory), which is never replaced. When the anchor does not
+ * have it, a link left by an earlier start is removed, so no dangling link
+ * invites a CLI to write through it. Names that are not a plain top-level
+ * name are dropped here, whatever a manifest says.
+ */
+export function projectLinkScript(root: string, anchor: string, entries: readonly string[]): string {
+  const lines: string[] = []
+  for (const entry of new Set(entries)) {
+    if (!PROJECT_PATH.test(entry) || entry === '.' || entry === '..') continue
+    const src = shQuote(`${root}/${anchor}/${entry}`)
+    const dst = shQuote(`${root}/${entry}`)
+    lines.push(
+      `if [ -e ${src} ] || [ -L ${src} ]; then` +
+        ` if [ -L ${dst} ] || [ ! -e ${dst} ]; then ln -sfn ${src} ${dst}; fi;` +
+        ` elif [ -L ${dst} ]; then rm -f ${dst}; fi`
+    )
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Link the anchor repo's project files into the workdir (`/workspaces`), so
+ * the agent finds its instructions and project settings where it looks for
+ * them — its cwd — though the cwd is above the repos
+ * (docs/requirements-live-session-config.md §3). Runs as root: `/workspaces`
+ * is the image's directory, not the remote user's. Re-run after every
+ * container start; idempotent. Never fatal: an agent without the anchor's
+ * instructions still works, and the failure is logged.
+ */
+export async function linkProjectPaths(
+  t: ExecTarget,
+  root: string,
+  anchor: string | undefined,
+  entries: readonly string[],
+  log: LogSink
+): Promise<void> {
+  if (!anchor || !entries.length) return
+  const script = projectLinkScript(root, anchor, entries)
+  if (!script) return
+  const { code } = await dockerExec({ ...t, user: 'root', cwd: root }, ['sh', '-c', script], log)
+  if (code === 0) log(`project files of ${anchor} linked into ${root}: ${entries.join(', ')}`)
+  else log(`could not link the project files of ${anchor} into ${root} (exit ${code})`)
 }
 
 /**
