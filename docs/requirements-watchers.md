@@ -2,9 +2,12 @@
 
 > **Extended by `requirements-agent-events.md`** (proposal): subscriptions to
 > event topics wake a watcher. An event is an interrupt beside §6.4's one
-> pending thing, not a replacement for it (its §10.5). An `orchestrator` role
-> on this machinery may draft sessions, which relaxes §8 for that role only
-> (its §11). Inbound events, loopback only, are a later phase there (§17).
+> pending thing, not a replacement for it, and pending events ride whatever
+> turn comes next, a typed message included (its §8). The watcher becomes the
+> orchestrator, shown as "Orchestrator" in the UI with ids unchanged: it gains
+> `create_session` (executor and researcher drafts, cross-task) and
+> `read_events`, which replaces §4's "no `create_session`" and §8's "drafts
+> nothing" and "monitor, never act" (its §9).
 
 Status: **phase 2 (`watch`) is implemented** on top of phase 1: the poller
 (`src/main/watchPoller.ts`), the tool, its pure rules in `src/shared/watchers.ts`,
