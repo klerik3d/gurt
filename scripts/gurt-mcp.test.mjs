@@ -20,7 +20,8 @@ const S = (rel) => JSON.stringify(path.join(ROOT, rel))
 
 await bundle({
   stdin: {
-    contents: `export { buildGurtHttpServer, instructionsFor } from ${S('src/main/mcp/gurtServer.ts')}`,
+    contents: `export { ensureDraftTask, cloneDir, branchFor } from ${S('src/main/store.ts')}
+    export { buildGurtHttpServer, instructionsFor } from ${S('src/main/mcp/gurtServer.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
     sourcefile: 'entry.ts'
@@ -28,7 +29,9 @@ await bundle({
   outfile
 })
 
-const { buildGurtHttpServer, instructionsFor } = await import(pathToFileURL(outfile).href)
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gurt-mcp-branches-'))
+process.env.GURT_ROOT = root
+const { buildGurtHttpServer, instructionsFor, ensureDraftTask, cloneDir, branchFor } = await import(pathToFileURL(outfile).href)
 
 const TOKEN = 'test-token'
 /** Payloads the host callbacks received — the machine-readable outcomes. */
@@ -55,6 +58,7 @@ for (const role of ['executor', 'researcher', 'inspector']) {
       received.push(p)
     },
     onCreateSession: async (req) => {
+      if (req.branch !== undefined) await ensureDraftTask('ws', req.task, req.branch)
       drafted.push({ role, req })
       if (draftResult instanceof Error) throw draftResult
       return draftResult
@@ -62,6 +66,7 @@ for (const role of ['executor', 'researcher', 'inspector']) {
     // Stand-ins for the host's own-draft rule: only `sess-1` is this
     // session's, the rest is refused the way the session manager refuses it.
     onUpdateSession: async (sessionId, upd) => {
+      if (upd.branch !== undefined) await ensureDraftTask('ws', upd.task ?? 'short', upd.branch)
       updated.push({ role, sessionId, upd })
       if (sessionId !== 'sess-1') throw new Error(`"${sessionId}" is not a session you drafted`)
       return { sessionId, title: upd.title ?? 'fix review findings', state: 'draft' }
@@ -479,5 +484,34 @@ test('token / method guards', async () => {
 
 after(() => {
   for (const server of Object.values(servers)) server.close()
+  fs.rmSync(root, { force: true, recursive: true })
   fs.rmSync(outfile, { force: true })
+})
+
+test('MCP sets the target branch before cloning and refuses a different one afterwards', async () => {
+  const args = { role: 'executor', repos: [], prompt: 'review', task: 'short', branch: 'feat/one' }
+  assert.equal((await call('create_session', args, 'researcher')).isError, false)
+  assert.equal(branchFor('ws', 'short'), 'feat/one')
+  const patch = { session: 'sess-1', branch: 'feat/two' }
+  assert.equal((await call('update_session', patch, 'researcher')).isError, false)
+  assert.equal(branchFor('ws', 'short'), 'feat/two')
+  fs.mkdirSync(path.join(cloneDir('ws', 'short', 'repo'), '.git'), { recursive: true })
+  const refused = await call('create_session', args, 'researcher')
+  assert.equal(refused.isError, true)
+  assert.match(refused.text, /already has clones.*create a new scope/)
+  assert.equal((await call('update_session', patch, 'researcher')).isError, false)
+  assert.equal((await call('create_session', { ...args, branch: patch.branch }, 'researcher')).isError, false)
+})
+
+test('MCP rejects encoded aliases of a cloned scope with an inherited branch', async () => {
+  await ensureDraftTask('ws', 'feat/login')
+  fs.mkdirSync(path.join(cloneDir('ws', 'feat/login', 'repo'), '.git'), { recursive: true })
+  const task = 'feat%2Flogin'
+  const args = { role: 'executor', repos: [], prompt: 'review', task, branch: task }
+  const refused = await call('create_session', args, 'researcher')
+  assert.equal(refused.isError, true)
+  assert.match(refused.text, /exact scope name/)
+  await assert.rejects(ensureDraftTask('ws', task), /exact scope name/)
+  assert.equal(branchFor('ws', 'feat/login'), 'feat/login')
+  await ensureDraftTask('ws', 'feat/login', 'feat/login')
 })

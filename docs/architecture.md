@@ -151,11 +151,14 @@ tree is never polluted with Gurt files.
   maps to its secret by linking an `agent-token` or `oauth` credential (never storing it
   inline, like a repo's credential link); env var name + extra env are per-agent
 - **task** — unit of work, `~/.gurt/<ws>/<task>/`, holds repo clones; deletable.
-  The UI calls it a **scope**. Its name is its branch, so a new name must be a
-  valid git branch name (`src/shared/scopeName.ts`): `feat/login` is fine and
-  lives on disk as one directory, `feat%2Flogin`; `main`/`master`, a repo's
-  default branch, and names git cannot hold beside an existing scope (`feat`
-  next to `feat/login`, `Fix` next to `fix`) are refused
+  The UI calls it a **scope**. Its branch defaults to the scope name, so names
+  must be valid branches. A slash in a name is encoded on disk (`feat%2Flogin`).
+  The scope page can set `task.json`’s optional `branch` before the first clone.
+  MCP accepts `branch` on `create_session`, `update_session` and `propose_scope`.
+  Effective branches must be unique within the workspace, including case and
+  git prefix conflicts such as `feat` and `feat/login`. Renaming a scope keeps
+  an explicit branch and pins a cloned scope’s inherited branch to its old name.
+  Without clones, an inherited branch follows the new name.
 - **env** — a workspace entity and purely a *definition*, in Gurt's own format
   ([requirements-env-docker.md](requirements-env-docker.md)): an `image` or a
   `dockerfile` (+ build context/args/target), container `env`, and a `setup` and
@@ -174,8 +177,7 @@ tree is never polluted with Gurt files.
   carries the id-label `gurt.session=<id>`), and the record on the session is a
   cache reconciled against the daemon at boot. Managed from the task pane
   (stop / delete).
-- **clone** — `~/.gurt/<ws>/<task>/<repo>/` on a branch named after the task
-  (`<task>`), shared by
+- **clone** — `~/.gurt/<ws>/<task>/<repo>/` on its scope’s effective branch, shared by
   every session of the task that picked that repo, and outliving all of them
   (it holds their uncommitted work). Because it is one working tree, it is
   claimed per **mount mode**, a readers–writer lock: a `write` mount holds it
@@ -424,8 +426,9 @@ every container step addresses the **container id** in the session record —
 never a lookup by label. A container left by an unfinished start, or one made
 by an older build, is removed before a new one is created.
 
-1. clone repo into `~/.gurt/<ws>/<task>/<repo>/` (if missing), branch `<task>`
-   (an existing `origin/<task>` is continued rather than forked again)
+1. clone repo into `~/.gurt/<ws>/<task>/<repo>/` (if missing), then check out the
+   scope’s effective branch. Track an existing `origin/<branch>` when available.
+   Refuse the repository’s default branch even when it has a custom name.
 2. the image. An `image` env is pulled when it is not in the local store (the
    output streams to the provisioning log). A `dockerfile` env is built first:
    a temporary snapshot of the clone at HEAD (`git archive` — the working clone

@@ -98,6 +98,7 @@ function ports(root) {
       chatLine: () => {}
     },
     git: {
+      branchFor: (_ws, task) => task,
       method: async () => ({ method: 'pr' }),
       tree: async () => (p.gitReads++, { ...p.clone }),
       treeOf: async (_ws, _task, _repo, c) => p.trees[c] ?? assert.fail(`no tree for ${c}`),

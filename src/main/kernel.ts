@@ -119,8 +119,7 @@ export interface Kernel {
   /** Delete a whole workspace: every task, clone and session goes with it. */
   deleteWorkspace(ws: string): Promise<void>
   /** Rename a task: stops its envs (a running container's bind mount is
-   *  pinned to the old directory), moves the directory, and best-effort
-   *  renames its branch in every clone. */
+   *  pinned to the old directory), moves the directory and preserves cloned branches. */
   renameTask(ws: string, task: string, newName: string): Promise<void>
   /** Repos in this task whose clone has uncommitted changes. */
   taskDirtyRepos(ws: string, task: string): Promise<string[]>
@@ -286,8 +285,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // `task.json` marker) before the draft's first persist can mkdir into it.
       // `createTask` validates the agent-supplied name; an existing task is
       // simply drafted into.
-      ensureTask: async (ws, task) => {
-        if (!store.taskExists(ws, task)) await store.createTask(ws, task)
+      ensureTask: async (ws, task, branch) => {
+        sessions.assertTaskWritable(ws, task)
+        await store.ensureDraftTask(ws, task, branch)
+        if (branch !== undefined) bus.emit('tree.changed', undefined)
       },
       persist: (ws, task, records) => store.writeSessions(ws, task, records),
       saveAgentConfig: (agentId, cfg) => {
@@ -690,6 +691,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
         for (const task of ws.tasks) task.sessions = sessions.listForTask(ws.name, task.name)
         ws.proactive = proactive.views(ws.name)
         ws.watchers = watchers.views(ws.name)
+        for (const scope of [...ws.proactive, ...ws.watchers]) {
+          const marker = await store.getTask(ws.name, scope.name)
+          scope.branch = marker.branch ?? scope.name
+          scope.branchExplicit = marker.branch !== undefined
+          scope.branchLocked = (await store.taskClones(ws.name, scope.name)).length > 0
+        }
       }
       return t
     },
@@ -748,15 +755,9 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       try {
         // Up front, before any container is stopped for a rename that cannot happen.
         store.validateNewTaskName(ws, newName, task)
-        // An open delivery names the scope in its journal, its queue item and
-        // its PR's branch (docs/requirements-delivery.md T12).
+        // An open delivery names the scope in its journal and queue item (T12).
         const delivering = dpm.renameRefusal(ws, task)
         if (delivering) throw new Error(delivering)
-        // A case-only rename would find its own branch on a case-insensitive filesystem.
-        const clashes =
-          newName.toLowerCase() === task.toLowerCase() ? [] : await changes.taskBranchClashes(ws, task, newName)
-        if (clashes.length)
-          throw new Error(`branch "${newName}" already exists in ${clashes.join(', ')} — pick another scope name`)
         await terminals.withScopeBlocked(ws, task, async () => {
           await containers.stopTask(ws, task)
           // Decided again with DPM held still: a turn the stop ended, or one
@@ -773,7 +774,6 @@ export function createKernel(options: KernelOptions = {}): Kernel {
           dpm.forget(ws, task)
           dpm.forget(ws, newName)
           terminals.renameScope(ws, task, newName)
-          await changes.renameTaskBranches(ws, newName, task)
           sessions.renameTask(ws, task, newName)
           if (isAgent) await proactive.onAgentRenamed(ws, task, newName)
           else proactive.onScopeRenamed(ws, task, newName)

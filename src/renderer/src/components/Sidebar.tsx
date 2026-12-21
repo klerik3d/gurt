@@ -42,7 +42,7 @@ import { ScopeFilter, ScopeFocusToggle, ScopeSort } from './ScopeControls'
 import { useScopeAnchor } from '../scopeAnchor'
 import { ScopeRow } from './ScopeRow'
 import type { ScopeStatus } from '../scopeStatus'
-import { scopeNameInput } from '../../../shared/scopeName'
+import { scopeNameInput, type ScopeIdentity } from '../../../shared/scopeName'
 import {
   TaskRepositories,
   diffRowKey,
@@ -633,7 +633,6 @@ export function Sidebar({
    *  away, where focus has already gone somewhere the user chose. */
   const commitRename = async (refocus: boolean) => {
     const r = renaming
-    // A scope's name is its branch: committed as the branch it would become.
     const name = r?.kind === 'task' ? renameTaskDraft(r.task).name : renameDraft.trim()
     setRenaming(null)
     if (refocus) treeRef.current?.focus()
@@ -650,20 +649,6 @@ export function Sidebar({
           live.length &&
           !(await confirmDialog(
             `Renaming "${r.task}" stops the container(s) of: ${live.map((s) => s.title).join(', ')}. Continue?`,
-            { title: 'Rename scope', confirmText: 'Rename' }
-          ))
-        )
-          return
-        // Only the local branch follows the rename. One already on the remote
-        // stays there under the old name, with any pull request opened from it.
-        const pushed = (changes[taskKey(r.ws, r.task)] ?? []).filter(
-          (c) => !c.integrated && c.commits.some((k) => k.pushed)
-        )
-        if (
-          pushed.length &&
-          !(await confirmDialog(
-            `Branch "${r.task}" is already pushed in: ${pushed.map((c) => c.repo).join(', ')}. ` +
-              `The remote branch and its pull request keep the old name; the next push creates "${name}".`,
             { title: 'Rename scope', confirmText: 'Rename' }
           ))
         )
@@ -1008,17 +993,17 @@ export function Sidebar({
 }
 
 /** Every name a new scope must not clash with — agents included: a proactive
- *  agent or a watcher is a scope on disk, and its name a branch like any other. */
-export function scopeNamesOf(ws: Tree['workspaces'][number] | undefined): string[] {
-  return [...(ws?.tasks ?? []), ...(ws?.proactive ?? []), ...(ws?.watchers ?? [])].map((t) => t.name)
+ *  agent or a watcher is also a scope on disk. */
+export function scopeNamesOf(ws: Tree['workspaces'][number] | undefined): ScopeIdentity[] {
+  return [...(ws?.tasks ?? []), ...(ws?.proactive ?? []), ...(ws?.watchers ?? [])]
 }
 
 /** Under a scope-name field: why the name cannot be a branch, or — when typing
- *  changed it (spaces → `-`) — the branch it will be. */
+ *  changed it (spaces → `-`) — the name that will be saved. */
 function ScopeNameHint({ draft, typed }: { draft: { name: string; error: string | null }; typed: string }) {
   if (draft.error) return <div className="error scope-name-hint">{draft.error}</div>
   if (draft.name && draft.name !== typed.trim())
-    return <div className="scope-name-hint">Branch: {draft.name}</div>
+    return <div className="scope-name-hint">Scope: {draft.name}</div>
   return null
 }
 
@@ -1092,7 +1077,7 @@ export function NameModal({
   placeholder?: string
   /** Set when the name is a new scope's — and so a branch: the scopes it must
    *  not clash with. The field then explains what git would refuse. */
-  scopeNames?: string[]
+  scopeNames?: ScopeIdentity[]
   onClose: () => void
   onSubmit: (name: string) => void
 }) {

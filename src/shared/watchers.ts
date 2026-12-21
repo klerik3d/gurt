@@ -157,6 +157,9 @@ export const isWakeOrigin = (o: unknown): o is WakeOrigin =>
 
 /** What the renderer's mode reads for one watcher. */
 export interface WatcherView {
+  branch?: string
+  branchLocked?: boolean
+  branchExplicit?: boolean
   name: string
   config: WatcherConfig
   /** The watcher's only session (absent only for a scope whose session is gone). */

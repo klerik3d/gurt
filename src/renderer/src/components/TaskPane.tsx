@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from 'react'
+import { ScopeBranchField } from './ScopeControls'
 import type { Tree } from '../../../shared/types'
 import { agentKind, agentName, useAgents } from '../useAgents'
 import { alertDialog, confirmDialog } from '../dialog'
@@ -63,6 +64,8 @@ export function TaskPane({
       </div>
 
       <div className="tp-body">
+        <ScopeBranchField tree={tree} ws={ws} task={task} />
+        <div className="tp-sep" />
         {taskData.origin && (
           <>
             {/* Raised by a proactive agent (docs/design-proactive-agents.md §5):

@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { GitPort } from '../../rpm/main'
 import type { FileChange, RepoTree } from '../../rpm/core'
 import { isolated, readRef, safeBranchName, snapshotTree } from '../git/isolated'
-import { cloneDir } from '../store'
+import { branchFor, cloneDir } from '../store'
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
@@ -43,6 +43,7 @@ function parseNameStatus(out: string): FileChange[] {
 
 export function createGitPort(): GitPort {
   return {
+    branchFor,
     async trees(ws, task, repos): Promise<RepoTree[]> {
       const names = [...new Set(repos)].sort()
       return Promise.all(

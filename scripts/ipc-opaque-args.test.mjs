@@ -137,6 +137,7 @@ const SAFE_ARGS = new Set([
   'getPlanUsage',
   'taskDirtyRepos',
   // A workspace/task name and a number — the cap itself, nothing opaque.
+  'setTaskBranch',
   'setTaskMaxConcurrentSessions',
   'envImageStatus',
   'discoverDockerfiles',

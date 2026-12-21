@@ -167,6 +167,7 @@ function world(name, { executor = [], reviewer = [], check = [], checks = [{ rep
       chatRefs: (id) => w.lines.flatMap((l, i) => (l.id === id ? [{ executor: l.line.executor, run: l.line.run, seq: l.line.seq, items: l.line.items.map((x) => x.id), entryId: i + 1 }] : []))
     },
     git: {
+      branchFor: (_ws, task) => task,
       trees: async (_ws, _task, repos) => repos.map((repo) => ({ repo, head: 'c0ffee', tree: `tree${w.tree}` })),
       defaultBranch: async () => 'main',
       async mergeBase(_ws, _task, repo, branch) {
@@ -1729,7 +1730,8 @@ test('PR review entry: the PR base is the diff base, its title and description j
 
 test('PR review entry: an empty goal is the PR block alone', async () => {
   const w = world('pr-empty-goal', { checks: [], reviewer: [{}] })
-  await prEntry(w, { goal: '' })
+  w.ports.git.branchFor = () => 'feature/export'
+  await prEntry(w, { goal: '', task: 'short-name' })
   const s = await w.rest()
   assert.equal(s.journal[0].goal, PR_BLOCK)
   assert.equal(entryLines(w)[0].text, PR_BLOCK)
@@ -1740,7 +1742,7 @@ test('PR review entry: refused when the PR cannot be read or reviewed, or the sc
   await prEntry(w, { task: 't' })
   await poll(() => w.rpm.entry('e1').consumed, 'the entry is consumed')
   assert.deepEqual(w.rpm.runs('e1'), [])
-  assert.match(entryLines(w)[0].more, /^The scope `t` is not the PR's head branch `feature\/export`/)
+  assert.match(entryLines(w)[0].more, /^The scope branch "t" is not the PR's head branch "feature\/export"/)
   assert.equal(entryLines(w)[0].text, GOAL)
 
   for (const [name, error] of [

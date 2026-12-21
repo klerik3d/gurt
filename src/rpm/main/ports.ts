@@ -109,6 +109,7 @@ export interface SessionsPort {
 // --- §4.2 GitPort, CheckPort, NotifyPort, StorePort -------------------------------
 
 export interface GitPort {
+  branchFor(ws: string, task: string): string
   trees(ws: string, task: string, repos: string[]): Promise<RepoTree[]>
   /** The branch `origin/HEAD` points at in the clone, else `main` (requirements-rpm-review-entry §6.3). */
   defaultBranch(ws: string, task: string, repo: string): Promise<string>

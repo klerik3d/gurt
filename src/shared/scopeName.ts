@@ -1,10 +1,6 @@
-// A scope's name *is* its branch: every clone of the scope works on a branch
-// of exactly that name (provision.ts checks it out, changes.ts pushes it). So
-// the rules for a new scope name are git's rules for a branch name
-// (`git check-ref-format --branch`), plus the few gurt adds for the places the
-// name travels besides git — a directory on disk and a forge URL. Shared by
-// main, which enforces them, and the renderer, which explains them as the
-// user types.
+// A scope inherits its name as its branch until an explicit branch is set.
+// Clones fix that choice, so a later rename pins an inherited branch.
+// Shared by host enforcement and inline form validation.
 
 /** Longest scope name accepted. Generous for a branch, short enough to stay
  *  readable as one directory name. */
@@ -26,26 +22,32 @@ export function scopeNameProblem(name: string): string | null {
   if (!name) return 'Scope name must not be empty'
   if (name.length > SCOPE_NAME_MAX) return `Scope name must be at most ${SCOPE_NAME_MAX} characters`
   if (name !== name.normalize('NFC')) return 'Scope name must be in Unicode NFC form'
+  if (name.includes('%')) return 'Scope name must not contain "%"'
+  return branchNameProblem(name)?.replaceAll('Branch name', 'Scope name').replaceAll('branch name may', 'scope name may') ?? null
+}
+
+export function branchNameProblem(name: string): string | null {
+  if (typeof name !== 'string' || !name) return 'Branch name must not be empty'
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x20\x7f]/.test(name)) return 'Scope name must not contain spaces or control characters'
-  const bad = /[~^:?*[\\%]/.exec(name)
-  if (bad) return `Scope name must not contain "${bad[0]}"`
-  if (name.startsWith('-')) return 'Scope name must not start with "-"'
-  if (name.startsWith('/') || name.endsWith('/')) return 'Scope name must not start or end with "/"'
-  if (name.includes('//')) return 'Scope name must not contain "//"'
-  if (name.includes('..')) return 'Scope name must not contain ".."'
-  if (name.includes('@{')) return 'Scope name must not contain "@{"'
+  if (/[\x00-\x20\x7f]/.test(name)) return 'Branch name must not contain spaces or control characters'
+  const bad = /[~^:?*[\\]/.exec(name)
+  if (bad) return `Branch name must not contain "${bad[0]}"`
+  if (name.startsWith('-')) return 'Branch name must not start with "-"'
+  if (name.startsWith('/') || name.endsWith('/')) return 'Branch name must not start or end with "/"'
+  if (name.includes('//')) return 'Branch name must not contain "//"'
+  if (name.includes('..')) return 'Branch name must not contain ".."'
+  if (name.includes('@{')) return 'Branch name must not contain "@{"'
   if (name === '@' || name === 'HEAD') return `"${name}" is not a branch name`
-  if (name.endsWith('.')) return 'Scope name must not end with "."'
+  if (name.endsWith('.')) return 'Branch name must not end with "."'
   for (const part of name.split('/')) {
-    if (part.startsWith('.')) return 'No part of a scope name may start with "."'
-    if (part.endsWith('.lock')) return 'No part of a scope name may end with ".lock"'
+    if (part.startsWith('.')) return 'No part of a branch name may start with "."'
+    if (part.endsWith('.lock')) return 'No part of a branch name may end with ".lock"'
   }
   const lower = name.toLowerCase()
-  if (DEFAULT_BRANCHES.includes(lower)) return `"${name}" is a default branch — pick another scope name`
+  if (DEFAULT_BRANCHES.includes(lower)) return `"${name}" is a default branch — pick another name`
   const first = lower.split('/')[0]!
   if (name.includes('/') && MISLEADING_PREFIXES.includes(first))
-    return `Scope name must not start with "${first}/"`
+    return `Branch name must not start with "${first}/"`
   return null
 }
 
@@ -70,15 +72,26 @@ export function scopeNameConflict(
   for (const other of existing) {
     if (other === except) continue
     const o = other.toLowerCase()
-    if (o === lower) return `Scope "${other}" already exists`
+    if (o === lower) return `Branch "${other}" already exists`
     if (lower.startsWith(`${o}/`) || o.startsWith(`${lower}/`))
-      return `"${name}" and scope "${other}" cannot both be branches — git keeps one inside the other`
+      return `"${name}" and "${other}" cannot both be branches — git keeps one inside the other`
   }
   return null
 }
 
 /** The branch a scope's clones work on. */
-export const scopeBranch = (scope: string): string => scope
+export const effectiveBranch = (name: string, branch?: string): string => branch ?? name
+
+export const branchAfterRename = (name: string, branch: string | undefined, locked: boolean) =>
+  branch ?? (locked ? name : undefined)
+
+export function branchChangeProblem(current: string, next: string, locked: boolean, others: readonly string[]) {
+  if (current === next) return null
+  if (locked) return `This scope already has clones on "${current}". Keep that branch or create a new scope for "${next}".`
+  return branchNameProblem(next) ?? scopeNameConflict(next, others)
+}
+
+export type ScopeIdentity = { name: string; branch?: string; branchLocked?: boolean; branchExplicit?: boolean }
 
 /** The scope's directory name under its workspace: one path segment, so `/` is
  *  written `%2F`. Bijective because a scope name may not contain `%`; names
@@ -93,7 +106,7 @@ export const scopeFromDirName = (dir: string): string => dir.replaceAll('%2F', '
  *  there is nothing typed yet to complain about. */
 export function scopeNameInput(
   input: string,
-  existing: readonly string[],
+  existing: readonly (string | ScopeIdentity)[],
   except?: string
 ): { name: string; error: string | null } {
   // A rename left as it was is no rename — even of a name from before these
@@ -101,5 +114,11 @@ export function scopeNameInput(
   if (except !== undefined && input.trim() === except) return { name: except, error: null }
   const name = normalizeScopeName(input)
   if (!name || name === except) return { name, error: null }
-  return { name, error: scopeNameProblem(name) ?? scopeNameConflict(name, existing, except) }
+  const scopes: ScopeIdentity[] = existing.map(s => typeof s === 'string' ? { name: s } : s)
+  const current = scopes.find(s => s.name === except)
+  const others = scopes.filter(s => s.name !== except)
+  const duplicate = others.find(s => s.name.toLowerCase() === name.toLowerCase())
+  const conflict = current?.branchLocked || current?.branchExplicit ? null :
+    scopeNameConflict(name, others.map(s => effectiveBranch(s.name, s.branch)))
+  return { name, error: scopeNameProblem(name) ?? (duplicate ? `Scope "${duplicate.name}" already exists` : conflict) }
 }

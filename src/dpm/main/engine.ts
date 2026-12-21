@@ -1082,8 +1082,8 @@ export class Engine {
         if (n.why === 'ready') this.notifyReady(u, live)
         return
       case 'commit': {
-        // §5.1: DPM moves only `refs/heads/<task>`, and only while HEAD is on it.
-        if (clone.branchRef !== `refs/heads/${u.task}`) return this.call(u, live, 'wrong-branch', clone.branchRef ? `HEAD is on ${clone.branchRef}` : 'HEAD is detached')
+        // §5.1: DPM moves only `refs/heads/<branch>`, and only while HEAD is on it.
+        if (clone.branchRef !== `refs/heads/${this.ports.git.branchFor(u.ws, u.task)}`) return this.call(u, live, 'wrong-branch', clone.branchRef ? `HEAD is on ${clone.branchRef}` : 'HEAD is detached')
         const e = await this.step(u, live, 'commit', { chain: n.chain, head: clone.head, config: n.config })
         this.effect(this.runCommit(u, live.rec, e, n.config, n.onto))
         return
@@ -1265,7 +1265,7 @@ export class Engine {
     try {
       const base = await forge.defaultBranch(u.ws, u.repo)
       if (this.isCut(rec, e.key)) return
-      pr = await forge.openPr(u.ws, u.repo, { head: u.task, base, ...prTexts(state), draft: state.config?.draft ?? false })
+      pr = await forge.openPr(u.ws, u.repo, { head: this.ports.git.branchFor(u.ws, u.task), base, ...prTexts(state), draft: state.config?.draft ?? false })
     } catch (err) {
       return this.forgeFailed(u, rec, e.key, err)
     }
@@ -1351,12 +1351,12 @@ export class Engine {
   private async fixMessage(u: UnitKey, state: DeliveryState, e: EntryOf<'step'>): Promise<string> {
     if (e.why === 'conflict') {
       if (!e.onto) throw new Error('the conflict fix names no default-branch commit')
-      return fixConflictMessage(state, e.onto, e.branch ?? 'the default branch')
+      return fixConflictMessage(state, e.onto, e.branch ?? 'the default branch', this.ports.git.branchFor(u.ws, u.task))
     }
     // ≤ 8 KB per run (the port), ≤ 24 KB in all; the session manager masks it on the way out (§11).
     const runs = failedRuns(state.facts)
     const log = runs.length ? await this.ports.forge.failedLogs(u.ws, u.repo, runs, CI_LOG_MAX_CHARS) : ''
-    return fixCiMessage(state, log)
+    return fixCiMessage(state, log, this.ports.git.branchFor(u.ws, u.task))
   }
 
   /**
@@ -1394,7 +1394,7 @@ export class Engine {
     const title = draftTitle(state, why)
     let id: string
     try {
-      id = await this.ports.sessions.draftExecutor(r.from, { key: e.key, title, prompt: draftBrief(state, this.prompts(state, r.from), message) })
+      id = await this.ports.sessions.draftExecutor(r.from, { key: e.key, title, prompt: draftBrief(state, this.prompts(state, r.from), message, this.ports.git.branchFor(u.ws, u.task)) })
     } catch (err) {
       return this.sendFailed(u, rec, e.key, `the fix draft could not be made: ${errText(err)}`)
     }
@@ -1458,7 +1458,7 @@ export class Engine {
     let r: Follow
     try {
       const got = await git.fetchBranch(u.ws, u.task, u.repo)
-      if (!got) r = { call: 'external', detail: `the remote branch ${u.task} is gone` }
+      if (!got) r = { call: 'external', detail: `the remote branch ${this.ports.git.branchFor(u.ws, u.task)} is gone` }
       else if (got.commit === pushed) r = { call: 'forge-failed', detail: `the forge did not move PR #${pr.number} off ${pushed}` }
       else {
         const foreign = await this.notAnUpdate(u, pushed, got)
@@ -1485,13 +1485,13 @@ export class Engine {
     try {
       const onto = await git.fetchDefault(u.ws, u.task, u.repo)
       const m = await git.mergeTree(u.ws, u.task, u.repo, onto.commit)
-      if (m === 'conflict') r = { fail: 'conflict', detail: `${onto.branch} conflicts with ${u.task}` }
+      if (m === 'conflict') r = { fail: 'conflict', detail: `${onto.branch} conflicts with ${this.ports.git.branchFor(u.ws, u.task)}` }
       else if (m === 'unsupported') r = { fail: 'conflict', detail: `git is older than 2.38 (no merge-tree): ${onto.branch} comes in by a fix` }
       else {
         const sha = await git.commitTree(u.ws, u.task, u.repo, {
           tree: m.tree,
           parents: [state.tip.commit, onto.commit],
-          message: `Merge branch '${onto.branch}' into ${u.task}\n`
+          message: `Merge branch '${onto.branch}' into ${this.ports.git.branchFor(u.ws, u.task)}\n`
         })
         if (this.isCut(rec, e.key)) return
         r = await this.follow(u, { commit: sha, tree: m.tree })
@@ -2185,7 +2185,7 @@ export class Engine {
     const before = entry?.head
     const clone = await this.readClone(u)
     let found: { sha: string; tree: string; parents: string[]; message: string }[] = []
-    if (last && clone.branchRef === `refs/heads/${u.task}` && clone.head && clone.head !== before) {
+    if (last && clone.branchRef === `refs/heads/${this.ports.git.branchFor(u.ws, u.task)}` && clone.head && clone.head !== before) {
       found = (await this.ports.git.firstParents(u.ws, u.task, u.repo, clone.head, want.length)).reverse()
     }
     const there = last !== undefined && found.length === want.length &&
@@ -2219,7 +2219,7 @@ export class Engine {
 
   /** §12 open-pr: an open PR with this head is reused. */
   private async probeOpenPr(u: UnitKey, live: Live, step: RunningStep): Promise<void> {
-    const pr = await this.ports.forge.findPr(u.ws, u.repo, u.task)
+    const pr = await this.ports.forge.findPr(u.ws, u.repo, this.ports.git.branchFor(u.ws, u.task))
     if (pr?.state === 'open') {
       await this.prOpened(u, live, step.step, pr, 'found on the forge after a restart')
       return
@@ -2278,7 +2278,7 @@ export class Engine {
     const base = s.method === 'pr' ? s.pushed?.sha : s.tip.commit
     const view = s.method === 'pr' && s.pr ? await this.ports.forge.view(u.ws, u.repo, s.pr.number) : undefined
     const moved = view !== undefined && view.head !== s.pushed?.sha
-    const candidate = clone.branchRef === `refs/heads/${u.task}` && clone.head !== '' && base !== undefined && clone.head !== base &&
+    const candidate = clone.branchRef === `refs/heads/${this.ports.git.branchFor(u.ws, u.task)}` && clone.head !== '' && base !== undefined && clone.head !== base &&
       (s.method === 'local' || (view !== undefined && clone.head === view.head))
     if (candidate && base && quietOf(this.ports, u) && this.ports.sessions.hold(u.ws, u.task, u.repo)) {
       let foreign: string | undefined = 'its tree is not the clone\'s'

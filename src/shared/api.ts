@@ -316,7 +316,8 @@ export interface GurtApi {
   probeMcpServer(ws: string, entry: McpRegistryEntry): Promise<McpProbeResult>
   createTask(ws: string, name: string): Promise<void>
   removeTask(ws: string, name: string): Promise<void>
-  /** Rename a task; stops its containers and best-effort renames its branch in every clone. */
+  setTaskBranch(ws: string, name: string, branch: string): Promise<void>
+  /** Rename a task, stopping its containers and preserving cloned branches. */
   renameTask(ws: string, name: string, newName: string): Promise<void>
   taskDirtyRepos(ws: string, name: string): Promise<string[]>
   /** Set/clear the task's cap on concurrently running sessions (undefined or
@@ -752,7 +753,8 @@ const METHODS = {
   probeMcpServer: 'read', //    narrowed by kind at the host (§6): local kinds by saved id only
   createTask: 'write',
   removeTask: 'none', //        destroys clones holding uncommitted work
-  renameTask: 'none', //        rewrites clones (branch renames)
+  setTaskBranch: 'none',
+  renameTask: 'none',
   taskDirtyRepos: 'read',
   setTaskMaxConcurrentSessions: 'write',
   stopContainer: 'none', //     §2.4: does not drive other sessions

@@ -20,7 +20,7 @@ export const GOAL_PLACEHOLDER = 'Goal for the review — what the change must do
 const PR_INFO =
   'Optional: the pull request this branch belongs to, as its URL or #number (of the first repository mounted ' +
   'for write). It is read when the session starts: its base branch is what the diff is against, its title and ' +
-  'description are added to the goal, and the scope must be named after its head branch so the clone continues ' +
+  'description are added to the goal, and set the scope branch to its head before cloning so the clone continues ' +
   'it. If it cannot be reviewed (closed, from a fork, another branch), the start says why in the chat.'
 
 export interface ReviewEntry {

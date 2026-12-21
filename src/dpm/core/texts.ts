@@ -38,7 +38,7 @@ function tail(text: string, max: number): { text: string; cut: boolean } {
   return { text: nl >= 0 && nl < end.length - 1 ? end.slice(nl + 1) : end, cut: true }
 }
 
-const prRef = (state: DeliveryState): string => (state.pr ? `PR #${state.pr.number} (${state.pr.url})` : `the branch \`${state.task}\``)
+const prRef = (state: DeliveryState, branch: string): string => (state.pr ? `PR #${state.pr.number} (${state.pr.url})` : `the branch \`${branch}\``)
 
 // --- commit messages (§5.1) ------------------------------------------------------------
 
@@ -132,12 +132,12 @@ function failedList(failed: PrFacts['failed']): string[] {
  * is the failed jobs' tail, already PII-masked; it is capped to its last
  * {@link CI_LOG_MAX_CHARS} chars.
  */
-export function fixCiMessage(state: DeliveryState, log: string): string {
+export function fixCiMessage(state: DeliveryState, log: string, branch = state.task): string {
   const failed = state.facts?.failed ?? []
   const head = state.pushed?.sha ?? state.tip.commit
   const t = tail(log.trim(), CI_LOG_MAX_CHARS)
   const out = [
-    `gurt delivery: CI is red on ${prRef(state)} in ${state.repo} (/workspaces/${state.repo}), commit \`${short(head)}\`. It failed again after a rerun.`,
+    `gurt delivery: CI is red on ${prRef(state, branch)} in ${state.repo} (/workspaces/${state.repo}), commit \`${short(head)}\`. It failed again after a rerun.`,
     '',
     'Failed checks:',
     ...failedList(failed),
@@ -154,10 +154,10 @@ export function fixCiMessage(state: DeliveryState, log: string): string {
  * fix(conflict): the PR conflicts with the default branch. The host has
  * fetched it into the clone as `origin/<defaultBranch>`, at `onto`.
  */
-export function fixConflictMessage(state: DeliveryState, onto: CommitTree, defaultBranch: string): string {
+export function fixConflictMessage(state: DeliveryState, onto: CommitTree, defaultBranch: string, branch = state.task): string {
   const ref = `origin/${defaultBranch}`
   return [
-    `gurt delivery: ${prRef(state)} in ${state.repo} (/workspaces/${state.repo}) conflicts with \`${defaultBranch}\`.`,
+    `gurt delivery: ${prRef(state, branch)} in ${state.repo} (/workspaces/${state.repo}) conflicts with \`${defaultBranch}\`.`,
     `gurt has fetched \`${defaultBranch}\` into the clone as \`${ref}\` (\`${short(onto.commit)}\`).`,
     '',
     `Merge \`${ref}\` (\`${onto.commit}\`) into your branch, resolve the conflicts, and keep the change's intent.`,
@@ -177,10 +177,10 @@ export function draftTitle(state: DeliveryState, why: FixWhy): string {
  * The start prompt of a drafted executor: the PR, the task's prompts (what the
  * user typed to the scope's sessions, oldest first), the fix message.
  */
-export function draftBrief(state: DeliveryState, prompts: readonly string[], message: string): string {
+export function draftBrief(state: DeliveryState, prompts: readonly string[], message: string, branch = state.task): string {
   const asked = prompts.map((p) => p.trim()).filter(Boolean)
   return [
-    `gurt delivery: you continue the work of the scope \`${state.task}\` on ${prRef(state)} in ${state.repo}. The session that made the change is gone.`,
+    `gurt delivery: you continue the work of the scope \`${state.task}\` on ${prRef(state, branch)} in ${state.repo}. The session that made the change is gone.`,
     '',
     '## The task so far',
     '',

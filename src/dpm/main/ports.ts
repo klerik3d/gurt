@@ -92,6 +92,7 @@ export interface SessionsPort {
 // --- host git on the clone (§8) ------------------------------------------------------------
 
 export interface GitPort {
+  branchFor(ws: string, task: string): string
   /** §2: the repo's method, from `hostGitAccessForRepo(ws, repo).mode` (`local` → local, `managed`/`ambient`
    *  → pr), or the reason access is `blocked`. Asked before a delivery's `start`, which journals the method. */
   method(ws: string, repo: string): Promise<{ method: Method } | { blocked: string }>
@@ -117,15 +118,15 @@ export interface GitPort {
     repo: string,
     c: { parent: string; commits: { tree: string; message: string; extraParent?: string }[]; expectTree: string }
   ): Promise<string[] | 'tree-moved'>
-  /** `<sha>:refs/heads/<task>` to the RepoConfig URL; `lease` = the last pushed sha (force-with-lease). */
+  /** `<sha>:refs/heads/<branch>` to the RepoConfig URL; `lease` = the last pushed sha (force-with-lease). */
   push(ws: string, task: string, repo: string, sha: string, lease?: string): Promise<'ok' | 'rejected'>
-  /** Read-only: `refs/heads/<task>` on the RepoConfig URL (`ls-remote`), undefined when it does not exist.
+  /** Read-only: `refs/heads/<branch>` on the RepoConfig URL (`ls-remote`), undefined when it does not exist.
    *  The push probe (§12): a push whose result was not journaled happened iff this is the step's sha. */
   remoteHead(ws: string, task: string, repo: string): Promise<string | undefined>
   /** Into `refs/remotes/origin/<default>` of the clone. `branch`: the default branch's name (`ls-remote --symref`),
    *  for the fix(conflict) message and the local update's merge commit (T10). */
   fetchDefault(ws: string, task: string, repo: string): Promise<CommitTree & { branch: string }>
-  /** §5.4 update: fetch `refs/heads/<task>` from the RepoConfig URL into the clone's object store, moving no ref.
+  /** §5.4 update: fetch `refs/heads/<branch>` from the RepoConfig URL into the clone's object store, moving no ref.
    *  Its commit and tree; undefined when the remote branch is gone. */
   fetchBranch(ws: string, task: string, repo: string): Promise<CommitTree | undefined>
   /** Under a hold: branch ref, index and working tree from the clone's HEAD to `to` (§8). `to` must already be in

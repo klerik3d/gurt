@@ -327,7 +327,7 @@ const PROPOSAL_SCHEMA = z
 
 /**
  * Names an agent gives what it creates. Left alone, an agent names a scope
- * after the whole ticket; a scope name is a branch and a tree row, and a title
+ * after the whole ticket; a scope name is the default branch name and a tree row, and a title
  * a list row, so both are capped well below what the user may type
  * (SCOPE_NAME_MAX, src/shared/scopeName.ts) — on agent input only. The
  * descriptions say what a good name is; the caps make an over-long one an
@@ -336,6 +336,8 @@ const PROPOSAL_SCHEMA = z
 const AGENT_TASK_MAX = 40
 const AGENT_TITLE_MAX = 48
 const PROPOSED_SCOPE_TITLE_MAX = 60
+
+const branchSchema = z.string().min(1).optional().describe('Git branch for the target scope. Defaults to its name and is fixed after the first clone.')
 
 const TASK_NAME_ADVICE =
   'Name a new task short: 2–4 words, kebab-case, at most ~30 characters, no ticket prose — ' +
@@ -401,6 +403,7 @@ function draftRepos(repos: readonly { name: string; mode: RepoMode }[]): {
  */
 function createSessionSchema(roles: SessionRole[], crossTask: boolean) {
   return z.strictObject({
+    branch: branchSchema,
     role: z.enum(roles as [SessionRole, ...SessionRole[]]),
     repos: z
       .array(DRAFT_REPO_SCHEMA)
@@ -506,9 +509,10 @@ export interface AdminHooks {
 
 /** One session a proactive run proposes — `create_session`'s request, minus
  *  the task: the scope is the one `propose_scope` creates. */
-export type ProposedSession = Omit<AgentSessionRequest, 'task'>
+export type ProposedSession = Omit<AgentSessionRequest, 'task' | 'branch'>
 
 export interface ProposeScopeInput {
+  branch?: string
   title: string
   summary: string
   refs: string[]
@@ -805,6 +809,7 @@ function registerProactiveTools(server: McpServer, p: ProactiveHooks): void {
         'is returned — `attach` to it instead. Refused once the user has as many scopes waiting ' +
         'as their limit allows: then finish the run without moving the cursor past the rest.',
       inputSchema: {
+        branch: branchSchema,
         title: z
           .string()
           .min(1)

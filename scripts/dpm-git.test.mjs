@@ -25,7 +25,7 @@ process.env.XDG_CONFIG_HOME = path.join(HOME, '.config')
 const outfile = path.join(os.tmpdir(), `gurt-dpm-git-${process.pid}.mjs`)
 await bundle({
   stdin: {
-    contents: [`export * from ${S('src/main/dpmPorts/index.ts')}`, `export { cloneDir } from ${S('src/main/store.ts')}`].join('\n'),
+    contents: [`export { push as manualPush } from ${S('src/main/changes.ts')}`, `export * from ${S('src/main/dpmPorts/index.ts')}`, `export { cloneDir } from ${S('src/main/store.ts')}`].join('\n'),
     resolveDir: ROOT,
     loader: 'ts',
     sourcefile: 'entry.ts'
@@ -782,4 +782,31 @@ test('publish is anchored: object fan-out dirs that point out of the clone are n
   write(clone, 'new.txt', `${Date.now()}\n`)
   await assert.rejects(port.tree(ws, task, 'fanout'), /refusing to write outside the clone/)
   assert.deepEqual(fs.readdirSync(elsewhere), [], 'nothing was written there')
+})
+
+test('delivery pushes and reads the explicit branch of a differently named scope', async () => {
+  const { origin, clone, port } = setup('explicit')
+  const target = m.cloneDir(ws, 'short', 'explicit')
+  write(path.dirname(target), 'task.json', JSON.stringify({ branch: task }))
+  fs.renameSync(clone, target)
+  const head = git(target, 'rev-parse', 'HEAD')
+  await port.push(ws, 'short', 'explicit', head)
+  assert.equal(await port.remoteHead(ws, 'short', 'explicit'), head)
+  assert.equal(git(origin, 'rev-parse', 'refs/heads/' + task), head)
+  assert.throws(() => git(origin, 'rev-parse', '--verify', 'refs/heads/short'))
+})
+
+test('manual push treats +main as a literal branch and preserves a newer remote main', async () => {
+  const { origin, clone } = setup('manual-plus')
+  const target = m.cloneDir(ws, 'plus', 'manual-plus')
+  write(path.dirname(target), 'task.json', JSON.stringify({ branch: '+main' }))
+  fs.renameSync(clone, target)
+  git(target, 'checkout', '-q', '-b', '+main')
+  const tip = git(target, 'rev-parse', 'HEAD')
+  const seed = path.join(GURT_ROOT, 'seed', 'manual-plus')
+  git(seed, 'commit', '--allow-empty', '-qm', 'advance main')
+  git(seed, 'push', '-q', origin, 'main')
+  await m.manualPush(ws, 'plus', 'manual-plus')
+  assert.equal(git(origin, 'rev-parse', 'refs/heads/main'), git(seed, 'rev-parse', 'HEAD'))
+  assert.equal(git(origin, 'rev-parse', 'refs/heads/+main'), tip)
 })

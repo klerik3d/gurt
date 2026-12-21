@@ -3,7 +3,7 @@
 //   - every git runs in a throwaway git dir (`git/isolated.ts`): no clone config, hooks, fsmonitor or filters
 //     of the clone's; the clone is `GIT_WORK_TREE` only when a call needs the working tree;
 //   - git writes nothing into the clone: new objects (commits, fetched packs, work-tree snapshots), refs
-//     (`refs/heads/<task>`, `refs/remotes/origin/<default>`) and the index are published by `publish`, whose
+//     (`refs/heads/<branch>`, `refs/remotes/origin/<default>`) and the index are published by `publish`, whose
 //     writes are anchored inside the clone (lock file + rename for refs and index). HEAD is read by hand;
 //   - the working tree is written by `fastForward` only, under the engine's hold and only while it is the
 //     old commit's tree: not by git's checkout, which writes by path (a running agent process could redirect
@@ -18,8 +18,7 @@ import path from 'node:path'
 import type { GitPort } from '../../dpm/main'
 import type { CommitTree } from '../../dpm/core'
 import type { RepoConfig } from '../../shared/types'
-import { scopeBranch } from '../../shared/scopeName'
-import { cloneDir, getWorkspace } from '../store'
+import { branchFor, cloneDir, getWorkspace } from '../store'
 import { listCredentials } from '../credentials'
 import { hostGitAccess, type HostGitAccess } from '../git/env'
 import {
@@ -60,16 +59,16 @@ async function defaultRemote(ws: string, name: string): Promise<DpmRemote> {
   return { repo, access: await hostGitAccess(repo, await listCredentials()) }
 }
 
-const branchRef = (task: string): string => `refs/heads/${scopeBranch(task)}`
+const branchRef = (ws: string, task: string): string => `refs/heads/${branchFor(ws, task)}`
 
 function commitish(sha: string, what: string): string {
   if (!COMMITISH.test(sha)) throw new Error(`${what}: not a commit sha: "${sha}"`)
   return sha
 }
 
-/** §5.1: HEAD must be `ref: refs/heads/<task>` before DPM moves that ref. */
-function requireBranch(iso: Isolated, task: string): void {
-  const want = branchRef(task)
+/** §5.1: HEAD must be `ref: refs/heads/<branch>` before DPM moves that ref. */
+function requireBranch(iso: Isolated, ws: string, task: string): void {
+  const want = branchRef(ws, task)
   if (iso.head.ref !== want)
     throw new Error(`HEAD is ${iso.head.ref ? `on ${iso.head.ref}` : 'detached'}, not on ${want}: wrong branch`)
 }
@@ -217,6 +216,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
   }
 
   return {
+    branchFor,
     async method(ws, repo) {
       let access: HostGitAccess
       try {
@@ -289,7 +289,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         repo,
         async (iso) => {
           const { git } = iso
-          requireBranch(iso, task)
+          requireBranch(iso, ws, task)
           // The tree check first: it also writes the working tree's objects (the last tree) into the store.
           if ((await snapshot(iso, iso.head.sha)) !== c.expectTree) return 'tree-moved'
           for (const [i, k] of c.commits.entries()) {
@@ -311,7 +311,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
           }
           // Again, right before the ref moves: the window is only the commit-trees above.
           if ((await snapshot(iso, iso.head.sha)) !== c.expectTree) return 'tree-moved'
-          await publish(iso, { objects: true, index: true, refs: [{ ref: branchRef(task), sha: prev }] })
+          await publish(iso, { objects: true, index: true, refs: [{ ref: branchRef(ws, task), sha: prev }] })
           return shas
         },
         access
@@ -320,12 +320,12 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
 
     async push(ws, task, repo, sha, lease) {
       const { repo: cfg, access } = await remote(ws, repo)
-      return onClone(ws, task, repo, ({ git }) => pushRef(git, cfg.url, `${commitish(sha, 'push')}:${branchRef(task)}`, lease), access)
+      return onClone(ws, task, repo, ({ git }) => pushRef(git, cfg.url, `${commitish(sha, 'push')}:${branchRef(ws, task)}`, lease), access)
     },
 
     async remoteHead(ws, task, repo) {
       const { repo: cfg, access } = await remote(ws, repo)
-      return onClone(ws, task, repo, ({ git }) => remoteRef(git, cfg.url, branchRef(task)), access)
+      return onClone(ws, task, repo, ({ git }) => remoteRef(git, cfg.url, branchRef(ws, task)), access)
     },
 
     async fetchDefault(ws, task, repo) {
@@ -353,8 +353,8 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         task,
         repo,
         async (iso) => {
-          if (!(await remoteRef(iso.git, cfg.url, branchRef(task)))) return undefined
-          const got = await fetchInto(iso, cfg.url, branchRef(task), [])
+          if (!(await remoteRef(iso.git, cfg.url, branchRef(ws, task)))) return undefined
+          const got = await fetchInto(iso, cfg.url, branchRef(ws, task), [])
           await publish(iso, { objects: true })
           return got
         },
@@ -365,7 +365,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
     fastForward(ws, task, repo, to) {
       return onClone(ws, task, repo, async (iso) => {
         const { git } = iso
-        requireBranch(iso, task)
+        requireBranch(iso, ws, task)
         const target = await commitOf(git, commitish(to, 'fastForward'))
         const old = iso.head.sha ? await commitOf(git, iso.head.sha) : ''
         if (old && !(await isAncestor(git, old, target))) throw new Error(`${target} is not a fast-forward of ${old}`)
@@ -383,7 +383,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         }
         // The working tree is the target's now (or already was: brought in from inside the clone, or a step
         // repeated after a crash): the index (the snapshot's, with stat data) and the ref, anchored.
-        await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
+        await publish(iso, { index: true, refs: [{ ref: branchRef(ws, task), sha: target }] })
         return 'ok'
       })
     },
@@ -391,7 +391,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
     resetSoft(ws, task, repo, to, base) {
       return onClone(ws, task, repo, async (iso) => {
         const { git } = iso
-        requireBranch(iso, task)
+        requireBranch(iso, ws, task)
         const target = await commitOf(git, commitish(to, 'resetSoft'))
         const targetTree = await treeOfCommit(git, target)
         const headTree = iso.head.sha ? await treeOfCommit(git, iso.head.sha) : await emptyTree(git)
@@ -399,7 +399,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
           // The index is the commit's tree; changes not yet committed stay in the work tree, unstaged.
           await git(['read-tree', target])
           await git(['update-index', '-q', '--refresh'], { ...withTree, okCodes: [0, 1] })
-          await publish(iso, { index: true, refs: [{ ref: branchRef(task), sha: target }] })
+          await publish(iso, { index: true, refs: [{ ref: branchRef(ws, task), sha: target }] })
           return 'ok'
         }
         // §16 R4, R8: merged with other content than the clone's HEAD. Carry the clone's own changes (the work
@@ -428,7 +428,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
         }
         await git(['read-tree', target])
         await git(['update-index', '-q', '--refresh'], { ...withTree, okCodes: [0, 1] })
-        await publish(iso, { objects: true, index: true, refs: [{ ref: branchRef(task), sha: target }] })
+        await publish(iso, { objects: true, index: true, refs: [{ ref: branchRef(ws, task), sha: target }] })
         return tree === targetTree ? 'ok' : { from, tree, carried }
       })
     },
@@ -479,7 +479,7 @@ export function createDpmGitPort(deps: DpmGitDeps = {}): GitPort {
       return onClone(ws, task, repo, async (iso) => {
         const { git } = iso
         if (ours === undefined) {
-          requireBranch(iso, task)
+          requireBranch(iso, ws, task)
           if (!iso.head.sha) throw new Error('mergeTree: the branch has no commit')
         }
         const mine = ours === undefined ? iso.head.sha : await commitOf(git, commitish(ours, 'mergeTree'))

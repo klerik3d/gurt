@@ -48,7 +48,7 @@ export function callParts(why: CallReason, state?: DeliveryState, detail?: strin
       return { what: 'a change has no commit text', todo: 'ask its session to complete again with one' }
     case 'wrong-branch':
       return {
-        what: `the clone is not on its branch${state ? ` \`${state.task}\`` : ''}`,
+        what: 'the clone is not on its scope branch',
         todo: 'switch it back, then Resume; do not commit on the other branch'
       }
     case 'fix-limit': {
