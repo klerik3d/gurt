@@ -87,6 +87,13 @@ test('blue: queued, a plan-limit wait, a waiting message', () => {
   assert.equal(tone({ seen: false, queueWaiting: 'clone is in use by another session' }), 'accent')
 })
 
+test('pending messages without a wait reason take precedence over an unread result', () => {
+  const pending = [{ id: 'p', text: 'continue' }]
+  assert.equal(tone({ seen: false, pending }), 'accent')
+  assert.equal(tone({ seen: false, pending: [] }), 'yellow')
+  assert.equal(tone({ awaitingInput: true, pending }), 'yellow')
+})
+
 test('gray: the user\'s own draft, a read result, an agent draft already handed off', () => {
   assert.equal(tone({ state: 'draft' }), 'faint')
   assert.equal(tone({ seen: true }), 'faint')
