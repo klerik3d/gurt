@@ -90,6 +90,12 @@ test('refs, slugs, config, schedule', () => {
   assert.throws(() => m.normalizeRefs(['Sentry:1']), /not a ref/, 'the source is lowercase')
   assert.equal(m.scopeSlug('Checkout crash: NPE in Cart!'), 'checkout-crash-npe-in-cart')
   assert.equal(m.scopeSlug('???'), 'proactive')
+  // Cut to 30, between words when a word ends in the second half of the limit.
+  assert.equal(m.scopeSlug('Payment webhook retries exhausted after timeout'), 'payment-webhook-retries')
+  assert.equal(m.scopeSlug('abcdefghij-klmnopqrst-uvwxyz1234 tail'), 'abcdefghij-klmnopqrst')
+  assert.equal(m.scopeSlug('Exactly thirty chars long ok-x more'), 'exactly-thirty-chars-long-ok-x', 'a word ending at the limit is kept')
+  assert.equal(m.scopeSlug('a ' + 'x'.repeat(40)), 'a-' + 'x'.repeat(28), 'one long word: cut mid-word')
+  assert.equal(m.scopeSlug('wwwww ' + 'q'.repeat(50)), 'wwwww-' + 'q'.repeat(24), 'no word ends in the second half: a hard cut')
   const c = m.sanitizeProactiveConfig({ everyMinutes: 1, maxPendingScopes: 999, maxScopesPerRun: 5, enabled: 'yes', bogus: 1 })
   assert.equal(c.everyMinutes, 5, 'clamped to the bound')
   assert.equal(c.maxPendingScopes, 200)
@@ -552,6 +558,26 @@ test('the proactive tool set', async () => {
       arguments: { title: 't', summary: 's', refs: ['sentry:1'], sessions: [{ role: 'operator', repos: [], prompt: 'p' }] }
     })
     assert.equal(bad.isError, true, 'a proactive run proposes only executor / researcher')
+    const tool = (await post('tools/list', {})).tools.find((t) => t.name === 'propose_scope')
+    assert.equal(tool.inputSchema.properties.title.maxLength, 60, 'the scope title is capped at 60')
+    assert.match(tool.inputSchema.properties.title.description, /scope name is\s+derived from it/)
+    const sessionTitle = tool.inputSchema.properties.sessions.items.properties.title
+    assert.equal(sessionTitle.maxLength, 48, 'a proposed session title is capped like a drafted one')
+    const session = { role: 'executor', repos: [{ name: 'alpha', mode: 'write' }], prompt: 'p' }
+    const before = calls.length
+    const longTitle = await post('tools/call', {
+      name: 'propose_scope',
+      arguments: { title: 't'.repeat(61), summary: 's', refs: ['sentry:1'], sessions: [session] }
+    })
+    assert.equal(longTitle.isError, true, 'an over-long scope title is refused')
+    assert.match(longTitle.content[0].text, /title is too long \(at most 60 characters\)/)
+    const longSession = await post('tools/call', {
+      name: 'propose_scope',
+      arguments: { title: 't', summary: 's', refs: ['sentry:1'], sessions: [{ ...session, title: 's'.repeat(49) }] }
+    })
+    assert.equal(longSession.isError, true, 'an over-long session title is refused')
+    assert.match(longSession.content[0].text, /title is too long \(at most 48 characters\)/)
+    assert.equal(calls.length, before, 'neither reached the host')
     const done = await post('tools/call', { name: 'finish_run', arguments: { summary: 'done' } })
     assert.equal(done.isError, undefined)
   } finally {

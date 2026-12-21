@@ -157,8 +157,12 @@ There is no item entity: **the scope is the unit**. A scope it raised carries
   call: it sees `list_open` and chooses between `propose_scope` and `attach`.
   A miss costs one extra draft, which the user deletes.
 - **Whole or nothing.** Every requested session is checked (repo, env, agent)
-  before the scope is written. The scope's name is a slug of the title,
-  suffixed when taken. If the app dies between the scope and its drafts, the
+  before the scope is written. The scope's name is a slug of the title
+  (`scopeSlug`: lowercase ascii words joined by `-`, at most 30 characters,
+  cut between words when one ends in the second half), suffixed when taken.
+  The title itself is capped at 60 characters and each proposed session's
+  title at 48, like `create_session`'s
+  (docs/requirements-session-roles.md §8). If the app dies between the scope and its drafts, the
   next `propose_scope` with one of its refs drafts into it instead of
   answering with an empty scope.
 - **One limit.** `maxPendingScopes` caps the scopes of this agent waiting for
