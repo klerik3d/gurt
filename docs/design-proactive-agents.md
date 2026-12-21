@@ -3,9 +3,10 @@
 > **Extended by `requirements-agent-events.md`** (proposal): an agent may
 > declare `emits` (registry topics) and publish with `emit_event`, which makes
 > it an event producer (the Slack case). It also covers quiet-run folding,
-> `onlyWhenSubscribed`, a 2-minute floor for interval and cron, and a warm
-> runner container that answers §8's first question. Note: `cron` (§8) is
-> already built (`src/shared/proactive.ts` ~50, ~302).
+> `onlyWhenSubscribed`, a 2-minute floor for `everyMinutes` (cron unchanged)
+> and no skip at `maxPendingScopes` for such an agent. A warm runner that would
+> answer §8's first question is listed there as later work. Note: `cron` (§8)
+> is already built (`src/shared/proactive.ts` ~50, ~302).
 
 **Status: phase 1 implemented (§9); the rest is under discussion.**
 Key code: `src/main/proactive.ts` (the manager), `src/shared/proactive.ts`
