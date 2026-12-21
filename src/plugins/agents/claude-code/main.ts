@@ -424,11 +424,25 @@ export const main: AgentMainPlugin = {
   // CLI intends. Verified against CLI 2.1.326: with the variable set the
   // connector loader fetches /v1/mcp_servers, without it it logs the missing
   // scope. Not a secret, and nothing here puts a refresh token anywhere.
+  //
+  // CLAUDE_CODE_ARTIFACT=1: the adapter runs the CLI through the Agent SDK
+  // (entrypoint `sdk-*`), and an SDK launch withholds the Artifact tools
+  // (Artifact, ArtifactComments, ArtifactData, ArtifactCheck) as
+  // `sdk_default_off` unless this variable is truthy. It lifts only that
+  // gate: the CLI's own rollout flag and the org's Artifacts policy (plan
+  // pro/max/team/enterprise) still decide after it, and it asks for no scope.
+  // Set under the same condition as the scopes: the env gate would let a
+  // setup-token through too (its implied `user:inference` passes the CLI's
+  // claude.ai check), but a setup-token is inference-only by design and
+  // artifacts live on claude.ai, so only a browser sign-in opts in. Verified
+  // against CLI 2.1.326. The agent instance's own env wins over this
+  // (src/main/containers.ts), so `CLAUDE_CODE_ARTIFACT=0` in Settings →
+  // Clients turns the tools back off (`artifact_env_off`).
   launchEnv: ({ sessionId, credential }) => {
     const scopes = credential ? grantedScopes(credential) : []
     return {
       CLAUDE_CODE_PROJECT_DIR_NAME: sessionId,
-      ...(scopes.length ? { CLAUDE_CODE_OAUTH_SCOPES: scopes.join(' ') } : {})
+      ...(scopes.length ? { CLAUDE_CODE_OAUTH_SCOPES: scopes.join(' '), CLAUDE_CODE_ARTIFACT: '1' } : {})
     }
   },
 

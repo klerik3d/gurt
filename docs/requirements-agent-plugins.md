@@ -158,7 +158,7 @@ interface AgentSharedHooks {
 
 // code — main.ts
 interface AgentMainHooks {
-  launchEnv?(p: { sessionId: string; credential?: CredentialView }): Record<string, string>  // CLAUDE_CODE_PROJECT_DIR_NAME, CLAUDE_CODE_OAUTH_SCOPES
+  launchEnv?(p: { sessionId: string; credential?: CredentialView }): Record<string, string>  // CLAUDE_CODE_PROJECT_DIR_NAME; for a browser sign-in CLAUDE_CODE_OAUTH_SCOPES (its grant) + CLAUDE_CODE_ARTIFACT=1 (lifts the SDK's sdk_default_off on the Artifact tools)
   authFile?(p: { /* oauth credential data, access token, now */ }): { path: string; content: string } | null
   oauth?: AuthCodeConfig & { /* extraData / account hooks the provider file has */ }
   probeToken?(token: string): { label: string; url: string; headers: Record<string, string> }
