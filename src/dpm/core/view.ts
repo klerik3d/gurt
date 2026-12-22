@@ -5,7 +5,7 @@
 // `facts` are the ones `next` takes (§10). The core reads nothing itself: the
 // caller passes the last facts it knows. Session ids are shown through
 // `names` (the session's title) when the caller has them.
-import { coverage } from './coverage'
+import { coverage, gapAtEnd } from './coverage'
 import { defaultDpmConfig } from './config'
 import { fold } from './fold'
 import { next } from './next'
@@ -36,14 +36,40 @@ const PERMISSION = /not accessible by (personal access|integration) token|resour
  * Why DPM called you, in two parts (§16 R7): what happened, and what you do now — a command of the Delivery
  * view where there is one, and what not to do where the obvious move would break the delivery.
  */
-export function callParts(why: CallReason, state?: DeliveryState, detail?: string): { what: string; todo: string } {
+/** What the `uncovered` call may offer (§17 R3): the clone's HEAD (Adopt needs a commit beyond tip), and whether
+ *  a session's next turn with changes can take the part no source covers in (`uncoveredHelp`). */
+export interface CallContext {
+  head?: string
+  turnHelps?: boolean
+}
+
+/** §17 R3: the context of an `uncovered` call — a turn helps only when the gap is after every source
+ *  (`gapAtEnd`) and one session writes the repo (its run reaches back only then). */
+export function uncoveredHelp(state: DeliveryState, facts: Pick<Facts, 'head' | 'writers'>): CallContext {
+  return { head: facts.head, turnHelps: facts.writers?.length === 1 && gapAtEnd(state) }
+}
+
+export function callParts(why: CallReason, state?: DeliveryState, detail?: string, ctx?: CallContext): { what: string; todo: string } {
   const pr = state ? prName(state) : 'the PR'
   switch (why) {
-    case 'uncovered':
-      return {
-        what: 'the working tree has changes no session made (Update from main, the Files view, a terminal, a commit by hand)',
-        todo: 'ask a session to take them over, or Adopt the history; do not push them by hand'
-      }
+    case 'uncovered': {
+      // Only what works now (§17 R3): Adopt needs a commit beyond tip; a turn takes in only its own session's
+      // edits made after its last source.
+      const what =
+        'the working tree has changes no session made or reported (Update from main, the Files view, a terminal, a commit by hand, ' +
+        'or a turn that edited files and did not end with changes)'
+      const turn = 'if its session made them in turns that did not report changes, its next turn that does takes them in'
+      const unmarked = 'no review mark covers it then: you merge it'
+      const head = ctx?.head
+      if (state && head !== undefined && head !== state.tip.commit)
+        return { what, todo: `Adopt takes the clone's history as delivered (${unmarked})${ctx?.turnHelps ? `; or, ${turn}` : ''}. Do not push by hand` }
+      if (state && head !== undefined)
+        return {
+          what,
+          todo: `${ctx?.turnHelps ? `${turn}; otherwise commit` : 'no session turn takes them in now: commit'} them yourself (a terminal), then Adopt (${unmarked}). Do not push by hand`
+        }
+      return { what, todo: `${ctx?.turnHelps ? `${turn}; or ` : ''}Adopt a commit of them (${unmarked}). Do not push by hand` }
+    }
     case 'no-commit-text':
       return { what: 'a change has no commit text', todo: 'ask its session to complete again with one' }
     case 'wrong-branch':
@@ -89,8 +115,8 @@ export function callParts(why: CallReason, state?: DeliveryState, detail?: strin
 }
 
 /** Why DPM called you, in words: what happened, and what to do. */
-export function callText(why: CallReason, state?: DeliveryState, detail?: string): string {
-  const p = callParts(why, state, detail)
+export function callText(why: CallReason, state?: DeliveryState, detail?: string, ctx?: CallContext): string {
+  const p = callParts(why, state, detail, ctx)
   return `${p.what}${detail ? `: ${detail}` : ''} — ${p.todo}`
 }
 
@@ -121,7 +147,7 @@ function reviewText(status: RunStatus): string {
  * the Approve control and the Delivery block show. `facts` adds who blocks:
  * sessions that require a review while their RPM is off.
  */
-export function coverageText(c: Coverage, facts?: Pick<Facts, 'configs' | 'rpmEnabled'>, state?: DeliveryState, names?: SessionNames): string {
+export function coverageText(c: Coverage, facts?: Pick<Facts, 'configs' | 'rpmEnabled'> & Partial<Pick<Facts, 'head' | 'writers'>>, state?: DeliveryState, names?: SessionNames): string {
   const name = (id: string): string => names?.(id) ?? id
   if (c.ok) return `ready to commit ${plural(c.chain.length, 'change')}${c.onto ? ' as a merge commit' : ''}`
   switch (c.why) {
@@ -147,6 +173,7 @@ export function coverageText(c: Coverage, facts?: Pick<Facts, 'configs' | 'rpmEn
         : 'a session in the chain does not deliver'
     }
     case 'uncovered':
+      return callText(c.why, state, undefined, state && facts?.head !== undefined ? uncoveredHelp(state, { ...facts, head: facts.head }) : undefined)
     case 'no-commit-text':
       return callText(c.why)
   }
@@ -180,7 +207,7 @@ function waitText(why: WaitReason, state: DeliveryState, facts: Facts, c: Covera
     case 'paused':
       return 'paused by you'
     case 'called':
-      return `needs you: ${state.called ? callText(state.called.why, state, state.called.detail) : 'see the journal'}`
+      return `needs you: ${state.called ? callText(state.called.why, state, state.called.detail, uncoveredHelp(state, facts)) : 'see the journal'}`
     case 'step-running':
       return state.step ? STEP_TEXT[state.step.what](state, state.step.why) : 'working…'
     case 'busy':
@@ -240,7 +267,7 @@ export function statusText(n: Next, state: DeliveryState, facts: Facts, c?: Cove
     case 'reset':
       return 'merged → resetting the clone to the merge'
     case 'call':
-      return `needs you: ${callText(n.why, state)}`
+      return `needs you: ${callText(n.why, state, undefined, uncoveredHelp(state, facts))}`
     case 'end':
       return END_TEXT[n.why](state)
   }

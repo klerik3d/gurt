@@ -88,6 +88,16 @@ export function createGitPort(): GitPort {
       })
     },
 
+    async parentOf(ws, task, repo, commit) {
+      if (!SHA.test(commit)) return undefined
+      return isolated(cloneDir(ws, task, repo), async ({ git: g }) => {
+        const type = (await g(['cat-file', '-t', commit], { okCodes: [0, 1, 128], workTree: false })).trim()
+        if (type !== 'commit') return undefined
+        const [, parent] = (await g(['rev-list', '--parents', '-n', '1', commit], { workTree: false })).trim().split(/\s+/)
+        return parent ?? ''
+      })
+    },
+
     async diff(ws, task, repo, base, maxChars) {
       if (!/^[0-9a-f]{4,64}$/i.test(base)) throw new Error(`not a commit sha: "${base}"`)
       return isolated(cloneDir(ws, task, repo), async ({ git: g, head }) => {

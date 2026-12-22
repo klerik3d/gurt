@@ -75,6 +75,19 @@ export function chainConfig(chain: readonly Source[], configs: Facts['configs'])
   return effectiveConfig(sessions.map((id) => configs[id] ?? defaultDpmConfig()))
 }
 
+/**
+ * §17 R3: the sources not used yet reach their last one from where a chain may start, so what no source
+ * covers comes after them all (or there is no such source). Only then can a session's next turn with changes
+ * take that part in: its run or turn source starts after the session's last source, never before it.
+ */
+export function gapAtEnd(state: DeliveryState): boolean {
+  const open = state.sources.filter((s) => !state.used.includes(s.id))
+  const reach = new Set([state.tip.tree, ...(state.onto ? [state.onto.tree] : []), ...(state.carried ? [state.carried.tree] : [])])
+  for (const s of open) if (reach.has(s.baseTree)) reach.add(s.tree)
+  const last = open[open.length - 1]
+  return !last || reach.has(last.tree)
+}
+
 export function coverage(state: DeliveryState, facts: Facts): Coverage {
   // 1. quiet
   if (!facts.quiet) return { ok: false, why: 'busy' }

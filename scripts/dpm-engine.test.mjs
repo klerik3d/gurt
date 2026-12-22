@@ -2968,3 +2968,155 @@ test('catch-up · a live turn after Deliver was switched on carries the missed c
   assert.deepEqual([s.id, s.base, s.baseTree, s.tree], ['turn:e1:2', 'cp1', 'T0', 'T2'], 'the chain is whole: from before e1:1')
   assert.equal(dpm.catchUpPending('e1'), false)
 })
+
+// --- §17: a session's own changes that no turn reported (field case, 2026-12-22) ----------------------------
+
+/** The session manager's `firstCheckpointAfter`: the checkpoint before `id`'s first turn after `after`. */
+function firstAfter(w) {
+  w.ports.sessions.firstCheckpointAfter = (id, after) => {
+    const from = after ? Number(after.split(':')[1]) : 0
+    const next = Object.keys(w.checkpoints).filter((k) => k.startsWith(`${id}:`) && Number(k.split(':')[1]) > from).sort((a, b) => Number(a.split(':')[1]) - Number(b.split(':')[1]))[0]
+    return next && w.checkpoints[next]
+  }
+}
+
+test('§17 field case · RPM on: turns 1–2 edit without reporting changes; the mark of turn 3 from its own checkpoint is uncovered, approval and Resume do not help, no Adopt is offered', async () => {
+  const w = world('field-unreported-mark')
+  firstAfter(w)
+  delete w.facts.e2 // one writer: only where the gap lies decides what a turn can do
+  w.rpmOn.add('e1')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', { deliver: true, requires: { review: true, approve: true } })
+  w.turn('e1', 'T1', { outcome: 'blocked' })
+  w.turn('e1', 'T2', { outcome: 'no_changes' })
+  w.turn('e1', 'T3')
+  await idle()
+  assert.deepEqual(w.shape(), [], 'with RPM on a turn is no source: DPM waits for the mark')
+  // RPM before §17: the run's base was the checkpoint before turn 3, which already held turns 1–2.
+  w.mark('e1', 1, 'cp3')
+  await idle()
+  assert.deepEqual(w.shape(), ['start', 'source', 'call:uncovered'])
+  assert.deepEqual(w.journal()[0].delivered, { commit: 'c0', tree: 'T0' })
+  assert.equal(w.journal()[1].source.baseTree, 'T2', 'the mark starts at T2; nothing covers T0 → T2')
+  // You approve the whole undelivered diff and Resume: approval is no coverage.
+  await dpm.approve('w', 't', 'app', true)
+  await dpm.command('w', 't', 'app', 'resume')
+  await idle()
+  assert.deepEqual(w.shape().slice(-1), ['call:uncovered'])
+  const v = dpm.state('w', 't', 'app')
+  // HEAD = tip: Adopt has nothing to adopt, so the text does not send you there first (and the UI hides it).
+  assert.equal(v.head, v.tip)
+  // The gap is before the mark: a later run starts after it, so no turn can close it (review F2).
+  assert.match(v.status.text, /no session turn takes them in now: commit them yourself \(a terminal\), then Adopt/)
+  assert.doesNotMatch(v.status.text, /next turn|Adopt takes the clone's history/)
+})
+
+test('§17 field case · RPM on: the mark from where RPM now starts (before turn 1) covers the whole diff and commits', async () => {
+  const w = world('field-unreported-mark-fixed')
+  w.rpmOn.add('e1')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', { deliver: true, requires: { review: true, approve: false } })
+  w.turn('e1', 'T1', { outcome: 'blocked' })
+  w.turn('e1', 'T2', { outcome: 'no_changes' })
+  w.turn('e1', 'T3')
+  w.mark('e1', 1, 'cp1') // RPM's base: the first checkpoint after the session's last mark (requirements-delivery §17)
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY)
+  const s = w.journal()[1].source
+  assert.deepEqual([s.baseTree, s.tree], ['T0', 'T3'])
+})
+
+test('§17 · RPM off: a turn source carries the session\'s earlier turns that edited without reporting changes', async () => {
+  const w = world('field-unreported-turn')
+  firstAfter(w)
+  delete w.facts.e2 // the one writer: a live turn reaches back only then (review F1)
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW)
+  w.turn('e1', 'T1', { outcome: 'blocked' })
+  w.turn('e1', 'T2', { outcome: 'cancelled' })
+  w.turn('e1', 'T3')
+  await idle()
+  assert.deepEqual(w.shape(), HAPPY, 'before §17: start, source, call:uncovered')
+  const s = w.journal()[1].source
+  assert.deepEqual([s.id, s.base, s.baseTree, s.tree], ['turn:e1:3', 'cp1', 'T0', 'T3'])
+  // Delivered: the next unreported turn and a change start after the last turn source.
+  w.turn('e1', 'T4', { outcome: 'incomplete' })
+  w.turn('e1', 'T5')
+  await idle()
+  const s2 = w.journal().filter((e) => e.kind === 'source').at(-1).source
+  assert.deepEqual([s2.id, s2.base, s2.baseTree], ['turn:e1:5', 'cp4', 'T3'])
+  assert.deepEqual(w.shape().slice(-5), ['source', 'step:commit', 'committed', 'step:push', 'pushed'])
+  assert.deepEqual(w.warns, [])
+})
+
+test('§17 · RPM off: no reach-back past another writer\'s source, nor past a commit', async () => {
+  const w = world('reach-back-limits')
+  firstAfter(w)
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', { ...NO_REVIEW, requires: { review: false, approve: true } })
+  await dpm.setConfig('e2', { ...NO_REVIEW, requires: { review: false, approve: true } })
+  w.turn('e1', 'T1')
+  await idle()
+  w.turn('e1', 'T1', { outcome: 'no_changes' }) // a question: e1's earlier checkpoint is cp2 (T1)
+  w.turn('e2', 'T2')
+  await idle()
+  w.turn('e1', 'T3')
+  await idle()
+  const sources = w.journal().filter((e) => e.kind === 'source').map((e) => [e.source.id, e.source.baseTree, e.source.tree])
+  assert.deepEqual(sources, [['turn:e1:1', 'T0', 'T1'], ['turn:e2:3', 'T1', 'T2'], ['turn:e1:4', 'T2', 'T3']], 'e1 starts where e2 ended, not at cp2')
+
+  // A commit by hand moves HEAD between e1's unreported turn and its next change: no reach-back past it.
+  const w2 = world('reach-back-commit')
+  firstAfter(w2)
+  delete w2.facts.e2 // the one writer, so only the commit stops it
+  const dpm2 = await w2.boot()
+  await dpm2.setConfig('e1', NO_REVIEW)
+  w2.turn('e1', 'T1', { outcome: 'blocked', head: 'hand' })
+  w2.commits.hand = { tree: 'T1', parents: ['c0'] }
+  w2.turn('e1', 'T2')
+  await idle()
+  const s = w2.journal()[1].source
+  assert.deepEqual([s.base, s.baseTree], ['cp2', 'T1'], 'its own checkpoint, as before §17')
+  void dpm
+})
+
+test('§17 R3 · the uncovered call offers a turn only when the gap is after every source and one session writes (review F2)', async () => {
+  const w = world('gap-at-end')
+  delete w.facts.e2
+  w.rpmOn.add('e1')
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', { deliver: true, requires: { review: true, approve: true } })
+  w.turn('e1', 'T1')
+  w.mark('e1', 1, 'cp1')
+  await idle()
+  // After the mark: a turn that edits and ends blocked — nothing covers T1 → T2, but it is after the mark.
+  w.turn('e1', 'T2', { outcome: 'blocked' })
+  w.setQuiet(true)
+  await idle()
+  assert.deepEqual(w.shape().slice(-1), ['call:uncovered'])
+  let text = dpm.state('w', 't', 'app').status.text
+  assert.match(text, /its next turn that does takes them in; otherwise commit them yourself/)
+  // Another executor writes the repo: a turn no longer reaches back, so it is not offered.
+  w.facts.e2 = { id: 'e2', ws: 'w', task: 't', title: 'Helper', role: 'executor', writeRepos: ['app'], state: 'started' }
+  text = dpm.state('w', 't', 'app').status.text
+  assert.match(text, /no session turn takes them in now/)
+  w.facts.e2.state = 'draft'
+  assert.match(dpm.state('w', 't', 'app').status.text, /its next turn that does takes them in/, 'a draft has written nothing')
+})
+
+test('§17 · no reach-back past a change of another writer that nothing recorded (no delivery open, it does not deliver; review F1)', async () => {
+  const w = world('reach-back-other-writer')
+  firstAfter(w)
+  const dpm = await w.boot()
+  await dpm.setConfig('e1', NO_REVIEW) // e2 keeps Deliver off
+  w.turn('e1', 'T1', { outcome: 'blocked' })
+  await idle()
+  w.turn('e2', 'T2')
+  await idle()
+  assert.deepEqual(w.shape(), [], 'e2 does not deliver and no delivery is open: its change is recorded nowhere')
+  w.turn('e1', 'T3')
+  await idle()
+  const s = w.journal()[1].source
+  assert.deepEqual([s.base, s.baseTree], ['cp3', 'T2'], 'e1 starts after e2’s change, not at cp1: e2’s work is not delivered under e1')
+  assert.deepEqual(w.shape(), ['start', 'source', 'call:uncovered'])
+})

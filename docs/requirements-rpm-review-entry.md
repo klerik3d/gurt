@@ -200,7 +200,8 @@ Becomes:
 
 ```ts
 export type BaseFrom =
-  | 'checkpoint'      // the snapshot before the opening turn (turn entry)
+  | 'checkpoint'      // the snapshot before the opening turn (turn entry; since
+                      // requirements-delivery §17: before the session's first turn after its last mark, on the same HEAD)
   | 'mark'            // the previous run's mark (turn entry)
   | 'head'            // HEAD now (turn entry, nothing better)
   | 'default-branch'  // merge-base(origin/<default>, HEAD) (review entry)
@@ -457,7 +458,10 @@ The new method is `Engine.openReview(executor)`, next to `startRun`
    `decide(executor)`.
 
 `startRun` (the turn entry) is unchanged, except that it writes `from`/`ref`
-and `origin: 'turn'`.
+and `origin: 'turn'`. (Later, requirements-delivery.md §17 R2: its checkpoint
+base is the one before the session's first turn after its last mark, when that
+was taken on the same HEAD, so turns that did not report changes are reviewed
+too.)
 
 ### 6.2 The executor starts without a turn
 
