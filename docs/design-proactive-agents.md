@@ -1,6 +1,6 @@
 # Design notes: proactive agents
 
-> **Extended by `requirements-agent-events.md`** (proposal): an agent may
+> **Extended by `requirements-agent-events.md`** (backend built 2026-12-22, UI not yet): an agent may
 > declare `emits` (registry topics) and publish with `emit_event`, which makes
 > it an event producer (the Slack case). It also covers quiet-run folding,
 > `onlyWhenSubscribed`, a 2-minute floor for `everyMinutes` (cron unchanged)
@@ -98,9 +98,21 @@ The manager's clock ticks every 30 s:
   row fold into one history entry and never notify. "Run now" is the user's
   explicit ask and starts regardless.
 
-Events are out of scope. If they come, they come from a host-side poller
+~~Events are out of scope. If they come, they come from a host-side poller
 (deterministic code, no LLM) that emits events. Polling is not the agent's
-job.
+job.~~
+
+> **Amended by `requirements-agent-events.md` §6–§7 (built):** an agent that
+> declares `emits` (registry topics) publishes events with `emit_event`
+> (≤ 20 per run, only during its run, `from` set by the host), and is an
+> event producer: it is **not** skipped at `maxPendingScopes`
+> (`propose_scope` still refuses there); its quiet runs (finished, emitted,
+> raised and attached nothing) fold into one history entry and their sessions
+> are deleted at once, never notifying; with `onlyWhenSubscribed` a slot runs
+> only while an active, unpaused orchestrator subscribes to one of `emits`,
+> else it is a folded skip ("nobody listens"), and an orchestrator starting or
+> resuming runs that slot at once. `everyMinutes`' floor is 2 (cron
+> unchanged). A deterministic host-side poller remains later work.
 
 ### 3.2 Session per run
 

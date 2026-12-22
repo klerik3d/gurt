@@ -14,6 +14,7 @@ import {
   type SessionRole,
   type StoredProposal
 } from '../../shared/types'
+import type { EventTopic } from '../../shared/agentEvents'
 import type { LivePlanState } from '../../shared/agentPlugin'
 import type { AcpToolContent } from '../acp'
 import type { AgentEvent, BackgroundWork, PermissionAnswer, PermissionRequest } from '../acpProtocol'
@@ -554,9 +555,18 @@ export function gurtHooks(mgr: AgentEventsCtx, s: Session): GurtHooks {
     ...(role === 'watcher' ? { watcher: mgr.events.watcherFor(s.ref.workspace, s.ref.task, s.info.id) } : {}),
     // §13: the agent kind's cache lifetime, for the watcher's instructions.
     ...(role === 'watcher' ? mgr.cacheHint(s) : {}),
+    // Event topics (docs/requirements-agent-events.md): the orchestrator's
+    // subscriptions, a proactive run's `emits`.
+    ...topicsOf(mgr, s, role),
     // RPM's tools (t3v2 §4.3): only while RPM has registered them.
     ...rpmHooks(mgr, s, role)
   }
+}
+
+function topicsOf(mgr: AgentEventsCtx, s: Session, role: SessionRole): { topics?: EventTopic[] } {
+  if (role !== 'watcher' && role !== 'proactive') return {}
+  const topics = mgr.events.eventTopicsFor?.(s.ref.workspace, s.ref.task, s.info.id)
+  return topics?.length ? { topics } : {}
 }
 
 function rpmHooks(mgr: AgentEventsCtx, s: Session, role: SessionRole): { rpm?: RpmToolHooks } {

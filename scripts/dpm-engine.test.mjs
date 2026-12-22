@@ -145,6 +145,8 @@ function world(name) {
     calls: [],
     lines: [],
     notes: [],
+    /** Every `NotifyPort.ended` call: the site of the host's `pr.merged` event. */
+    ended: [],
     warns: [],
     timers: [],
     hang: {},
@@ -439,7 +441,7 @@ function world(name) {
           return { sha: squash }
         })
     },
-    notify: { notify: (n) => w.notes.push({ kind: n.kind, text: n.text, sessionId: n.sessionId }) },
+    notify: { notify: (n) => w.notes.push({ kind: n.kind, text: n.text, sessionId: n.sessionId }), ended: (n) => w.ended.push(n) },
     store: { dir: (ws, task) => path.join(w.root, ws, task, 'dpm'), wsDir: (ws) => path.join(w.root, ws) }
   }
   worlds.add(w)
@@ -1493,6 +1495,8 @@ test('merged outside DPM: reset to the merge commit under the hold, end merged; 
   assert.deepEqual(w.lines.at(-1), { id: 'e1', kind: 'merged', label: 'merged #12' })
   assert.deepEqual(w.notes.at(-1), { kind: 'merged', text: 'app · merged #12', sessionId: 'e1' })
   assert.deepEqual(w.polling(), [])
+  // The end reaches the port whoever merged: the `pr.merged` site (agent events §4).
+  assert.deepEqual(w.ended.map((n) => [n.why, n.method, n.pr?.number]), [['merged', 'pr', 12]])
 
   w.remote = undefined // the forge deleted the merged branch
   w.turn('e1', 'T2')
@@ -1940,6 +1944,9 @@ test('local update (§7): the merge finds the default ahead → merge-tree, a me
   assert.equal(w.calls.some((c) => c.op === 'push' || c.op === 'resetSoft'), false)
   assert.deepEqual(w.lines.at(-1), { id: 'e1', kind: 'merged', label: 'merged' })
   assert.deepEqual(journals.queue('w').app, { order: [], paused: false })
+  // A local delivery ends merged with no PR: the port says so, and the host
+  // fires no `pr.merged` for it (agent events §4).
+  assert.deepEqual(w.ended.map((n) => [n.why, n.method, n.pr]), [['merged', 'local', undefined]])
 
   // Delivery 2 from the merged tip; the default moves on again, and now it conflicts: fix(conflict), no PR named.
   w.commits.c2 = { tree: 'Tmain2', parents: [sha] }

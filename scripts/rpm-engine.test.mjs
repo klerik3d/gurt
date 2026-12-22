@@ -1601,7 +1601,7 @@ async function held(w, { pr = true } = {}) {
 test('hold: R1 holds with a notification on the executor filter; verdicts do not lift it, Continue sends the findings on', async () => {
   const w = world('hold-continue', { checks: [], reviewer: [{ findings: [['major', 'one']] }, { verify: [['F1', true]] }], executor: [{ edit: true, replies: [['F1', 'fixed']] }] })
   await held(w, { pr: false })
-  assert.deepEqual(w.notes.at(-1), { sessionId: 'e1', kind: 'called', text: 'Review waits for you · R1: 1 finding', open: { filter: 'executor' } })
+  assert.deepEqual(w.notes.at(-1), { sessionId: 'e1', kind: 'called', text: 'Review waits for you · R1: 1 finding', reason: 'review-held', open: { filter: 'executor' } })
   assert.deepEqual(w.ops('send'), [], 'nothing went to the executor')
   await w.rpm.verdict('e1', 'F1', 'must', 'needed')
   await w.rpm.note('e1', 'mind the tests')

@@ -59,6 +59,11 @@ process.env.GURT_LOG = 'debug'
  * neither list and fails the first check below until someone classifies it.
  */
 const SAFE_ARGS = new Set([
+  // Agent events: a workspace, a topic id, a log filter (topic ids, an event id, a limit).
+  'getEventTopics',
+  'getEvents',
+  'removeEventTopic',
+  'watcherDismissEvents',
   // Terminal control takes only scope/session ids and dimensions; input is opaque.
   'terminalList',
   'terminalEnsure',

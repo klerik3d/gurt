@@ -63,7 +63,9 @@ const api: Record<string, unknown> = {
   onHotkeyCycleWorkspace: subscribe('hotkey-cycle-workspace'),
   onColorScheme: subscribe('color-scheme'),
   onRpm: subscribe('rpm'),
-  onDpm: subscribe('dpm')
+  onDpm: subscribe('dpm'),
+  onAgentEvent: subscribe('agent-event'),
+  onEventTopics: subscribe('event-topics')
 }
 for (const m of API_METHODS) api[m] = (...args: unknown[]) => ipcRenderer.invoke(`api:${m}`, ...args)
 

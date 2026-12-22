@@ -79,6 +79,8 @@ export interface TurnsCtx extends InvocationsCtx {
   flushLogNow(s: Session): Promise<void>
   schedule(): void
   schedulePersist(ref: EnvRef): void
+  /** The take's events (agent events §8.4): moves the position, returns the text to send. */
+  takeEvents(s: Session, next: PendingPrompt): string
   sendTurn(s: Session, text: string, entryKind: 'user' | 'system', isNudge: boolean, context?: PromptContext[], images?: PromptImage[], line?: RpmChatLine, dpmLine?: DpmChatLine, turnKind?: TurnKind): Promise<TurnResult>
   readonly sessions: Map<string, Session>
   vocabulary(s: Session): Vocabulary
@@ -128,6 +130,10 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   /** What kind of round-trip this is inside its invocation (AIM). */
   turnKind: TurnKind = 'initial'): Promise<TurnResult> {
   mgr.bus.emit('session.activity', { sessionId: s.info.id })
+  // The events the drain took with this turn ride its first round-trip, never
+  // its nudge (docs/requirements-agent-events.md §8.4).
+  const taken = isNudge ? undefined : s.takenEvents
+  s.takenEvents = undefined
   // Counted before anything is pushed or awaited: the invocation's n-th round-trip.
   beginTurn(s, turnKind)
   // The one outbound seam (§2.1): from here on the agent only ever sees
@@ -136,14 +142,21 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   // a visible error, never silently send the cleartext; the error is held
   // until the `try` below so it is reported like any other turn failure.
   let outbound = text
+  // The event block goes after the prompt's own text, through the same seam.
+  let eventBlock = taken && !taken.standalone ? taken.block : undefined
   let maskError: Error | undefined
   if (mgr.maskEnabled()) {
     try {
       outbound = await mgr.mask.encode(s.info.id, text)
+      if (eventBlock !== undefined) eventBlock = await mgr.mask.encode(s.info.id, eventBlock)
     } catch (e) {
       maskError = e instanceof Error ? e : new Error(String(e))
     }
   }
+  // The timeline shows the events under the prompt (§8.4): an event wake's
+  // entry is the block's first line, the events ride on the entry.
+  const entryText = taken?.standalone ? (outbound.split('\n')[0] ?? outbound) : outbound
+  const entryEvents = taken ? { events: taken.entry } : {}
   // A message the user typed (or the start prompt) that opens a logical turn —
   // not a cut turn's "continue", not the app's own prompt.
   const userTurn = !line && !dpmLine && entryKind === 'user' && s.turn?.origin === 'user' && !s.turn.carried ? s.turn.id : undefined
@@ -157,12 +170,12 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
   // checkpoint like a user message (requirements-delivery.md §4.1, §5.4): its
   // text is the message as sent (tokenized), so its line keeps none.
   const promptEntry = line
-    ? mgr.push(s, { kind: 'system', text: line.text !== undefined ? outbound : chatLineSummary(line), rpm: line })
+    ? mgr.push(s, { kind: 'system', text: line.text !== undefined ? outbound : chatLineSummary(line), rpm: line, ...entryEvents })
     : dpmLine
       ? // Masking failed: the message is not sent (below), and its clear text
         // stays out of the log — the line's summary stands in for it.
-        mgr.push(s, { kind: 'system', text: maskError ? dpmChatLineSummary(dpmLine) : outbound, dpm: withoutText(dpmLine), ...(dpmTurn ? { turn: dpmTurn } : {}) })
-      : mgr.push(s, { kind: entryKind, text: outbound, ...(userTurn ? { turn: userTurn } : {}) })
+        mgr.push(s, { kind: 'system', text: maskError ? dpmChatLineSummary(dpmLine) : outbound, dpm: withoutText(dpmLine), ...(dpmTurn ? { turn: dpmTurn } : {}), ...entryEvents })
+      : mgr.push(s, { kind: entryKind, text: entryText, ...(userTurn ? { turn: userTurn } : {}), ...entryEvents })
   // The fix in flight, written with `interrupted` below; `delivered` once its
   // message and checkpoint are on disk, right before the agent is asked.
   if (dpmTurn) s.dpmInFlight = { ...(s.turn?.key ? { key: s.turn.key } : {}), entry: promptEntry.id }
@@ -228,7 +241,11 @@ export async function sendTurn(mgr: TurnsCtx, s: Session,
     // `attach` saw to the agent session: it throws for one never started.
     const ended = await conn.protocol.prompt(
       s.acpSessionId!,
-      [...(preface ? [{ type: 'text', text: preface }] : []), ...mgr.promptBlocks(s, outbound, context, images)],
+      [
+        ...(preface ? [{ type: 'text', text: preface }] : []),
+        ...mgr.promptBlocks(s, outbound, context, images),
+        ...(eventBlock !== undefined ? [{ type: 'text', text: eventBlock }] : [])
+      ],
       submission
     )
     if (ended.error) throw ended.error
@@ -676,6 +693,7 @@ export async function drainPending(mgr: TurnsCtx, s: Session): Promise<void> {
         // restart forgets it until it is delivered (persistence.restore).
         s.dpmInFlight = { key: next.origin.dpm }
       }
+      let text = next.text
       if (s.info.role === 'watcher') {
         s.ranOrigin = mgr.isWakeWork(next) ? 'wake' : 'user'
         // The wake counts when the drain takes it, in this same record (§5.1).
@@ -683,8 +701,11 @@ export async function drainPending(mgr: TurnsCtx, s: Session): Promise<void> {
           s.info.watcher = wakeTaken(s.info.watcher, next.origin)
           s.wakeNote = next.origin.note
         }
+        // Every pending event rides this turn, whatever it is, and the position
+        // moves in this same record (docs/requirements-agent-events.md §8.4).
+        text = mgr.takeEvents(s, next)
       }
-      await mgr.runPrompt(s, next.text, next.context, next.images, turnOriginOf(next), next.inv)
+      await mgr.runPrompt(s, text, next.context, next.images, turnOriginOf(next), next.inv)
     }
   } catch (e) {
     log.error('internal.fail', { site: 'pending-drain', s: s.info.id, err: e })

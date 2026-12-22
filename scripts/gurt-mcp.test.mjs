@@ -515,3 +515,76 @@ test('MCP rejects encoded aliases of a cloned scope with an inherited branch', a
   assert.equal(branchFor('ws', 'feat/login'), 'feat/login')
   await ensureDraftTask('ws', 'feat/login', 'feat/login')
 })
+
+// --- agent events (docs/requirements-agent-events.md §6, §8.5, §9) ------------
+/** A server for `role` with event hooks, registered like the others (closed by `after`). */
+async function eventServer(key, hooks) {
+  const server = buildGurtHttpServer(TOKEN, {
+    onComplete: () => {},
+    onCreateSession: async (req) => {
+      drafted.push({ role: key, req })
+      return { sessionId: 'sess-w', title: req.title ?? 'draft' }
+    },
+    ...hooks
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  servers[key] = server
+  ports[key] = server.address().port
+}
+const TOPICS = [{ id: 'slack-dm', label: 'Slack DM', description: 'A direct message.' }]
+const emitted = []
+const reads = []
+const watcherHooks = {
+  wakeMe: async () => ({}), cancelWakeup: async () => ({}), watch: async () => ({}), notifyUser: async () => ({}), finishWatch: async () => ({}),
+  readEvents: async (a) => (reads.push(a), { events: [] })
+}
+const proactiveHooks = (withEmit) => ({
+  listOpen: async () => ({}), proposeScope: async () => ({}), attach: async () => ({}), finishRun: async () => ({}),
+  ...(withEmit ? { emitEvent: async (a) => (emitted.push(a), emitted.length === 2 ? { duplicate: true } : { id: String(emitted.length) }) } : {})
+})
+
+test('the orchestrator: read_events and create_session (task required, executor/researcher, strict)', async () => {
+  await eventServer('watcher', { role: 'watcher', watcher: watcherHooks, topics: TOPICS })
+  const t = await tools('watcher')
+  assert.deepEqual(
+    Object.keys(t).sort(),
+    ['cancel_wakeup', 'create_session', 'finish_watch', 'notify_user', 'read_events', 'wake_me', 'watch'],
+    'its five tools, plus read_events and create_session (list_drafts / update_session come with the host\'s hooks) — no complete'
+  )
+  assert.ok(!('complete' in t))
+  assert.deepEqual(t.create_session.inputSchema.properties.role.enum, ['executor', 'researcher'])
+  assert.ok(t.create_session.inputSchema.required.includes('task'), 'never its own scope: task is required')
+  assert.equal((await call('create_session', { role: 'researcher', repos: [], prompt: 'dig' }, 'watcher')).isError, true, 'no task: refused')
+  assert.equal((await call('create_session', { role: 'operator', repos: [], prompt: 'x', task: 't' }, 'watcher')).isError, true, 'other roles refused')
+  assert.equal((await call('create_session', { role: 'executor', repos: [], prompt: 'x', task: 't', autoRun: true }, 'watcher')).isError, true, 'no autoRun: unknown keys rejected')
+  const ok = await call('create_session', { role: 'executor', repos: [], prompt: 'fix it', task: 'fix-login' }, 'watcher')
+  assert.equal(ok.isError, false)
+  assert.match(ok.text, /waiting for the user to launch it/)
+  assert.equal(drafted.at(-1).req.task, 'fix-login')
+  const r = await call('read_events', { since: '4', topics: ['slack-dm'], limit: 10 }, 'watcher')
+  assert.equal(r.isError, false)
+  assert.deepEqual(reads, [{ since: '4', topics: ['slack-dm'], limit: 10 }])
+  assert.equal((await call('read_events', { limit: 101 }, 'watcher')).isError, true, 'limit ≤ 100')
+  assert.equal((await call('read_events', { since: 'abc' }, 'watcher')).isError, true, 'ids are decimal')
+  const { body } = await post({ jsonrpc: '2.0', id: ++id, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, { role: 'watcher' })
+  assert.match(body.result.instructions, /`slack-dm` \(Slack DM\): A direct message\./, 'the topics are in the instructions')
+})
+
+test('emit_event: only for an agent with emits, its topics only; a duplicate is not an error', async () => {
+  await eventServer('producer', { role: 'proactive', proactive: proactiveHooks(true), topics: TOPICS })
+  await eventServer('plainrun', { role: 'proactive', proactive: proactiveHooks(false) })
+  assert.ok(!('emit_event' in (await tools('plainrun'))), 'no emits: no tool')
+  const t = await tools('producer')
+  assert.deepEqual(t.emit_event.inputSchema.properties.topic.enum, ['slack-dm'])
+  assert.equal(t.emit_event.inputSchema.additionalProperties, false)
+  const a = await call('emit_event', { topic: 'slack-dm', text: 'Ana: can you look at #123?', refs: ['slack:C1/1'] }, 'producer')
+  assert.deepEqual(JSON.parse(a.text), { id: '1' })
+  const dup = await call('emit_event', { topic: 'slack-dm', text: 'again', refs: ['slack:C1/1'] }, 'producer')
+  assert.equal(dup.isError, false, 'a duplicate is an answer, not an error')
+  assert.deepEqual(JSON.parse(dup.text), { duplicate: true })
+  assert.equal((await call('emit_event', { topic: 'pr.merged', text: 'x' }, 'producer')).isError, true, 'not its topic')
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: '' }, 'producer')).isError, true, 'text 1–2000')
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: 'x'.repeat(2001) }, 'producer')).isError, true)
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: 'x', from: 'gurt' }, 'producer')).isError, true, '`from` is the host\'s')
+  assert.equal(emitted.length, 2)
+})

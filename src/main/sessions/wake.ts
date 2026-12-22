@@ -13,6 +13,7 @@ import {
   type WakeOrigin,
   type WatcherState
 } from '../../shared/watchers'
+import { eventWakeDueAt, eventsText, laterPosition, type AgentEvent } from '../../shared/agentEvents'
 import type { Bus } from '../bus'
 import { createLogger } from '../log'
 import { drop, queueContinuation, submit, type QueueingCtx } from './invocations'
@@ -177,9 +178,15 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
     const wakeDue = wakeAt !== undefined && wakeAt <= now
     // A watch that fired is a due wake whose message is not written yet (§5.4).
     const fired = w.watch?.fired
+    // Events are an interrupt beside the one pending thing, not one of them
+    // (docs/requirements-agent-events.md §8.3): due 30 s after the oldest.
+    const pending = pendingFor(mgr, s)
+    const eventsAt = eventWakeDueAt(pending)
+    const eventsDue = eventsAt !== undefined && eventsAt <= now
     if (!deadlineDue) instants.push(deadline)
     if (wakeAt !== undefined && !wakeDue) instants.push(wakeAt)
-    if (!deadlineDue && !wakeDue && !fired) continue
+    if (eventsAt !== undefined && !eventsDue) instants.push(eventsAt)
+    if (!deadlineDue && !wakeDue && !fired && !eventsDue) continue
     if (s.pending.some((p) => isWakeOrigin(p.origin) && p.origin.final)) continue
     const block = mgr.wakeBlock(s)
     if (block) {
@@ -189,10 +196,26 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
     }
     let origin: WakeOrigin
     let text: string
+    // Whatever wake goes out carries the events pending now; the batch itself is
+    // what is pending when the drain takes it (§8.2).
+    const events = pending.length ? { upTo: pending[pending.length - 1]!.id } : undefined
     if (deadlineDue) {
-      // The deadline wins: the wakeup is dropped, one final wake goes out.
-      origin = { wake: now.toString(), final: 'deadline' }
+      // The deadline wins: the wakeup is dropped, one final wake goes out. It
+      // lists the pending events (§8.3).
+      origin = { wake: now.toString(), final: 'deadline', ...(events ? { events } : {}) }
       text = deadlineText(w.deadlineAt, now)
+    } else if (!wakeDue && !fired && events) {
+      // An event wake: the events alone. It counts and follows the final-wake
+      // rule (§8.2); the wakeup or watch stays pending, untouched (§8.3).
+      const last = w.wakeups + 1 >= cfg.maxWakeups
+      origin = { wake: `events:${now}`, events: { ...events, only: true }, ...(last ? { final: 'max-wakeups' as const } : {}) }
+      text = eventsText({
+        events: pending,
+        now,
+        deadlineAt: w.deadlineAt,
+        wakeup: { n: w.wakeups + 1, max: cfg.maxWakeups },
+        last
+      }).header
     } else if (!wakeDue && fired && w.watch) {
       const watch = w.watch
       const last = w.wakeups + 1 >= cfg.maxWakeups
@@ -202,7 +225,8 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
         wake: watch.setAt,
         at: fired.at,
         note: `(watch ${fired.reason}) ${watch.note ?? ''}`.trim(),
-        ...(last ? { final: 'max-wakeups' as const } : {})
+        ...(last ? { final: 'max-wakeups' as const } : {}),
+        ...(events ? { events } : {})
       }
       text = watchWakeText({ watch, fired, wakeups: w.wakeups, maxWakeups: cfg.maxWakeups, deadlineAt: w.deadlineAt, now, late })
     } else {
@@ -210,15 +234,17 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
       const last = w.wakeups + 1 >= cfg.maxWakeups
       const late: WakeLate =
         wakeAt! < mgr.bootAt ? 'restart' : s.wakeHeld ?? 'busy'
-      origin = { wake: wake.setAt, at: wake.at, note: wake.note, ...(last ? { final: 'max-wakeups' as const } : {}) }
+      origin = { wake: wake.setAt, at: wake.at, note: wake.note, ...(last ? { final: 'max-wakeups' as const } : {}), ...(events ? { events } : {}) }
       text = wakeText({ wake, wakeups: w.wakeups, maxWakeups: cfg.maxWakeups, deadlineAt: w.deadlineAt, now, late })
     }
     s.wakeHeld = undefined
     // Captured before it is cleared: a failed write restores it. The watch
     // goes with it: its output rides in the message (or the deadline ends it).
-    const wasWake = s.info.wake
-    const wasWatch = w.watch
-    s.info.wake = undefined
+    // An event wake leaves both where they are (§8.3).
+    const onlyEvents = !!origin.events?.only
+    const wasWake = onlyEvents ? undefined : s.info.wake
+    const wasWatch = onlyEvents ? undefined : w.watch
+    if (!onlyEvents) s.info.wake = undefined
     if (wasWatch) s.info.watcher = withoutWatch(w)
     const prompt: PendingPrompt = submit(mgr, s, {
       actor: watcherActor(s.ref.workspace, s.ref.task),
@@ -249,7 +275,7 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
         // Cancel / Esc during the write already withdrew both (§5.3).
         const owned = s.pending.includes(prompt)
         drop(mgr, s, (p) => p === prompt, 'write-failed')
-        if (owned && !s.info.wake && !deadlineDue) s.info.wake = wasWake
+        if (owned && !s.info.wake && !deadlineDue && wasWake) s.info.wake = wasWake
         const cur = s.info.watcher
         if (owned && wasWatch && !deadlineDue && watcherActive(cur) && !cur.watch && !s.info.wake)
           s.info.watcher = { ...cur, watch: wasWatch }
@@ -262,6 +288,81 @@ export function wakePass(mgr: WakeCtx, holds: PlanHold[]): number[] {
     )
   }
   return instants
+}
+
+// --- events (docs/requirements-agent-events.md §8) ---------------------------
+
+/** The watcher's pending events: past its position on its subscriptions. */
+export function pendingFor(mgr: WakeCtx, s: Session): AgentEvent[] {
+  const w = s.info.watcher
+  if (!watcherActive(w)) return []
+  return mgr.watcherHooks?.pendingEvents?.(s.info.id, w.events?.position) ?? []
+}
+
+/**
+ * The take (§8.1, §8.4): the drain is taking `next` off the queue — every
+ * pending event rides it, whatever it is (a typed message included). The
+ * position moves to the last of them in this same step, before any await, so
+ * it is written by the turn's first persist together with the queue that no
+ * longer holds `next`: a restart before that write re-delivers once, never
+ * twice. Returns the prompt text to send: an event wake's own text is the
+ * block, rebuilt here from what is pending now.
+ */
+export function takeEvents(mgr: WakeCtx, s: Session, next: PendingPrompt): string {
+  const w = s.info.watcher
+  const pending = pendingFor(mgr, s)
+  if (!watcherActive(w) || !pending.length) return next.text
+  const only = isWakeOrigin(next.origin) && !!next.origin.events?.only
+  const cfg = mgr.watcherHooks?.config(s.info.id)
+  const block = eventsText({
+    events: pending,
+    now: Date.now(),
+    deadlineAt: w.deadlineAt,
+    // The wake was counted by `wakeTaken` already: its number is the count.
+    ...(only && cfg ? { wakeup: { n: w.wakeups, max: cfg.maxWakeups }, last: isWakeOrigin(next.origin) && next.origin.final === 'max-wakeups' } : {})
+  })
+  s.info.watcher = { ...w, events: { position: block.upTo } }
+  s.takenEvents = {
+    block: block.text,
+    standalone: only,
+    entry: { upTo: block.upTo, total: pending.length, events: block.listed }
+  }
+  return only ? block.text : next.text
+}
+
+/** Move the position forward (never back): Esc / Cancel of a queued wake that
+ *  carried events, and Dismiss (§8.2). */
+export function moveEventPosition(mgr: WakeCtx, s: Session, upTo: string | undefined): void {
+  const w = s.info.watcher
+  if (!w || upTo === undefined) return
+  const next = laterPosition(w.events?.position, upTo)
+  if (next === w.events?.position) return
+  s.info.watcher = { ...w, events: { position: next! } }
+  mgr.schedulePersist(s.ref)
+  mgr.bus.emit('session.changed', { sessionId: s.info.id })
+}
+
+/** The composer row's Dismiss (§8.2): every pending event is set aside — a
+ *  queued event wake withdrawn, the position moved past them all. A wakeup,
+ *  a watch or a wake that is not the events' own stays. */
+export function dismissEvents(mgr: WakeCtx, sessionId: string): void {
+  const s = mgr.sessions.get(sessionId)
+  if (!s || !watcherActive(s.info.watcher)) return
+  const queued = s.pending.filter((p) => isWakeOrigin(p.origin) && !!p.origin.events?.only && !p.origin.final)
+  let upTo = pendingFor(mgr, s).at(-1)?.id
+  for (const p of queued) if (isWakeOrigin(p.origin)) upTo = laterPosition(upTo, p.origin.events?.upTo)
+  if (queued.length) drop(mgr, s, (p) => queued.includes(p), 'cancelled')
+  moveEventPosition(mgr, s, upTo)
+  mgr.schedulePersist(s.ref)
+  mgr.bus.emit('session.changed', { sessionId })
+  mgr.schedule()
+}
+
+/** The last event a set of queued wakes carried. */
+export function eventsUpTo(prompts: readonly PendingPrompt[]): string | undefined {
+  let upTo: string | undefined
+  for (const p of prompts) if (isWakeOrigin(p.origin)) upTo = laterPosition(upTo, p.origin.events?.upTo)
+  return upTo
 }
 
 /** A watcher's own turn (a wake, the start prompt) is not sent once it has

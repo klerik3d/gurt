@@ -59,7 +59,8 @@ fs.writeFileSync(
       { name: 'beta', url: 'https://github.com/o/beta.git' }
     ],
     envs: [{ name: 'dev', image: 'x', repo: 'alpha' }],
-    defaultAgent: 'a1'
+    defaultAgent: 'a1',
+    eventTopics: [{ id: 'slack-dm', label: 'Slack DM', description: 'A direct message to the user.' }]
   })
 )
 fs.writeFileSync(path.join(GURT_ROOT, 'agents.json'), JSON.stringify({}))
@@ -97,13 +98,13 @@ test('refs, slugs, config, schedule', () => {
   assert.equal(m.scopeSlug('a ' + 'x'.repeat(40)), 'a-' + 'x'.repeat(28), 'one long word: cut mid-word')
   assert.equal(m.scopeSlug('wwwww ' + 'q'.repeat(50)), 'wwwww-' + 'q'.repeat(24), 'no word ends in the second half: a hard cut')
   const c = m.sanitizeProactiveConfig({ everyMinutes: 1, maxPendingScopes: 999, maxScopesPerRun: 5, enabled: 'yes', bogus: 1 })
-  assert.equal(c.everyMinutes, 5, 'clamped to the bound')
+  assert.equal(c.everyMinutes, 2, 'clamped to the bound (2: docs/requirements-agent-events.md §7)')
   assert.equal(c.maxPendingScopes, 200)
   assert.equal(c.enabled, false, 'a non-boolean keeps the fallback')
   assert.equal('bogus' in c, false)
   assert.equal('maxScopesPerRun' in c, false, "an older build's per-run limit is dropped")
   assert.equal(m.nextRunDue(c, {}), 0, 'never ran: due now')
-  assert.equal(m.nextRunDue(c, { lastRunAt: '2026-01-01T00:00:00.000Z' }), Date.parse('2026-01-01T00:05:00.000Z'))
+  assert.equal(m.nextRunDue(c, { lastRunAt: '2026-01-01T00:00:00.000Z' }), Date.parse('2026-01-01T00:02:00.000Z'))
   assert.equal(m.isPendingScope([]), false)
   assert.equal(m.isPendingScope([{ state: 'draft' }, { state: 'draft' }]), true)
   assert.equal(m.isPendingScope([{ state: 'draft' }, { state: 'started' }]), false)
@@ -612,4 +613,120 @@ test('cron: validation, calendar slots, weekdays and missed runs', () => {
   assert.equal(config.cron, '0 9 * * 1-5')
   assert.equal(m.sanitizeProactiveConfig({ cron: 'bad' }, config).cron, config.cron)
   assert.equal(m.nextRunDue(config, { lastRunAt: new Date(local(2026, 11, 5, 9)).toISOString() }), local(2026, 11, 6, 9))
+})
+
+// --- event producers (docs/requirements-agent-events.md §6, §7) ----------------
+const slack = () => kernel.proactive.views(ws).find((a) => a.name === 'slack')
+const slackTools = (runId) => kernel.proactive.hooksFor(ws, 'slack', runId)
+
+test('everyMinutes: 2 accepted, 1 refused; cron unchanged', async () => {
+  await kernel.proactive.create(ws, 'slack')
+  await kernel.proactive.update(ws, 'slack', { everyMinutes: 2 })
+  assert.equal(slack().config.everyMinutes, 2)
+  await assert.rejects(kernel.proactive.update(ws, 'slack', { everyMinutes: 1 }), /at least 2 minutes/)
+  assert.equal(slack().config.everyMinutes, 2, 'a refused edit changes nothing')
+  await kernel.proactive.update(ws, 'slack', { cron: '*/1 * * * *' })
+  assert.equal(slack().config.cron, '*/1 * * * *', 'cron rules keep their own (absent) floor')
+  await kernel.proactive.update(ws, 'slack', { cron: '' })
+})
+
+test('emits: registry topics only, never a built-in; checked when saved', async () => {
+  await assert.rejects(kernel.proactive.update(ws, 'slack', { emits: ['nope'] }), /no event topic "nope"/)
+  await assert.rejects(kernel.proactive.update(ws, 'slack', { emits: ['pr.merged'] }), /gurt's own/)
+  await kernel.proactive.update(ws, 'slack', { emits: ['slack-dm'] })
+  assert.deepEqual(slack().config.emits, ['slack-dm'])
+  assert.deepEqual((await m.getTask(ws, 'slack')).proactive.emits, ['slack-dm'], 'on disk')
+})
+
+test('emit_event: only the run in progress, 20 per run, a duplicate is an answer; the log says who', async () => {
+  assert.equal(tools(templateId).emitEvent, undefined, 'an agent without emits gets no emit_event')
+  const run = await kernel.proactive.runNow(ws, 'slack')
+  const t = slackTools(run)
+  const a = await t.emitEvent({ topic: 'slack-dm', text: 'Ana: can you look at #123?', refs: ['slack:D1/1'] })
+  assert.ok(a.id)
+  const ev = kernel.events.list(ws).find((e) => e.id === a.id)
+  assert.deepEqual(ev.from, { kind: 'proactive', agent: 'slack', run }, '`from` is the host\'s')
+  assert.deepEqual(await t.emitEvent({ topic: 'slack-dm', text: 'again', refs: ['slack:D1/1'] }), { duplicate: true })
+  await assert.rejects(t.emitEvent({ topic: 'other', text: 'x' }), /do not emit to "other"/)
+  for (let i = 2; i < 20; i++) await t.emitEvent({ topic: 'slack-dm', text: `m${i}`, refs: [`slack:D1/${i}`] })
+  await assert.rejects(t.emitEvent({ topic: 'slack-dm', text: 'one too many' }), /at most 20 events per run/)
+  assert.equal(slack().state.runs.find((r) => r.id === run).emitted, 19, 'duplicates are not counted as emitted')
+  await t.finishRun({ summary: 'done' })
+  endTurn(run)
+  await assert.rejects(slackTools(run).emitEvent({ topic: 'slack-dm', text: 'late' }), /run has ended/, 'only the run in progress')
+  assert.equal(slack().state.runs[0].quiet, undefined, 'a run that emitted is no quiet run')
+})
+
+test('quiet runs fold into one entry; their sessions go at once; they never notify', async () => {
+  const notified = []
+  const off = kernel.bus.on('proactive.run', (e) => notified.push(e))
+  const before = slack().state.runs.length
+  const ids = []
+  for (let i = 0; i < 3; i++) {
+    const run = await kernel.proactive.runNow(ws, 'slack')
+    ids.push(run)
+    await slackTools(run).finishRun({ summary: 'nothing new' })
+    endTurn(run)
+  }
+  await new Promise((r) => setTimeout(r, 30))
+  const runs = slack().state.runs
+  assert.equal(runs.length, before + 1, 'three quiet runs, one entry')
+  assert.deepEqual(runs[0].quiet.runs, 3)
+  assert.match(runs[0].summary, /^quiet · 3 runs since \d\d:\d\d$/)
+  for (const id of ids) assert.equal(kernel.sessions.sessionInfo(id), undefined, 'deleted at once, outside keepRuns')
+  assert.equal(notified.length, 0, 'a quiet run never notifies')
+  // A run that ends without finish_run is not quiet: it stays and is counted apart.
+  const loud = await kernel.proactive.runNow(ws, 'slack')
+  endTurn(loud)
+  assert.equal(slack().state.runs[0].outcome, 'incomplete')
+  assert.ok(kernel.sessions.sessionInfo(loud), 'kept')
+  off()
+})
+
+test('no skip at maxPendingScopes for an agent with emits', async () => {
+  // triage's raised scopes are not slack's: give slack a limit it already meets by lowering it to the floor
+  // and raising one scope.
+  const run = await kernel.proactive.runNow(ws, 'slack')
+  await slackTools(run).proposeScope({ title: 'Slack follow-up', summary: 's', refs: ['slack:C9/1'], sessions: [executor()] })
+  await slackTools(run).finishRun({ summary: 'raised' })
+  endTurn(run)
+  await kernel.proactive.update(ws, 'slack', { maxPendingScopes: 1, enabled: true, everyMinutes: 2 })
+  slack().state.lastRunAt = new Date(Date.now() - 3 * 60_000).toISOString()
+  kernel.proactive.tick()
+  const active = slack().activeRun
+  assert.ok(active, 'the run started although 1/1 scopes wait')
+  await assert.rejects(slackTools(active).proposeScope({ title: 'More', summary: 's', refs: ['slack:C9/2'], sessions: [executor()] }), /waiting for the user already/, 'propose_scope still refuses')
+  await slackTools(active).finishRun({ summary: 'x' })
+  endTurn(active)
+  await kernel.proactive.update(ws, 'slack', { enabled: false })
+})
+
+test('onlyWhenSubscribed: nobody listens → a folded skip; an orchestrator starting runs the missed slot at once', async () => {
+  await kernel.proactive.update(ws, 'slack', { onlyWhenSubscribed: true, enabled: true, everyMinutes: 2, maxPendingScopes: 10 })
+  slack().state.lastRunAt = new Date(Date.now() - 3 * 60_000).toISOString()
+  kernel.proactive.tick()
+  assert.equal(slack().activeRun, undefined)
+  assert.equal(slack().state.runs[0].outcome, 'skipped')
+  assert.equal(slack().state.runs[0].skip, 'unheard')
+  assert.equal(slack().state.runs[0].summary, 'nobody listens')
+  const n = slack().state.runs.length
+  slack().state.lastRunAt = new Date(Date.now() - 3 * 60_000).toISOString()
+  kernel.proactive.tick()
+  assert.equal(slack().state.runs.length, n, 'skips fold')
+  // A draft orchestrator does not listen; a started one does.
+  await kernel.watchers.create(ws, 'day', { subscriptions: ['slack-dm'] })
+  kernel.proactive.onListenersChanged(ws)
+  assert.equal(slack().activeRun, undefined, 'a draft is no listener')
+  const wid = kernel.sessions.listForTask(ws, 'day')[0].id
+  kernel.sessions.enqueue = () => {}
+  await kernel.watchers.start(ws, 'day')
+  delete kernel.sessions.enqueue
+  assert.ok(slack().activeRun, 'the slot nobody listened to runs at once when one starts')
+  await slackTools(slack().activeRun).finishRun({ summary: 'x' })
+  endTurn(slack().activeRun)
+  // Paused: no listener again.
+  await kernel.watchers.update(ws, 'day', { wakeups: false })
+  assert.equal(kernel.watchers.listening(ws, ['slack-dm']), false)
+  void wid
+  await kernel.proactive.update(ws, 'slack', { enabled: false, onlyWhenSubscribed: false })
 })

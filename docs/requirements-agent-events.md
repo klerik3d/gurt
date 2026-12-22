@@ -1,6 +1,67 @@
 # Requirements: agent events — topics, an event log, and waking on them
 
-Status: **proposal, nothing implemented** · Target: gurt Electron app (this repo)
+Status: **backend built (§4–§10; §12 items 1–7 and 9), UI not built** ·
+Target: gurt Electron app (this repo)
+
+> **Built (backend), 2026-12-22.** The registry in `workspace.json` with store
+> validation (`store.ts` `addEventTopic` / `updateEventTopic` /
+> `removeEventTopic`, the referencer refusal), the log in
+> `~/.gurt/<ws>/.events/` (`src/main/agentEvents.ts`), the three built-ins at
+> their sites, `WatcherConfig.subscriptions`, the position, event wakes in
+> `wakePass`, the take in `turns.ts` (`wake.ts` `takeEvents`), events riding
+> any turn with the timeline entry carrying them (`ChatText.events` /
+> `ChatSystem.events`), Esc / Cancel / Dismiss, `read_events`, the
+> orchestrator's `create_session`, `emit_event`, the producer rules of §7, the
+> instructions, and the API (`getEventTopics`, `add/update/removeEventTopic`,
+> `getEvents`, `watcherDismissEvents`, `watcherCreate(…, { subscriptions })`,
+> the `agent-event` and `event-topics` channels, `WatcherView.events`,
+> `orchestratorStartText`). Pure rules in `src/shared/agentEvents.ts`.
+> Tests: `agent-events.test.mjs`, `agent-events-log.test.mjs`,
+> `watcher-events.test.mjs`, and additions to `gurt-mcp`, `proactive`,
+> `watchers` and `dpm-engine` tests.
+>
+> **Not built:** the UI (Settings → Events, the pane's subscriptions, the
+> composer row, the proactive pane, Start's confirmation in the renderer: the
+> text is exported, `orchestratorStartText`). §7.1 / §12 item 8 (by hand,
+> never done here). PII masking of event text (§10, still open).
+>
+> **Where the build differs from the text below:**
+>
+> - `rpm.held` fires for every `called` notification of RPM (each is a hold
+>   that calls the user), carrying RPM's `CallReason` — `review-held`,
+>   `findings`, `budget`, `check-red`, … — not only `review-held`.
+>   `NotifyPort.notify` gained `reason`.
+> - `pr.merged`: DPM's `NotifyPort` gained an optional `ended` call, made for
+>   every `end` whether or not a chat line is shown; the ref is parsed from the
+>   PR's url (`gh:<org>/<repo>#<n>`, GitHub urls only; none otherwise).
+> - `session.finished` fires on `session.settled` for a session whose role is
+>   `executor`, any turn origin (an RPM fix turn included); with `changes` the
+>   text carries the commit subject.
+> - Quiet-run folding (§7) applies only to agents with `emits`; an ordinary
+>   proactive agent's runs are kept as before. A quiet fold is a
+>   `ProactiveRun` with `quiet: { runs, since }`; a skipped slot records
+>   `skip: 'full' | 'unheard'`.
+> - `everyMinutes` below 2 is **refused** by `proactiveUpdate`; a hand-edited
+>   `task.json` is clamped to 2.
+> - The 1440 default applies when a watcher is created with subscriptions
+>   (`watcherCreate(ws, name, { subscriptions })`) **and** when a draft
+>   gains its first subscriptions while `maxDelayMinutes` is still the
+>   default 240.
+> - A subscription added to an active watcher that has no position yet starts
+>   at the head. Subscriptions and `emits` naming an unknown topic are refused
+>   (not dropped); `emits` may not name a built-in (only gurt emits to them).
+> - The event block of a typed turn or a wakeup is sent as a second text
+>   block after the prompt; the timeline entry keeps the prompt's own text
+>   and carries `events: { upTo, total, events }` (the listed ones). An event
+>   wake's entry shows the block's first line. With masking on, the block is
+>   encoded like the prompt; the entry's events are stored as the log has them.
+> - Esc and the row's Cancel move the position for any withdrawn wake that
+>   carried events (a wakeup with events included), not only an event wake.
+> - The orchestrator's `create_session` requires `task` (its own scope holds
+>   only itself), and `ensureTask` now refuses a watcher's or proactive agent's
+>   scope for every drafting role.
+> - `read_events` is also offered after the watcher has finished.
+> - The app log and the event lines give `from` as `gurt` or `<agent> (proactive)`; the app log records id, topic and `from`, never text or refs.
 
 A work order for an implementing agent. Read `architecture.md`,
 `requirements-watchers.md` and `design-proactive-agents.md` first; this
@@ -9,7 +70,7 @@ them without asking. The rest is this document's **proposal**, deliberately
 minimal: one phase, and everything cut is a line in §14. Line numbers are as
 of 2bc8180 and approximate. **(to verify)** marks claims not checked here.
 
-Key code: `src/shared/agentEvents.ts` and `src/main/agentEvents.ts` (new:
+Key code (as proposed; see the Built note above): `src/shared/agentEvents.ts` and `src/main/agentEvents.ts` (new:
 types, built-ins, log, `emit`; created next to `createWatchers`, `kernel.ts`
 ~325); `shared/types.ts` (`WorkspaceFile` ~239–270, `spawnableRoles` ~561,
 `roleDraftsCrossTask` ~565); `shared/watchers.ts` (`WatcherConfig` ~9,
@@ -121,7 +182,7 @@ export interface AgentEvent {
 
 | | rule |
 | --- | --- |
-| where | `~/.gurt/<ws>/events/<YYYY-MM-DD>.jsonl` (UTC); `events` is a reserved task name |
+| where | `~/.gurt/<ws>/.events/<YYYY-MM-DD>.jsonl` (UTC). A scope name can never start with "." (`scopeNameProblem`, `shared/scopeName.ts`), so no scope can take it: no `RESERVED_NAMES` entry, no boot rename. `listTasks` / `buildTree` list only directories with a `task.json`; archive and gc do not enumerate the workspace directory (the owner's answer, §13) |
 | write | `text` and refs pass `redact`, then one JSON line, appended before `emit` returns, one chain per workspace |
 | load | at boot: a torn last line dropped (as `store.ts` ~1740–1805), dedupe index and next seq rebuilt, a position above the head clamped |
 | retention | **7 days**, pruned at boot and daily, **never the newest file** (ids never go backwards). A subscriber lives ≤ 72 h, so nothing it needs expires |
@@ -204,7 +265,8 @@ post, and seen the call refused (§12 item 8).
 - `WatcherConfig.subscriptions?: string[]`: ≤ 20 exact topic ids, copied by
   Duplicate, editable any time (applies at the next pass, position unmoved).
 - `WatcherState.events?: { position: string }`. **Start and Re-arm set it to
-  the head**: no backlog. It moves **only in the write that takes a turn off
+  the head**: no backlog. Re-arm delivers nothing from while the watcher was
+  finished (the owner's answer, §13). It moves **only in the write that takes a turn off
   the queue** (`turns.ts` ~679–685), to that turn's `upTo`, so a restart
   between queue and take re-delivers once.
 
@@ -291,7 +353,8 @@ event".
   the JSON lines keep it from posing as gurt's own lines. **`from` is the
   host's**; an agent emits only to its own `emits`.
 - **`redact` covers registered secrets only**: an unregistered token in a DM
-  lands in the log. PII masking of event text is **(to verify)**.
+  lands in the log. PII masking of event text **stays open** (the owner,
+  §13); until it is settled `getEvents` is `none` on the admin surface.
 - **Read-only binds only the producer** (§7.1).
 - **Day-state file:** the orchestrator keeps `day-state.md` in its artifacts
   directory (open threads, drafts and why, last event handled), updated at the
@@ -324,7 +387,7 @@ Pure node on the harness of `scripts/queue-handoff.test.mjs` unless stated.
 3. `agent-events-log.test.mjs`: seq across a restart; torn line dropped; the
    prune keeps the newest file; dedupe: partly seen → new refs only, all seen
    → duplicate, other topic → appended, no refs → kept; a registered secret
-   never reaches the file; `events` refused as a scope name.
+   never reaches the file; `.events` refused as a scope name and not listed.
 4. `watcher-events.test.mjs` (fake clock): a burst, a turn, a pause or a hold
    give one wake; a pending `wake_me` survives; wakeup or watch plus events
    give one wake, counted once; the final wake lists events; Esc and Dismiss
@@ -348,10 +411,17 @@ Pure node on the harness of `scripts/queue-handoff.test.mjs` unless stated.
 
 ## 13. Open questions
 
-- **A scope already named `events`**: rename at boot, or a path a scope
-  cannot take (`validateNewTaskName`, `store.ts` ~1404, **to verify**)?
-- **Re-arm**: deliver events from while finished, or start at the head?
-- **PII masking of event text**, which also decides `getEvents`'s annotation.
+Answered by the owner (2026-12-21), now in the body:
+
+- **Where the log lives:** `~/.gurt/<ws>/.events/` (§5). Verified: a scope
+  name cannot start with "."; nothing that lists the workspace directory
+  trips over it.
+- **Re-arm** starts at the head, like Start (§8.1).
+
+Still open:
+
+- **PII masking of event text** (§10). `getEvents` stays `none` on the admin
+  surface until it is settled.
 
 ## 14. Later
 

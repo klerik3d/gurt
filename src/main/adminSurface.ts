@@ -23,6 +23,7 @@ import { MCP_DEFS, mcpEntryKind } from '../shared/mcp'
 import { ADMIN_TOOLS } from '../shared/adminTools.generated'
 import { getCredentials, credentialUsedBy } from './credentials'
 import { probeMcpServer } from './mcp/probe'
+import { EVENT_TOPIC_DEFS } from '../shared/agentEvents'
 import { discoverDockerfiles, envImageStatus } from './provision'
 import { machineDoctor } from './doctor'
 import { traffic } from './proxy/traffic'
@@ -126,6 +127,7 @@ export function createAdminSurface(kernel: Kernel): AdminSurface {
     discoverDockerfiles: (w, repo) => discoverDockerfiles(w, repo),
     envImageStatus: (w, env) => envImageStatus(w, env),
     getMcpServers: (w) => store.getMcpServers(w),
+    getEventTopics: async (w) => ({ builtIn: [...EVENT_TOPIC_DEFS], topics: await store.getEventTopics(w) }),
     getSkills: (w) => store.getSkills(w),
     getSkillDoc: (w, name) => store.getSkillDoc(w, name),
     getBaseImage: () => store.getBaseImage(),

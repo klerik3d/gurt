@@ -182,6 +182,9 @@ export interface ForgePort {
 
 export interface NotifyPort {
   notify(n: { ws: string; task: string; repo: string; sessionId?: string; kind: DpmNotifyKind; text: string }): void
+  /** A delivery ended (`end` in the journal), whether or not a line was shown:
+   *  the site of the host's `pr.merged` event (docs/requirements-agent-events.md §4). */
+  ended?(n: { ws: string; task: string; repo: string; why: 'merged' | 'closed'; method: Method; pr?: { number: number; url: string } }): void
 }
 
 export interface StorePort {

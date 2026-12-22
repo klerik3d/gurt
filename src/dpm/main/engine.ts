@@ -2088,6 +2088,8 @@ export class Engine {
       this.lineTo(state.sources, line)
       this.ports.notify.notify({ ws: u.ws, task: u.task, repo: u.repo, kind: why, ...this.sessionOf(state), text: dpmChatLineSummary(line) })
     }
+    // With or without a session left: the merge happened (agent events §4).
+    this.ports.notify.ended?.({ ws: u.ws, task: u.task, repo: u.repo, why, method: state.method, ...(state.pr ? { pr: state.pr } : {}) })
     await this.sweepConfigs(u.ws, u.task)
   }
 
