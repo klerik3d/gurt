@@ -19,20 +19,19 @@ export const manifest: AgentManifest = {
     color: '#7A9DFF'
   },
   // the adapter package bundles a compatible @openai/codex
-  adapterPackages: ['@agentclientprotocol/codex-acp@2.7.0'],
+  adapterPackages: ['@agentclientprotocol/codex-acp@2.15.0'],
   bin: 'codex-acp',
   binArgs: [],
-  // Verified in codex-acp@2.7.0 (dist/index.js, which bundles ACP SDK 2.6.0):
+  // Verified in codex-acp@2.15.0 (dist/index.js, which bundles ACP SDK 2.14):
   // its `agentProtocolRouter` serves v1 and v2 side by side and routes each
-  // connection by its `initialize`. Its v2 predates the Preview: no
-  // `idempotencyKey` (dropped by the SDK's schema; 2.8.0 is the first to
-  // honour it) and no `replay_complete` (gurt asks for no replay). A v2
-  // `session/resume` without replay is v1's resume of the same Codex thread,
-  // so either version resumes the other's sessions.
+  // connection by its `initialize`. Its v2 honours `idempotencyKey` (since
+  // 2.8.0). A v2 `session/resume` without replay is v1's resume of the same
+  // Codex thread, so either version resumes the other's sessions.
   acpV2: true,
-  // This pin acknowledges resume on an open thread, but the app server
-  // keeps its previous MCP configuration, even after a completed turn.
-  acpV2LiveMcpUnavailable: 'Codex ACP 2.7.0 cannot change MCP servers on an open session.',
+  // codex-acp@2.7.0 acknowledged resume on an open thread, but the app server
+  // kept its previous MCP configuration, even after a completed turn. Not
+  // rechecked live at 2.15.0 — kept, since reconnect works either way.
+  acpV2LiveMcpUnavailable: 'Codex ACP cannot change MCP servers on an open session.',
   secretEnv: 'OPENAI_API_KEY',
   // §5.2.1: fed through a materialized `~/.codex/auth.json`, with the env var
   // suppressed — a non-key value there wins and forces the API-key path.
@@ -64,7 +63,7 @@ export const manifest: AgentManifest = {
   // carried `auto_review` as its kind (nested as `_meta.jetbrains.air.kind`,
   // AIR clients only, at this pin — "Auto review" is found by its name).
   //
-  // ACP v2 has no modes. codex-acp@2.7.0 keeps them in its `mode` config
+  // ACP v2 has no modes. codex-acp@2.15.0 keeps them in its `mode` config
   // option (`dist/index.js` `AgentMode.toConfigOption`: category `mode`, the
   // values `read-only`, `workspace-write`, `agent` "Auto review" — its
   // default — and `agent-full-access` "Full access", grouped under "Sandbox
