@@ -42,7 +42,9 @@ import { taskKey } from '../../shared/keys'
 import { cleanSessionCap, holdThreshold, type PlanHold } from '../../shared/planUsage'
 import type { Bus } from '../bus'
 import type { GurtHooks, ProactiveHooks } from '../mcp/gurtServer'
+import type { AgentEvent as LogEvent } from '../../shared/agentEvents'
 import {
+  isWakeOrigin,
   watcherActive,
   type PendingWake,
   type WakeLate,
@@ -588,6 +590,20 @@ export class SessionManager {
   }
 
   wakeNow(sessionId: string): void { return wake.wakeNow(SessionManager.wakeCtx(this), sessionId) }
+  /** The take's events (docs/requirements-agent-events.md §8.4). */
+  private takeEvents(s: Session, next: PendingPrompt): string { return wake.takeEvents(SessionManager.wakeCtx(this), s, next) }
+  private moveEventPosition(s: Session, upTo: string | undefined): void { return wake.moveEventPosition(SessionManager.wakeCtx(this), s, upTo) }
+  /** The composer row's Dismiss: every pending event set aside (§8.2). */
+  dismissEvents(sessionId: string): void { return wake.dismissEvents(SessionManager.wakeCtx(this), sessionId) }
+  /** A watcher's pending events, as its next turn would take them. */
+  pendingEvents(sessionId: string): LogEvent[] {
+    const s = this.sessions.get(sessionId)
+    return s ? wake.pendingFor(SessionManager.wakeCtx(this), s) : []
+  }
+  /** An event wake is queued for this watcher (Esc / Cancel withdraw it). */
+  eventWakeQueued(sessionId: string): boolean {
+    return !!this.sessions.get(sessionId)?.pending.some((p) => isWakeOrigin(p.origin) && !!p.origin.events?.only)
+  }
   endWatcher(sessionId: string, end: NonNullable<WatcherState['end']>): void { return wake.endWatcher(SessionManager.wakeCtx(this), sessionId, end) }
   recoverWatcher(sessionId: string, paused: boolean): boolean { return wake.recoverWatcher(SessionManager.wakeCtx(this), sessionId, paused) }
   private onWakeFailed(s: Session, reason: string): void { return wake.onWakeFailed(SessionManager.wakeCtx(this), s, reason) }
@@ -1063,6 +1079,7 @@ export class SessionManager {
       drainPending: (s) => m.drainPending(s),
       dropAuto: (s, which, finalWithdrawn) => m.dropAuto(s, which, finalWithdrawn),
       endWatcher: (sessionId, end) => m.endWatcher(sessionId, end),
+      moveEventPosition: (s, upTo) => m.moveEventPosition(s, upTo),
       get pendingSeq() { return m.pendingSeq },
       set pendingSeq(v) { m.pendingSeq = v },
       persistNow: (s) => m.persistNow(s),
@@ -1124,6 +1141,7 @@ export class SessionManager {
       flushLogNow: (s) => m.flushLogNow(s),
       schedule: () => m.schedule(),
       schedulePersist: (ref) => m.schedulePersist(ref),
+      takeEvents: (s, next) => m.takeEvents(s, next),
       sendTurn: (s, text, entryKind, isNudge, context, images, line, dpmLine, turnKind) => m.sendTurn(s, text, entryKind, isNudge, context, images, line, dpmLine, turnKind),
       get sessions() { return m.sessions },
       vocabulary: (s) => m.vocabulary(s),

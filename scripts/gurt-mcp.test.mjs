@@ -20,7 +20,8 @@ const S = (rel) => JSON.stringify(path.join(ROOT, rel))
 
 await bundle({
   stdin: {
-    contents: `export { buildGurtHttpServer, instructionsFor } from ${S('src/main/mcp/gurtServer.ts')}`,
+    contents: `export { ensureDraftTask, cloneDir, branchFor } from ${S('src/main/store.ts')}
+    export { buildGurtHttpServer, instructionsFor } from ${S('src/main/mcp/gurtServer.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
     sourcefile: 'entry.ts'
@@ -28,7 +29,9 @@ await bundle({
   outfile
 })
 
-const { buildGurtHttpServer, instructionsFor } = await import(pathToFileURL(outfile).href)
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gurt-mcp-branches-'))
+process.env.GURT_ROOT = root
+const { buildGurtHttpServer, instructionsFor, ensureDraftTask, cloneDir, branchFor } = await import(pathToFileURL(outfile).href)
 
 const TOKEN = 'test-token'
 /** Payloads the host callbacks received — the machine-readable outcomes. */
@@ -55,6 +58,7 @@ for (const role of ['executor', 'researcher', 'inspector']) {
       received.push(p)
     },
     onCreateSession: async (req) => {
+      if (req.branch !== undefined) await ensureDraftTask('ws', req.task, req.branch)
       drafted.push({ role, req })
       if (draftResult instanceof Error) throw draftResult
       return draftResult
@@ -62,6 +66,7 @@ for (const role of ['executor', 'researcher', 'inspector']) {
     // Stand-ins for the host's own-draft rule: only `sess-1` is this
     // session's, the rest is refused the way the session manager refuses it.
     onUpdateSession: async (sessionId, upd) => {
+      if (upd.branch !== undefined) await ensureDraftTask('ws', upd.task ?? 'short', upd.branch)
       updated.push({ role, sessionId, upd })
       if (sessionId !== 'sess-1') throw new Error(`"${sessionId}" is not a session you drafted`)
       return { sessionId, title: upd.title ?? 'fix review findings', state: 'draft' }
@@ -321,6 +326,35 @@ test('create_session', async () => {
   assert.equal(op.isError, false, 'an inspector drafts a repo-less operator')
 })
 
+// --- names an agent gives: short, and capped below the user's own limit ----
+test('create_session: short task names and titles', async () => {
+  const props = (await tools('researcher')).create_session.inputSchema.properties
+  assert.match(props.task.description, /2–4 words, kebab-case/, 'the task field says what a good name is')
+  assert.match(props.task.description, /"csv-export"/)
+  assert.equal(props.task.maxLength, 40, 'an agent-given task name is capped at 40')
+  assert.match(props.title.description, /2–5 words/, 'so does the title')
+  assert.equal(props.title.maxLength, 48, 'an agent-given title is capped at 48')
+  for (const role of ['researcher', 'inspector'])
+    assert.match(instructionsFor(role, []), /short: 2–4 words, kebab-case/, `${role}: told to name new tasks short`)
+
+  const before = drafted.length
+  const atLimit = await call(
+    'create_session',
+    { role: 'executor', repos: [], prompt: 'p', task: 'x'.repeat(40), title: 'y'.repeat(48) },
+    'researcher'
+  )
+  assert.equal(atLimit.isError, false, 'names at the cap are taken')
+  const long = await call(
+    'create_session',
+    { role: 'executor', repos: [], prompt: 'p', task: 'x'.repeat(41), title: 'y'.repeat(49) },
+    'researcher'
+  )
+  assert.equal(long.isError, true, 'an over-long task name and title are refused')
+  assert.match(long.text, /task name is too long \(at most 40 characters\): use 2–4 kebab-case words/, 'with a message the agent can act on')
+  assert.match(long.text, /title is too long \(at most 48 characters\)/)
+  assert.equal(drafted.length, before + 1, 'the refused call never reached the host')
+})
+
 // --- create_session rejections ---------------------------------------------
 test('tool gating per role', async () => {
   const spawnGuard = drafted.length
@@ -369,6 +403,9 @@ test('update_session', async () => {
   assert.deepEqual(schema.required, ['session'], 'only the draft id is required — every field is optional')
   assert.equal(schema.additionalProperties, false, 'unknown keys are rejected')
   assert.match(schema.properties.task.description, /NEW id/, 'a cross-task role may move the draft, and is told the id changes')
+  assert.match(schema.properties.task.description, /2–4 words, kebab-case/, 'and how to name a new task')
+  assert.equal(schema.properties.task.maxLength, 40)
+  assert.equal(schema.properties.title.maxLength, 48, 'the title keeps its cap when edited')
   assert.deepEqual(schema.properties.role.enum, ['executor', 'researcher'], 'the role stays narrowed per spawner')
   assert.deepEqual(
     (await tools('inspector')).update_session.inputSchema.properties.role.enum,
@@ -402,6 +439,8 @@ test('update_session', async () => {
     ['an empty task', { session: 'sess-1', task: '' }],
     ['a repo without a mode', { session: 'sess-1', repos: [{ name: 'alpha' }] }],
     ['empty prompt', { session: 'sess-1', prompt: '' }],
+    ['an over-long title', { session: 'sess-1', title: 'y'.repeat(49) }],
+    ['an over-long task', { session: 'sess-1', task: 'x'.repeat(41) }],
     ['unknown key', { session: 'sess-1', bogus: 1 }]
   ]) {
     const r = await call('update_session', args, 'researcher')
@@ -445,5 +484,107 @@ test('token / method guards', async () => {
 
 after(() => {
   for (const server of Object.values(servers)) server.close()
+  fs.rmSync(root, { force: true, recursive: true })
   fs.rmSync(outfile, { force: true })
+})
+
+test('MCP sets the target branch before cloning and refuses a different one afterwards', async () => {
+  const args = { role: 'executor', repos: [], prompt: 'review', task: 'short', branch: 'feat/one' }
+  assert.equal((await call('create_session', args, 'researcher')).isError, false)
+  assert.equal(branchFor('ws', 'short'), 'feat/one')
+  const patch = { session: 'sess-1', branch: 'feat/two' }
+  assert.equal((await call('update_session', patch, 'researcher')).isError, false)
+  assert.equal(branchFor('ws', 'short'), 'feat/two')
+  fs.mkdirSync(path.join(cloneDir('ws', 'short', 'repo'), '.git'), { recursive: true })
+  const refused = await call('create_session', args, 'researcher')
+  assert.equal(refused.isError, true)
+  assert.match(refused.text, /already has clones.*create a new scope/)
+  assert.equal((await call('update_session', patch, 'researcher')).isError, false)
+  assert.equal((await call('create_session', { ...args, branch: patch.branch }, 'researcher')).isError, false)
+})
+
+test('MCP rejects encoded aliases of a cloned scope with an inherited branch', async () => {
+  await ensureDraftTask('ws', 'feat/login')
+  fs.mkdirSync(path.join(cloneDir('ws', 'feat/login', 'repo'), '.git'), { recursive: true })
+  const task = 'feat%2Flogin'
+  const args = { role: 'executor', repos: [], prompt: 'review', task, branch: task }
+  const refused = await call('create_session', args, 'researcher')
+  assert.equal(refused.isError, true)
+  assert.match(refused.text, /exact scope name/)
+  await assert.rejects(ensureDraftTask('ws', task), /exact scope name/)
+  assert.equal(branchFor('ws', 'feat/login'), 'feat/login')
+  await ensureDraftTask('ws', 'feat/login', 'feat/login')
+})
+
+// --- agent events (docs/requirements-agent-events.md §6, §8.5, §9) ------------
+/** A server for `role` with event hooks, registered like the others (closed by `after`). */
+async function eventServer(key, hooks) {
+  const server = buildGurtHttpServer(TOKEN, {
+    onComplete: () => {},
+    onCreateSession: async (req) => {
+      drafted.push({ role: key, req })
+      return { sessionId: 'sess-w', title: req.title ?? 'draft' }
+    },
+    ...hooks
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  servers[key] = server
+  ports[key] = server.address().port
+}
+const TOPICS = [{ id: 'slack-dm', label: 'Slack DM', description: 'A direct message.' }]
+const emitted = []
+const reads = []
+const watcherHooks = {
+  wakeMe: async () => ({}), cancelWakeup: async () => ({}), watch: async () => ({}), notifyUser: async () => ({}), finishWatch: async () => ({}),
+  readEvents: async (a) => (reads.push(a), { events: [] })
+}
+const proactiveHooks = (withEmit) => ({
+  listOpen: async () => ({}), proposeScope: async () => ({}), attach: async () => ({}), finishRun: async () => ({}),
+  ...(withEmit ? { emitEvent: async (a) => (emitted.push(a), emitted.length === 2 ? { duplicate: true } : { id: String(emitted.length) }) } : {})
+})
+
+test('the orchestrator: read_events and create_session (task required, executor/researcher, strict)', async () => {
+  await eventServer('watcher', { role: 'watcher', watcher: watcherHooks, topics: TOPICS })
+  const t = await tools('watcher')
+  assert.deepEqual(
+    Object.keys(t).sort(),
+    ['cancel_wakeup', 'create_session', 'finish_watch', 'notify_user', 'read_events', 'wake_me', 'watch'],
+    'its five tools, plus read_events and create_session (list_drafts / update_session come with the host\'s hooks) — no complete'
+  )
+  assert.ok(!('complete' in t))
+  assert.deepEqual(t.create_session.inputSchema.properties.role.enum, ['executor', 'researcher'])
+  assert.ok(t.create_session.inputSchema.required.includes('task'), 'never its own scope: task is required')
+  assert.equal((await call('create_session', { role: 'researcher', repos: [], prompt: 'dig' }, 'watcher')).isError, true, 'no task: refused')
+  assert.equal((await call('create_session', { role: 'operator', repos: [], prompt: 'x', task: 't' }, 'watcher')).isError, true, 'other roles refused')
+  assert.equal((await call('create_session', { role: 'executor', repos: [], prompt: 'x', task: 't', autoRun: true }, 'watcher')).isError, true, 'no autoRun: unknown keys rejected')
+  const ok = await call('create_session', { role: 'executor', repos: [], prompt: 'fix it', task: 'fix-login' }, 'watcher')
+  assert.equal(ok.isError, false)
+  assert.match(ok.text, /waiting for the user to launch it/)
+  assert.equal(drafted.at(-1).req.task, 'fix-login')
+  const r = await call('read_events', { since: '4', topics: ['slack-dm'], limit: 10 }, 'watcher')
+  assert.equal(r.isError, false)
+  assert.deepEqual(reads, [{ since: '4', topics: ['slack-dm'], limit: 10 }])
+  assert.equal((await call('read_events', { limit: 101 }, 'watcher')).isError, true, 'limit ≤ 100')
+  assert.equal((await call('read_events', { since: 'abc' }, 'watcher')).isError, true, 'ids are decimal')
+  const { body } = await post({ jsonrpc: '2.0', id: ++id, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }, { role: 'watcher' })
+  assert.match(body.result.instructions, /`slack-dm` \(Slack DM\): A direct message\./, 'the topics are in the instructions')
+})
+
+test('emit_event: only for an agent with emits, its topics only; a duplicate is not an error', async () => {
+  await eventServer('producer', { role: 'proactive', proactive: proactiveHooks(true), topics: TOPICS })
+  await eventServer('plainrun', { role: 'proactive', proactive: proactiveHooks(false) })
+  assert.ok(!('emit_event' in (await tools('plainrun'))), 'no emits: no tool')
+  const t = await tools('producer')
+  assert.deepEqual(t.emit_event.inputSchema.properties.topic.enum, ['slack-dm'])
+  assert.equal(t.emit_event.inputSchema.additionalProperties, false)
+  const a = await call('emit_event', { topic: 'slack-dm', text: 'Ana: can you look at #123?', refs: ['slack:C1/1'] }, 'producer')
+  assert.deepEqual(JSON.parse(a.text), { id: '1' })
+  const dup = await call('emit_event', { topic: 'slack-dm', text: 'again', refs: ['slack:C1/1'] }, 'producer')
+  assert.equal(dup.isError, false, 'a duplicate is an answer, not an error')
+  assert.deepEqual(JSON.parse(dup.text), { duplicate: true })
+  assert.equal((await call('emit_event', { topic: 'pr.merged', text: 'x' }, 'producer')).isError, true, 'not its topic')
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: '' }, 'producer')).isError, true, 'text 1–2000')
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: 'x'.repeat(2001) }, 'producer')).isError, true)
+  assert.equal((await call('emit_event', { topic: 'slack-dm', text: 'x', from: 'gurt' }, 'producer')).isError, true, '`from` is the host\'s')
+  assert.equal(emitted.length, 2)
 })

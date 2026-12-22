@@ -610,10 +610,10 @@ test('live resume keeps additional roots and child routing on the existing conne
   assert.equal(h.reqs('session/new').length, 1)
 })
 
-test('Codex ACP 2.7.0 refuses live MCP edits while cold resume remains available', async () => {
+test('Codex ACP refuses live MCP edits while cold resume remains available', async () => {
   const h = await v2({ liveMcpUnavailable: m.codexManifest.acpV2LiveMcpUnavailable })
   const setup = { cwd: '/w', mcpServers: [] }
-  assert.match(h.protocol.capabilities.liveMcpUnavailable, /Codex ACP 2.7.0/)
+  assert.match(h.protocol.capabilities.liveMcpUnavailable, /Codex ACP/)
   await assert.rejects(h.protocol.resumeSession('s1', setup, true), /cannot change MCP/)
   assert.equal(h.reqs('session/resume').length, 0)
   const cold = h.protocol.resumeSession('s1', setup)

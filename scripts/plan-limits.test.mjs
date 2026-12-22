@@ -33,6 +33,7 @@ await bundle({
   stdin: {
     contents:
       `export { createKernel } from ${S('src/main/kernel.ts')}\n` +
+      `export { scopeStatus, scopeWantsUser } from ${S('src/renderer/src/scopeStatus.ts')}\n` +
       `export { flushSync } from ${S('src/main/log.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
@@ -40,7 +41,7 @@ await bundle({
   },
   outfile
 })
-const { createKernel, flushSync } = await import(pathToFileURL(outfile).href)
+const { createKernel, flushSync, scopeStatus, scopeWantsUser } = await import(pathToFileURL(outfile).href)
 
 const ws = 'w'
 const task = 't'
@@ -204,12 +205,33 @@ test('"Run now" on a held account queues instead of starting into the refusal', 
 
 test("a started session's queued message waits for the hold", async () => {
   live('a1', 100)
-  await kernel.sessions.prompt('sp', 'next step')
+  // Keep the previous result unread throughout, as in the renderer's seen overlay.
+  const strip = ({ info, startError }) => scopeStatus([{ info: { ...info, seen: false }, startError }], [])
+  assert.equal(strip(kernel.sessions.snapshot('sp')).sessions.tone, 'yellow')
+  const updates = []
+  const off = kernel.bus.on('session.changed', ({ sessionId }) => {
+    if (sessionId === 'sp') updates.push(kernel.sessions.snapshot(sessionId))
+  })
+  try {
+    await kernel.sessions.prompt('sp', 'next step')
+  } finally {
+    off()
+  }
+  assert.ok(updates.length > 0)
+  for (const update of updates) {
+    assert.equal(update.info.pending[0].text, 'next step')
+    assert.match(update.info.queueWaiting, /plan limit/)
+    const status = strip(update)
+    assert.equal(status.sessions.tone, 'accent')
+    assert.ok(status.sessions.title.includes(update.info.queueWaiting))
+    assert.equal(scopeWantsUser(status), false)
+  }
   const snap = kernel.sessions.snapshot('sp')
   assert.equal(snap.busy, false, 'no turn was started')
   assert.deepEqual(snap.pending.map((p) => p.text), ['next step'])
   assert.match(snap.pendingBlocked ?? '', /plan limit/)
   kernel.sessions.clearPending('sp')
+  assert.equal(strip(kernel.sessions.snapshot('sp')).sessions.tone, 'yellow')
   live('a1', 0)
 })
 

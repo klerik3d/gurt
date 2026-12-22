@@ -1,5 +1,13 @@
 # Design notes: proactive agents
 
+> **Extended by `requirements-agent-events.md`** (backend built 2026-12-22, UI not yet): an agent may
+> declare `emits` (registry topics) and publish with `emit_event`, which makes
+> it an event producer (the Slack case). It also covers quiet-run folding,
+> `onlyWhenSubscribed`, a 2-minute floor for `everyMinutes` (cron unchanged)
+> and no skip at `maxPendingScopes` for such an agent. A warm runner that would
+> answer §8's first question is listed there as later work. Note: `cron` (§8)
+> is already built (`src/shared/proactive.ts` ~50, ~302).
+
 **Status: phase 1 implemented (§9); the rest is under discussion.**
 Key code: `src/main/proactive.ts` (the manager), `src/shared/proactive.ts`
 (shapes and pure rules), `src/main/mcp/gurtServer.ts` (the role's tools),
@@ -90,9 +98,21 @@ The manager's clock ticks every 30 s:
   row fold into one history entry and never notify. "Run now" is the user's
   explicit ask and starts regardless.
 
-Events are out of scope. If they come, they come from a host-side poller
+~~Events are out of scope. If they come, they come from a host-side poller
 (deterministic code, no LLM) that emits events. Polling is not the agent's
-job.
+job.~~
+
+> **Amended by `requirements-agent-events.md` §6–§7 (built):** an agent that
+> declares `emits` (registry topics) publishes events with `emit_event`
+> (≤ 20 per run, only during its run, `from` set by the host), and is an
+> event producer: it is **not** skipped at `maxPendingScopes`
+> (`propose_scope` still refuses there); its quiet runs (finished, emitted,
+> raised and attached nothing) fold into one history entry and their sessions
+> are deleted at once, never notifying; with `onlyWhenSubscribed` a slot runs
+> only while an active, unpaused orchestrator subscribes to one of `emits`,
+> else it is a folded skip ("nobody listens"), and an orchestrator starting or
+> resuming runs that slot at once. `everyMinutes`' floor is 2 (cron
+> unchanged). A deterministic host-side poller remains later work.
 
 ### 3.2 Session per run
 
@@ -150,8 +170,12 @@ There is no item entity: **the scope is the unit**. A scope it raised carries
   call: it sees `list_open` and chooses between `propose_scope` and `attach`.
   A miss costs one extra draft, which the user deletes.
 - **Whole or nothing.** Every requested session is checked (repo, env, agent)
-  before the scope is written. The scope's name is a slug of the title,
-  suffixed when taken. If the app dies between the scope and its drafts, the
+  before the scope is written. The scope's name is a slug of the title
+  (`scopeSlug`: lowercase ascii words joined by `-`, at most 30 characters,
+  cut between words when one ends in the second half), suffixed when taken.
+  The title itself is capped at 60 characters and each proposed session's
+  title at 48, like `create_session`'s
+  (docs/requirements-session-roles.md §8). If the app dies between the scope and its drafts, the
   next `propose_scope` with one of its refs drafts into it instead of
   answering with an empty scope.
 - **One limit.** `maxPendingScopes` caps the scopes of this agent waiting for

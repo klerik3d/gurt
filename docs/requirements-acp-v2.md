@@ -194,19 +194,21 @@ manager. The manager never names an ACP method.
 
 ## 5. Per-adapter specifics
 
-Both pins were inspected and run against local test endpoints for live MCP.
-Both are pre-Preview Draft v2 builds (published before 2026-11-20); the SDK's v2
-schema changed only additively for everything gurt reads.
+Both pins were inspected and run against local test endpoints for live MCP
+at `claude-agent-acp@0.108.1` and `codex-acp@2.7.0` (pre-Preview Draft v2
+builds, published before 2026-11-20). The pins are now `0.117.1` and `2.15.0`
+(both on ACP SDK 2.14): their bundles were re-read for the router, the `mode`
+option, fork and `idempotencyKey`; the live-MCP row was not re-run.
 
-| | claude-code (`claude-agent-acp@0.108.1`, SDK 2.8.0) | codex (`codex-acp@2.7.0`, SDK 2.6.0) |
+| | claude-code (`claude-agent-acp@0.117.1`, SDK 2.14.0) | codex (`codex-acp@2.15.0`, SDK ~2.14.0) |
 |---|---|---|
 | v2 served | `dist/serve.js` router `withV1` + `withV2` | `dist/index.js` router `withV1(v1Agent).withV2(v2Agent)` |
 | Auto-allow path | mode-like option `mode` (`category: mode`): `auto` = auto, `default` = manual; a saved `modeId` wins. Plugin-mapped (`ModeVocabulary.configOption: 'mode'`) | option `mode`: `agent` "Auto review" = auto; no value reads as manual (as v1). Plugin-mapped |
 | Fork | `session.fork: {}` advertised; v2 `session/fork` runs the v1 fork, which reads the fork point from `_meta.jetbrains.air.fork` | same: `forkSessionV2` → the v1 `forkSession`, `_meta` fork point |
 | Background work | reports `background` on every `state_update` (`v2/background.js`), advertises `cancel` on cancellable tool calls and terminals, serves `tool_call/cancel` / `terminal/cancel` | sends no `background` list (reads as "not reported"); advertises `cancel` on children (`subagent_update.capabilities`) |
-| Live MCP | A single open session accepted adding, removing, clearing and reapplying a list. A newly added server received initialization and tool discovery. The resume notifications contained no replay. | The pinned adapter acknowledged the same-connection resume, including after a turn against a local test model. The newly requested MCP endpoint received no connection. Live editing is disabled for this pin with the reason shown in chat. |
-| `idempotencyKey` | sent, ignored (first honoured in 0.109.0) | sent, ignored (first honoured in 2.8.0) |
-| Known defect | — | an MCP tool approval that goes to the user is cancelled inside the adapter over v2 (no title) — fixed in 2.13.0; bump before v2 leaves preview |
+| Live MCP | (0.108.1) A single open session accepted adding, removing, clearing and reapplying a list. A newly added server received initialization and tool discovery. The resume notifications contained no replay. | (2.7.0) The adapter acknowledged the same-connection resume, including after a turn against a local test model. The newly requested MCP endpoint received no connection. Not re-run at 2.15.0, so live editing stays routed through reconnect. |
+| `idempotencyKey` | sent, honoured (since 0.109.0) | sent, honoured (since 2.8.0) |
+| Known defect | — | — (2.7.0 cancelled an MCP tool approval that went to the user inside the adapter over v2; fixed in 2.13.0) |
 
 - **Fork.** `session/fork` is UNSTABLE in the Preview, and its spec'd fork
   point is a cursor (`cursorId`); omitting it forks the whole session. The

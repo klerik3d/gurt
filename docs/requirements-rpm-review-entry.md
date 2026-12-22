@@ -99,11 +99,9 @@ let the executor fix them.
 
 ### 2.1 A ready branch, no PR
 
-1. The user creates the scope with the branch's name, for example
-   `feature/export`. The scope name is the branch name (`scopeBranch`,
-   `src/shared/scopeName.ts` ~81). The clone continues an existing
-   `origin/<scope>` instead of forking a new branch (`provision.ts` ~378–384;
-   `architecture.md` "How a session starts", step 1).
+1. The user creates a scope and sets its branch to `feature/export` before
+   the first clone, or inherits that branch from a scope of the same name.
+   The clone continues `origin/<branch>` when it exists.
 2. They create an executor draft in it, with RPM on (Review tab). Under the
    prompt, the **Start** switch reads *fix* / *review*, and they pick *review*.
 3. They type the goal ("Export to CSV; must handle 1M rows; see the ticket
@@ -121,10 +119,8 @@ let the executor fix them.
 As 2.1, plus:
 
 - With *review* picked, a **PR** field appears, taking a URL or `#123`. The
-  host resolves it at once and shows its title, `base ← head` and the
-  repository it belongs to. Run stays disabled until it resolves (§8.1).
-- If the draft's scope is not named after the PR's head branch, the form offers
-  to fix that before Run (§9.1).
+  host resolves it at launch and checks its head against the saved scope branch.
+- Before cloning, the form offers to set the scope branch to the PR head (§9.1).
 - The run's base is `merge-base(origin/<PR base>, HEAD)`, and the PR's title and
   description are appended to the goal.
 - Phase 3: the PR's unresolved human review comments open the run as findings
@@ -174,7 +170,7 @@ is hold and never continue: the user publishes or copies, then presses Stop.
    host reads the PR through GitHub tooling (§8):
    - base branch → the diff base, `merge-base(origin/<base>, HEAD)`, per repo;
    - title and description → appended to the goal;
-   - head branch → the scope name, so the clone continues that branch;
+   - head branch → the scope branch, so the clone continues that branch;
    - human review comments → findings already in state `must`, in a phase of
      their own (phase 3).
 
@@ -204,7 +200,8 @@ Becomes:
 
 ```ts
 export type BaseFrom =
-  | 'checkpoint'      // the snapshot before the opening turn (turn entry)
+  | 'checkpoint'      // the snapshot before the opening turn (turn entry; since
+                      // requirements-delivery §17: before the session's first turn after its last mark, on the same HEAD)
   | 'mark'            // the previous run's mark (turn entry)
   | 'head'            // HEAD now (turn entry, nothing better)
   | 'default-branch'  // merge-base(origin/<default>, HEAD) (review entry)
@@ -461,7 +458,10 @@ The new method is `Engine.openReview(executor)`, next to `startRun`
    `decide(executor)`.
 
 `startRun` (the turn entry) is unchanged, except that it writes `from`/`ref`
-and `origin: 'turn'`.
+and `origin: 'turn'`. (Later, requirements-delivery.md §17 R2: its checkpoint
+base is the one before the session's first turn after its last mark, when that
+was taken on the same HEAD, so turns that did not report changes are reviewed
+too.)
 
 ### 6.2 The executor starts without a turn
 
@@ -812,29 +812,21 @@ whole tab", ~1–3).
   - Its placeholder and label change with the choice: "Goal for the review —
     what the change must do".
   - It is stored with `rpmSetEntry` (§6.4).
-- **PR** (phase 2), only with *review*. A one-line field. Below it: the resolved
-  title and `owner/name base ← head`, or the refusal.
-- **Scope = head branch** (phase 2). If the draft's scope name differs from
-  `pr.head`, the field says so and offers one action:
-  - if the scope has no clone yet and holds only this draft: **Rename scope to
-    `<head>`**, via `renameTask` (`src/shared/api.ts` ~289), which also renames
-    branches;
-  - otherwise: **Create scope `<head>` with this draft**, via `createTask`
-    (~286), then Duplicate into it and delete this draft.
-
-  Moving a draft between scopes is not an existing operation **(to verify)**.
-  The head branch must pass `scopeNameProblem` (`scopeName.ts` ~25–50: `main` /
-  `master`, `refs/` and `origin/` are refused) and `scopeNameConflict` (~64). If
-  it does not, Run stays disabled with that text.
+- **PR** (phase 2), only with *review*. A one-line field stored as typed.
+- **Scope branch** (phase 2). With a PR entered, show the current branch.
+  Before the first clone, offer **Set branch** for the user to enter the PR
+  head. Validate it inline against branch rules and other effective branches.
+  After cloning, explain why the branch is fixed. For a different head use
+  another scope. The PR is read at launch, when RPM verifies the saved branch
+  against `pr.head`. See the implementation notes below.
 - **After review: go on / hold** (phase 4), beside the PR field. It writes
   `afterReview` (a config patch). *Proposal:* it is seeded to `hold` the first
   time *review* is picked with a PR.
 - **Run gate** (`canRun` ~289): with *review*, it also needs:
   - a reviewer with no problem (`RpmHost.reviewerProblem`, `host.tsx` ~76),
     because the run opens at once;
-  - a goal or a resolved PR (an empty goal is allowed when a PR gives one);
-  - phase 2: a resolved PR when the field is not empty, and the scope named
-    after its head.
+  - a goal or a PR reference (an empty goal is allowed when a PR gives one);
+  - phase 2: the start verifies that the resolved PR head matches the scope branch.
 - **Duplicate / Recreate** carry the choice (§6.4).
 
 ### 9.2 The Review tab during a hold
@@ -904,7 +896,7 @@ Other points:
     can be published inline.
   - The other write repos take `default-branch` and are reviewed too: the scope
     is one change. Their findings go into the PR review's body.
-  - The head-branch scope name applies to every repo: each clone continues
+  - The scope branch applies to every repo: each clone continues
     `origin/<head>` where it exists, and starts the branch elsewhere
     (`provision.ts` ~376–385).
   - Several PRs (one per repo) are out of scope (§15).
@@ -1083,7 +1075,7 @@ stated otherwise.
    goal. Its second does not.
 5. Kill windows (the harness's crash image): a run opens exactly once, the start
    prompt is never sent, and a publish is never repeated.
-6. Phase 2: the PR's base gives the base, the head branch gives the scope name,
+6. Phase 2: the PR's base gives the base, the head must match the scope branch,
    the title and description are in `start.goal`, and a rebase that drops the
    base calls `base-moved`.
 7. Phase 3: imported threads are `must` and tracked, and the reviewer does not
@@ -1188,7 +1180,7 @@ and keeps the intent. One subsection per phase.
   the goal in `text`. Both render as RPM's own line, with no actor arrow.
 - **The executor's brief (§7.2)** is a `Brief { goal, base, branch }` passed
   to `executorMessage(run, items, notes, brief?)` and `checkMessage(runs,
-  brief?)`. `branch` is the scope name (`SessionFacts.task`). Several repos
+  brief?)`. `branch` is the effective scope branch. Several repos
   name their bases one by one; an unborn one reads "nothing (a repository with
   no commit yet)".
 - **Types.** `start.base` and `RunState.base` are `RunBase[]` (`commit`, plus
@@ -1323,19 +1315,17 @@ and keeps the intent. One subsection per phase.
     `OPEN` (the *proposal* is taken: "nothing to finish"), a fork
     (`isCrossRepository`), and the read's error text.
 - **Deviation: the PR is read once, at the start, not on the draft.** §8.1
-  and §9.1 describe a field that resolves while you type, with a preview of
-  the PR and the scope-name check (and its rename/move action) on the draft.
+  originally described a field that resolves while you type, with a preview of
+  the PR and the branch check on the draft.
   That was built first and dropped: it gave the form a state of its own that
   main had not stored yet, and every reader of the draft (Duplicate, Move,
   Recreate, Run, an operator) raced it. The intent is kept, with the
   check moved to where the data is:
   - The field is plain text, stored in `entry.json` as typed (`pr`) through
-    `rpmSetEntry({ pr })`, one write per edit. Nothing is read and nothing is
-    shown under it; its info dot says what the start will do with it.
+    `rpmSetEntry({ pr })`, one write per edit. The user can enter the head branch before cloning, and its info dot says what the start will do with it.
   - Every check the draft would have made is made by the start and, when it
     fails, refuses with the reason as the entry's chat line (the entry is
-    consumed, the goal never runs as a task). The user fixes it (renames or
-    creates the scope, pulls the branch) and starts a new draft — Recreate
+    consumed, the goal never runs as a task). The user fixes it (uses another scope or pulls the branch) and starts a new draft — Recreate
     gives one with the same prompt and entry.
   - No preview, no rename/move/create-scope actions in the form, and no
     cross-scope Duplicate.
@@ -1349,8 +1339,7 @@ and keeps the intent. One subsection per phase.
       the field names no PR of these repos, a local repo, or GitHub could not
       be read ("The pull request "#7" cannot be reviewed: <why>");
     - the PR's repo not mounted for write;
-    - the scope not named after `pr.head` ("Start the review in a scope
-      named `<head>`");
+    - the scope branch differs from `pr.head`;
     - a head branch origin no longer has: `refreshBase` reports `missing`
       when git answers "couldn't find remote ref". A head commit that
       survived in the clone proves nothing about origin;

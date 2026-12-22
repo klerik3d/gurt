@@ -1,6 +1,8 @@
 // Proactive agents (docs/design-proactive-agents.md): shapes and pure rules
 // shared by main (the manager, the `gurt` tools) and the renderer (the mode).
 import type { SessionInfo } from './types'
+import { EVENT_LIMITS, sanitizeTopicIds } from './agentEvents'
+import { clockText } from './watchers'
 
 /** A short coloured word a scope carries in the sidebar. Proactive agents put
  *  theirs on every scope they raise. */
@@ -65,6 +67,14 @@ export interface ProactiveConfig {
   /** EXPERIMENTAL exception to "drafts are approval": the sessions of a scope
    *  the agent raises are enqueued at once instead of waiting for the user. */
   autoRun: boolean
+  /** Event topics this agent may publish to with `emit_event`
+   *  (docs/requirements-agent-events.md §6): registry ids, ≤ 20, checked
+   *  against the registry when saved. Such an agent is an event producer: it is
+   *  not skipped at `maxPendingScopes`, and its quiet runs fold (§7). */
+  emits?: string[]
+  /** A slot runs only while an active, unpaused orchestrator subscribes to one
+   *  of `emits`; else it is a folded `skipped` ("nobody listens", §7). */
+  onlyWhenSubscribed?: boolean
 }
 
 export const PROACTIVE_DEFAULTS: Omit<ProactiveConfig, 'templateId'> = {
@@ -78,10 +88,12 @@ export const PROACTIVE_DEFAULTS: Omit<ProactiveConfig, 'templateId'> = {
 
 /** Bounds every numeric setting is clamped to. */
 export const PROACTIVE_BOUNDS: Record<
-  Exclude<keyof ProactiveConfig, 'enabled' | 'templateId' | 'cron' | 'label' | 'autoRun'>,
+  Exclude<keyof ProactiveConfig, 'enabled' | 'templateId' | 'cron' | 'label' | 'autoRun' | 'emits' | 'onlyWhenSubscribed'>,
   [number, number]
 > = {
-  everyMinutes: [5, 7 * 24 * 60],
+  // 2: an event producer (the Slack case, docs/requirements-agent-events.md §7)
+  // looks often; cron rules keep their own floor.
+  everyMinutes: [2, 7 * 24 * 60],
   maxPendingScopes: [1, 200],
   maxRunMinutes: [5, 240],
   keepRuns: [1, 50]
@@ -118,6 +130,10 @@ export function sanitizeProactiveConfig(
   // A label given (even an empty one) replaces the old; absent keeps it.
   const label = 'label' in r ? sanitizeLabel(r['label']) : fallback.label
   if (label) out.label = label
+  const emits = 'emits' in r ? sanitizeTopicIds(r['emits'], EVENT_LIMITS.emits) : fallback.emits
+  if (emits?.length) out.emits = [...emits]
+  const only = typeof r['onlyWhenSubscribed'] === 'boolean' ? r['onlyWhenSubscribed'] : fallback.onlyWhenSubscribed
+  if (only) out.onlyWhenSubscribed = true
   return out
 }
 
@@ -172,6 +188,15 @@ export interface ProactiveRun {
   attached: string[]
   summary?: string
   error?: string
+  /** Events this run published (`emit_event`, duplicates not counted). */
+  emitted?: number
+  /** A fold of quiet runs (docs/requirements-agent-events.md §7): runs of an
+   *  event producer that finished and emitted, raised and attached nothing.
+   *  Their sessions are deleted at once. "quiet · 37 runs since 09:02". */
+  quiet?: { runs: number; since: string }
+  /** Why a `skipped` slot was skipped: the inbox was full, or nobody subscribes
+   *  to what it emits (`onlyWhenSubscribed`). */
+  skip?: 'full' | 'unheard'
 }
 
 /** `<ws>/<agent>/proactive-state.json` — what the agent remembers between runs. */
@@ -190,6 +215,9 @@ export const PROACTIVE_RUNS_KEPT = 50
 
 /** What the renderer's mode reads for one agent. */
 export interface ProactiveAgentView {
+  branch?: string
+  branchLocked?: boolean
+  branchExplicit?: boolean
   name: string
   config: ProactiveConfig
   state: ProactiveState
@@ -219,19 +247,27 @@ export function normalizeRefs(refs: readonly string[]): string[] {
   return out
 }
 
+/** Longest scope name {@link scopeSlug} derives — short enough to read at a
+ *  glance in the tree and in a branch list. */
+export const SCOPE_SLUG_MAX = 30
+
 /**
- * A scope name from a title: lowercase ascii words joined by `-`, cut to a
- * length a branch name carries comfortably. Scope names become branch names
- * (`<task>` in every clone), so only what git accepts everywhere is kept.
+ * A scope name from a title: lowercase ascii words joined by `-`, cut to
+ * {@link SCOPE_SLUG_MAX}. Scope names are inherited as branch names by default, so only what git accepts everywhere is kept. The cut falls between
+ * words when a word ends in the second half of the limit, and mid-word only
+ * when none does (one very long word).
  */
 export function scopeSlug(title: string): string {
-  const slug = title
+  let slug = title
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/, '')
+  if (slug.length > SCOPE_SLUG_MAX) {
+    // Up to one past the limit, so a word that ends exactly at it is kept.
+    const boundary = slug.slice(0, SCOPE_SLUG_MAX + 1).lastIndexOf('-')
+    slug = slug.slice(0, boundary >= SCOPE_SLUG_MAX / 2 ? boundary : SCOPE_SLUG_MAX).replace(/-+$/, '')
+  }
   return slug || 'proactive'
 }
 
@@ -313,3 +349,7 @@ export function nextRunDue(config: ProactiveConfig, state: Pick<ProactiveState, 
  *  `maxPendingScopes` counts; any other raised scope is "in progress". */
 export const isPendingScope = (sessions: readonly Pick<SessionInfo, 'state'>[]): boolean =>
   sessions.length > 0 && sessions.every((s) => s.state === 'draft')
+
+/** The summary of a fold of quiet runs: "quiet · 37 runs since 09:02". */
+export const quietRunsText = (quiet: { runs: number; since: string }, now: number): string =>
+  `quiet · ${quiet.runs} run${quiet.runs === 1 ? '' : 's'} since ${clockText(quiet.since, now)}`

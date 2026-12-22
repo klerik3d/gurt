@@ -1,5 +1,5 @@
 import { clientConfigFile } from '../shared/clientConfig'
-import { existsSync, promises as fs, readdirSync, type Dirent } from 'node:fs'
+import { existsSync, readFileSync, promises as fs, readdirSync, type Dirent } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import path from 'node:path'
@@ -26,8 +26,9 @@ import { sanitizeWelcomeMode, type WelcomeMode } from '../shared/doctor'
 import { agentDef } from '../shared/agents'
 import { defaultAgentConfig } from '../shared/agentConfig'
 import { validateEnvConfig } from '../shared/envConfig'
-import { scopeDirName, scopeFromDirName, scopeNameConflict, scopeNameProblem } from '../shared/scopeName'
+import { branchAfterRename, branchChangeProblem, branchNameProblem, effectiveBranch, scopeDirName, scopeFromDirName, scopeNameConflict, scopeNameProblem } from '../shared/scopeName'
 import { normalizeMcpEntry, validateMcpEntry, type McpRegistryEntry } from '../shared/mcp'
+import { sanitizeEventTopic, type EventTopic } from '../shared/agentEvents'
 import { ARTIFACTS } from '../shared/files'
 import {
   SKILL_FILE,
@@ -826,6 +827,7 @@ export async function getWorkspace(ws: string): Promise<WorkspaceFile> {
     : undefined
   const defaultEnv = typeof raw.defaultEnv === 'string' ? raw.defaultEnv : undefined
   const presets = sanitizeWorkspacePresets(raw.presets)
+  const eventTopics = raw.eventTopics === undefined ? undefined : liftEventTopics(raw.eventTopics)
   const data: WorkspaceFile = {
     repos,
     envs,
@@ -834,7 +836,8 @@ export async function getWorkspace(ws: string): Promise<WorkspaceFile> {
     ...(deniedAgents?.length ? { deniedAgents } : {}),
     ...(defaultSkills?.length ? { defaultSkills } : {}),
     ...(defaultEnv ? { defaultEnv } : {}),
-    ...(presets ? { presets } : {})
+    ...(presets ? { presets } : {}),
+    ...(eventTopics?.length ? { eventTopics } : {})
   }
   if (migrated) await saveWorkspace(ws, data)
   return data
@@ -1210,6 +1213,132 @@ export function removeMcpServer(ws: string, id: string): Promise<void> {
   })
 }
 
+// --- event topics (workspace registry, docs/requirements-agent-events.md §4) ---
+
+/** Hand-edited like the rest: an entry that is not a topic, or a second one
+ *  with an id already read, is dropped rather than emptying the registry. A
+ *  built-in id that crept in is dropped too — gurt's own topics are code. */
+function liftEventTopics(raw: unknown): EventTopic[] {
+  if (!Array.isArray(raw)) return []
+  const out: EventTopic[] = []
+  for (const record of raw) {
+    const r = sanitizeEventTopic(record, { takenIds: out.map((t) => t.id) })
+    if ('topic' in r) out.push(r.topic)
+  }
+  return out
+}
+
+/** The workspace's own event topics ([] when the field is absent). */
+export async function getEventTopics(ws: string): Promise<EventTopic[]> {
+  return (await getWorkspace(ws)).eventTopics ?? []
+}
+
+/** Who names this topic: proactive agents in `emits`, orchestrators in
+ *  `subscriptions` — a topic named anywhere cannot be deleted (§4). */
+export async function eventTopicReferencers(ws: string, id: string): Promise<string[]> {
+  const out: string[] = []
+  for (const task of await listTasks(ws)) {
+    const file = await getTask(ws, task)
+    const emits = file.proactive?.emits
+    const subs = file.watcher?.subscriptions
+    if (Array.isArray(emits) && emits.includes(id)) out.push(`proactive agent "${task}" (emits)`)
+    if (Array.isArray(subs) && subs.includes(id)) out.push(`orchestrator "${task}" (subscriptions)`)
+  }
+  return out
+}
+
+function assertValidTopic(topic: EventTopic, others: EventTopic[]): EventTopic {
+  const r = sanitizeEventTopic(topic, { takenIds: others.map((t) => t.id) })
+  const id = typeof (topic as { id?: unknown } | undefined)?.id === 'string' ? topic.id : ''
+  if ('problem' in r) throw new Error(`event topic "${id}": ${r.problem}`)
+  return r.topic
+}
+
+export function addEventTopic(ws: string, topic: EventTopic): Promise<void> {
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    const topics = data.eventTopics ?? []
+    const clean = assertValidTopic(topic, topics)
+    data.eventTopics = [...topics, clean]
+    await saveWorkspace(ws, data)
+    await journal(`event topic "${clean.id}": added`, 'addEventTopic', `${ws}/topic/${clean.id}`)
+  })
+}
+
+/** Update a topic, matched by its id — never renamed: producers and
+ *  subscribers name it, and so do the events already in the log. */
+export function updateEventTopic(ws: string, topic: EventTopic): Promise<void> {
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    const topics = data.eventTopics ?? []
+    const i = topics.findIndex((t) => t.id === topic?.id)
+    if (i < 0) throw new Error(`event topic "${String(topic?.id ?? '')}" not found in "${ws}"`)
+    topics[i] = assertValidTopic(topic, topics.filter((_, j) => j !== i))
+    data.eventTopics = topics
+    await saveWorkspace(ws, data)
+    await journal(`event topic "${topic.id}": updated`, 'updateEventTopic', `${ws}/topic/${topic.id}`)
+  })
+}
+
+export function removeEventTopic(ws: string, id: string): Promise<void> {
+  return editWorkspace(ws, async () => {
+    const data = await getWorkspace(ws)
+    if (!data.eventTopics?.some((t) => t.id === id)) throw new Error(`event topic "${id}" not found in "${ws}"`)
+    const used = await eventTopicReferencers(ws, id)
+    if (used.length) throw new Error(`event topic "${id}" is named by ${used.join(', ')} — remove it there first`)
+    data.eventTopics = data.eventTopics.filter((t) => t.id !== id)
+    if (!data.eventTopics.length) delete data.eventTopics
+    await saveWorkspace(ws, data)
+    await journal(`event topic "${id}": removed`, 'removeEventTopic', `${ws}/topic/${id}`)
+  })
+}
+
+// --- the event log (docs/requirements-agent-events.md §5) ---------------------
+//
+// `<ws>/.events/<YYYY-MM-DD>.jsonl`, one file per UTC day. A scope name can never
+// start with "." (`scopeNameProblem`), so no scope can take the directory, and
+// `listTasks` skips it (no task.json).
+
+export const EVENTS_DIR = '.events'
+const eventsDir = (ws: string): string => path.join(wsDir(ws), EVENTS_DIR)
+const EVENT_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/
+
+/** Append events to their day's file — healing a torn last line first, so the
+ *  first new line is never glued to it. */
+export function appendEvents(ws: string, day: string, events: unknown[]): Promise<void> {
+  return appendJsonl(path.join(eventsDir(ws), `${day}.jsonl`), events, { healTail: true })
+}
+
+/** Every day file of the log, oldest first, as parsed lines. A line that does
+ *  not parse (a torn last line from a crash mid-append) is dropped. */
+export async function readEventFiles(ws: string): Promise<{ day: string; lines: unknown[] }[]> {
+  const days = (await fs.readdir(eventsDir(ws)).catch(() => [] as string[]))
+    .map((n) => EVENT_FILE.exec(n)?.[1])
+    .filter((d): d is string => !!d)
+    .sort()
+  const out: { day: string; lines: unknown[] }[] = []
+  for (const day of days) {
+    const raw = await fs.readFile(path.join(eventsDir(ws), `${day}.jsonl`), 'utf8').catch(() => '')
+    const lines: unknown[] = []
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        lines.push(JSON.parse(line))
+      } catch {
+        // a torn line — drop it
+      }
+    }
+    out.push({ day, lines })
+  }
+  return out
+}
+
+/** Delete one day file of the log (retention). */
+export async function removeEventFile(ws: string, day: string): Promise<void> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error(`not a day: ${day}`)
+  await fs.rm(path.join(eventsDir(ws), `${day}.jsonl`), { force: true })
+}
+
 // --- skill registry (workspace registry, docs/requirements-skills.md §4.1) ---
 //
 // The directory listing *is* the registry: a skill is a directory under
@@ -1411,16 +1540,83 @@ export function taskExists(ws: string, task: string): boolean {
   return existsSync(path.join(taskDir(ws, task), 'task.json'))
 }
 
-/** Everything a task name being created (or renamed to) must pass: a safe
- *  path segment, a valid branch name, and no clash with the workspace's other
- *  scopes as branches. `renaming` is the task's current name. Synchronous so a
- *  caller probing candidate names (proactive's `taken`) can loop over it. */
-export function validateNewTaskName(ws: string, task: string, renaming?: string): void {
+function taskMarker(ws: string, task: string): TaskFile {
+  const file = path.join(taskDir(ws, task), 'task.json')
+  if (!existsSync(file)) return {}
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as TaskFile
+  } catch {
+    throw new Error(`Cannot read the branch of scope "${task}". Check its task.json.`)
+  }
+}
+
+export function branchFor(ws: string, task: string): string {
+  return effectiveBranch(task, taskMarker(ws, task).branch)
+}
+
+function hasClones(ws: string, task: string): boolean {
+  const dir = taskDir(ws, task)
+  return readdirSync(dir, { withFileTypes: true }).some(e =>
+    e.isDirectory() && e.name !== ARTIFACTS && existsSync(path.join(dir, e.name, '.git')))
+}
+
+function renamedBranch(ws: string, task: string) {
+  return branchAfterRename(task, taskMarker(ws, task).branch, hasClones(ws, task))
+}
+
+export function validateScopeIdentity(ws: string, task: string, renaming?: string): string[] {
   validateName('task', task)
   const problem = scopeNameProblem(task)
   if (problem) throw new Error(problem)
-  const conflict = scopeNameConflict(task, listTasksSync(ws), renaming)
+  const others = listTasksSync(ws).filter(t => t !== renaming)
+  if (others.some(t => t.toLowerCase() === task.toLowerCase())) throw new Error(`Scope "${task}" already exists`)
+  return others
+}
+
+export function validateNewTaskName(ws: string, task: string, renaming?: string, explicit?: string): void {
+  const others = validateScopeIdentity(ws, task, renaming)
+  const problem = explicit !== undefined ? branchNameProblem(explicit) : null
+  if (problem) throw new Error(problem)
+  const branch = renaming ? renamedBranch(ws, renaming) : explicit
+  const conflict = scopeNameConflict(effectiveBranch(task, branch), others.map(t => branchFor(ws, t)))
   if (conflict) throw new Error(conflict)
+}
+
+// Serialize workspace-wide branch reservations through the durable marker write.
+const scopeWrites = keyedChain()
+export function withScopeWrite<T>(ws: string, write: () => Promise<T>): Promise<T> {
+  return scopeWrites(wsDir(ws), write)
+}
+
+// A path hit alone can be an encoded alias (feat%2Flogin) or a case variant.
+// Only the exact scope name on disk can supply an inherited branch.
+function canonicalTargets(ws: string, task: string): string[] {
+  const names = listTasksSync(ws)
+  if (!names.includes(task)) throw new Error('Use the exact scope name shown in the workspace, with "/" instead of "%2F".')
+  return names
+}
+
+/** Target of an MCP create_session or update_session, after draft validation. */
+export async function ensureDraftTask(ws: string, task: string, branch?: string): Promise<void> {
+  validateName('task', task)
+  if (!taskExists(ws, task)) await createTask(ws, task, branch === undefined ? {} : { branch })
+  else if (branch !== undefined) await setTaskBranch(ws, task, branch)
+  else canonicalTargets(ws, task)
+}
+
+export function setTaskBranch(ws: string, task: string, branch: string): Promise<void> {
+  return withScopeWrite(ws, async () => {
+    validateName('task', task)
+    const names = canonicalTargets(ws, task)
+    const data = taskMarker(ws, task)
+    const current = effectiveBranch(task, data.branch)
+    const locked = hasClones(ws, task)
+    if (current === branch && (data.branch !== undefined || locked)) return
+    const problem = branchChangeProblem(current, branch, locked,
+      names.filter(t => t !== task).map(t => branchFor(ws, t)))
+    if (problem) throw new Error(problem)
+    await writeJson(path.join(taskDir(ws, task), 'task.json'), { ...data, branch })
+  })
 }
 
 /** `extra` rides the marker's first write: a proactive agent's config, or the
@@ -1429,15 +1625,17 @@ export function validateNewTaskName(ws: string, task: string, renaming?: string)
 export async function createTask(
   ws: string,
   task: string,
-  extra?: Pick<TaskFile, 'proactive' | 'origin' | 'watcher'>
+  extra?: Pick<TaskFile, 'proactive' | 'origin' | 'watcher' | 'branch'>
 ): Promise<void> {
-  validateName('task', task)
-  if (taskExists(ws, task)) throw new Error(`task "${task}" already exists in "${ws}"`)
-  validateNewTaskName(ws, task)
-  await writeJson(path.join(taskDir(ws, task), 'task.json'), {
-    createdAt: new Date().toISOString(),
-    ...extra
-  } satisfies TaskFile)
+  return withScopeWrite(ws, async () => {
+    validateName('task', task)
+    if (taskExists(ws, task)) throw new Error(`task "${task}" already exists in "${ws}"`)
+    validateNewTaskName(ws, task, undefined, extra?.branch)
+    await writeJson(path.join(taskDir(ws, task), 'task.json'), {
+      createdAt: new Date().toISOString(),
+      ...extra
+    } satisfies TaskFile)
+  })
 }
 
 /** Creation time of a task whose `task.json` predates {@link TaskFile.createdAt}:
@@ -1454,20 +1652,25 @@ async function taskBirthTime(ws: string, task: string): Promise<string> {
  *  is pinned to the old path and would be orphaned by the move — and re-persists
  *  `sessions.json` under the new name afterwards. */
 export async function renameTask(ws: string, task: string, newName: string): Promise<void> {
-  if (newName === task) return
-  const from = taskDir(ws, task)
-  if (!taskExists(ws, task)) throw new Error(`task "${task}" not found in "${ws}"`)
-  validateNewTaskName(ws, newName, task)
-  const to = taskDir(ws, newName)
-  // Same directory on a case-insensitive filesystem when only the case
-  // changed — the conflict check above already let that through as itself.
-  if (existsSync(to) && newName.toLowerCase() !== task.toLowerCase())
-    throw new Error(`task "${newName}" already exists in "${ws}"`)
-  // An append landing mid-rename would recreate the old directory and take the
-  // records with it, so let the in-flight ones finish first. Their chain keys
-  // are the old paths — drop them; the next append rebuilds them under the new.
-  await drainAppends(from)
-  await fs.rename(from, to)
+  return withScopeWrite(ws, async () => {
+    if (newName === task) return
+    const from = taskDir(ws, task)
+    if (!taskExists(ws, task)) throw new Error(`task "${task}" not found in "${ws}"`)
+    validateNewTaskName(ws, newName, task)
+    const to = taskDir(ws, newName)
+    // Same directory on a case-insensitive filesystem when only the case
+    // changed — the conflict check above already let that through as itself.
+    if (existsSync(to) && newName.toLowerCase() !== task.toLowerCase())
+      throw new Error(`task "${newName}" already exists in "${ws}"`)
+    // An append landing mid-rename would recreate the old directory and take the
+    // records with it, so let the in-flight ones finish first. Their chain keys
+    // are the old paths — drop them; the next append rebuilds them under the new.
+    await drainAppends(from)
+    const data = taskMarker(ws, task)
+    const branch = renamedBranch(ws, task)
+    if (!data.branch && branch) await writeJson(path.join(from, 'task.json'), { ...data, branch })
+    await fs.rename(from, to)
+  })
 }
 
 export async function listTasks(ws: string): Promise<string[]> {
@@ -1515,7 +1718,11 @@ export async function taskClones(ws: string, task: string): Promise<string[]> {
 }
 
 export async function saveTask(ws: string, task: string, data: TaskFile): Promise<void> {
-  await writeJson(path.join(taskDir(ws, task), 'task.json'), data)
+  await withScopeWrite(ws, async () => {
+    const { branch: _branch, ...rest } = data
+    const branch = taskMarker(ws, task).branch
+    await writeJson(path.join(taskDir(ws, task), 'task.json'), branch === undefined ? rest : { ...rest, branch })
+  })
 }
 
 // --- proactive agents: <ws>/<agent>/proactive-state.json --------------------
@@ -1978,10 +2185,14 @@ export async function buildTree(): Promise<Tree> {
         watchers.push({ name: task, config: sanitizeWatcherConfig(taskFile.watcher) })
         continue
       }
+      const repos = await taskClones(ws, task)
       tasks.push({
         name: task,
+        branch: effectiveBranch(task, taskFile.branch),
+        branchExplicit: taskFile.branch !== undefined,
+        branchLocked: repos.length > 0,
         createdAt: taskFile.createdAt ?? (await taskBirthTime(ws, task)),
-        repos: await taskClones(ws, task),
+        repos,
         sessions: [],
         ...(taskFile.maxConcurrentSessions ? { maxConcurrentSessions: taskFile.maxConcurrentSessions } : {}),
         ...(taskFile.origin ? { origin: taskFile.origin } : {})

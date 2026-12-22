@@ -861,3 +861,20 @@ test('readReviewThreads pages every connection to its end: threads, a long threa
   assert.deepEqual(await m.pagedReviewThreads(7, [], async () => ({ text: 'gh: HTTP 502' })), { ok: false, text: 'gh: HTTP 502' })
   assert.deepEqual(await m.pagedReviewThreads(7, [], async () => ({ data: { repository: null } })), { ok: false, text: 'pull request #7 was not found' })
 })
+
+test('GitPort.parentOf: a checkpoint commit gives the HEAD it was taken on; a root commit gives ""; a commit the clone lacks, undefined', async () => {
+  const t = 'parents'
+  const clone = path.join(GURT_ROOT, ws, t, 'theta')
+  fs.mkdirSync(clone, { recursive: true })
+  execFileSync('git', ['init', '-q', '-b', t, clone])
+  fs.writeFileSync(path.join(clone, 'a.txt'), 'one\n')
+  gitIn(clone, 'add', '-A')
+  gitIn(clone, 'commit', '-q', '-m', 'one')
+  const root = gitIn(clone, 'rev-parse', 'HEAD')
+  const checkpoint = gitIn(clone, 'commit-tree', `${root}^{tree}`, '-p', root, '-m', 'Gurt checkpoint')
+  const git = m.createGitPort()
+  assert.equal(await git.parentOf(ws, t, 'theta', checkpoint), root)
+  assert.equal(await git.parentOf(ws, t, 'theta', root), '')
+  assert.equal(await git.parentOf(ws, t, 'theta', '0'.repeat(40)), undefined)
+  assert.equal(await git.parentOf(ws, t, 'theta', 'HEAD'), undefined, 'only a sha')
+})

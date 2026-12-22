@@ -1,6 +1,7 @@
 import {
   roleIsManagerOwned,
   roleManagerName,
+  roleNoun,
   sessionRole,
   type BackgroundTask,
   type PendingPromptInfo,
@@ -123,7 +124,7 @@ export function assertNotTemplate(info: SessionInfo): void {
 export function assertNotManagerOwned(info: SessionInfo): void {
   const role = sessionRole(info)
   if (roleIsManagerOwned(role))
-    throw new Error(`this is a ${role} — only ${roleManagerName(role)} creates one, so it cannot be duplicated or recreated`)
+    throw new Error(`this is ${roleNoun(role)} — only ${roleManagerName(role)} creates one, so it cannot be duplicated or recreated`)
 }
 
 /**

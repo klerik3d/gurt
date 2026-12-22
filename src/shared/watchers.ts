@@ -4,6 +4,7 @@
 // renderer (the mode). The precedent is `proactive.ts`.
 import type { ScopeLabel } from './proactive'
 import type { SessionInfo } from './types'
+import type { WatcherEventsView } from './agentEvents'
 
 /** A watcher's settings — `task.json`'s `watcher` member of its scope (§2.1). */
 export interface WatcherConfig {
@@ -17,6 +18,10 @@ export interface WatcherConfig {
   minDelayMinutes: number
   maxDelayMinutes: number
   label?: ScopeLabel
+  /** Event topics that wake it (docs/requirements-agent-events.md §8.1): ≤ 20
+   *  exact ids, built-in or of the workspace registry. Editable any time; a
+   *  change applies at the next pass and leaves the position where it is. */
+  subscriptions?: string[]
 }
 
 export const WATCHER_DEFAULTS: WatcherConfig = {
@@ -63,6 +68,23 @@ export function sanitizeWatcherConfig(raw: unknown, fallback: WatcherConfig = WA
   }
   const label = 'label' in r ? labelOf(r['label']) : fallback.label
   if (label) out.label = label
+  const subscriptions = 'subscriptions' in r ? sanitizeTopicIdList(r['subscriptions']) : fallback.subscriptions
+  if (subscriptions?.length) out.subscriptions = [...subscriptions]
+  return out
+}
+
+/** Topic ids from outside: the same rule as `sanitizeTopicIds` in
+ *  agentEvents.ts (kept here so this module needs nothing of it at run time). */
+function sanitizeTopicIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const v of raw) {
+    if (typeof v !== 'string') continue
+    const id = v.trim()
+    if (!id || id.length > 64 || !/^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/.test(id) || out.includes(id)) continue
+    out.push(id)
+    if (out.length >= 20) break
+  }
   return out
 }
 
@@ -104,6 +126,11 @@ export interface WatcherState {
   }
   /** A notification the user has not opened yet: the sidebar says "needs attention". */
   attention?: { level: WatcherLevel; text: string; at: string }
+  /** Its place in the workspace's event log (docs/requirements-agent-events.md
+   *  §8.1): the id of the last event it has taken. Start and Re-arm set it to
+   *  the head; it moves in the write that takes a turn off the queue, and on
+   *  Esc / Cancel / Dismiss. */
+  events?: { position: string }
 }
 
 export type WatcherLevel = 'info' | 'warning' | 'error'
@@ -150,6 +177,11 @@ export interface WakeOrigin {
   /** What the wake was, so Pause can put it back (§3) and a failed turn can retry it (§7). */
   at?: string
   note?: string
+  /** Events were pending when it was queued (docs/requirements-agent-events.md
+   *  §8.2): `upTo` is the last of them — Esc / Cancel move the position there.
+   *  `only`: an event wake, queued for the events alone (no wakeup, watch or
+   *  deadline was due); its text is the event block, rebuilt when it is taken. */
+  events?: { upTo: string; only?: true }
 }
 
 export const isWakeOrigin = (o: unknown): o is WakeOrigin =>
@@ -157,12 +189,17 @@ export const isWakeOrigin = (o: unknown): o is WakeOrigin =>
 
 /** What the renderer's mode reads for one watcher. */
 export interface WatcherView {
+  branch?: string
+  branchLocked?: boolean
+  branchExplicit?: boolean
   name: string
   config: WatcherConfig
   /** The watcher's only session (absent only for a scope whose session is gone). */
   sessionId?: string
   /** Its record, with the runtime overlay — what the sidebar's dot reads. */
   session?: SessionInfo
+  /** Its subscriptions and pending events (the composer row, the pane). */
+  events?: WatcherEventsView
 }
 
 /** Shown in the composer row and the pane: "in 4:12". */

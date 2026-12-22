@@ -8,8 +8,7 @@ import type { AgentManifest } from '../shared/agentPlugin'
 import { AGENT_MANIFESTS } from '../shared/agents'
 import { envImageTag, insideRoot, validateEnvConfig } from '../shared/envConfig'
 import type { EnvImageStatus } from '../shared/api'
-import { cloneDir, getWorkspace, historySlug, taskDir } from './store'
-import { scopeBranch } from '../shared/scopeName'
+import { branchFor, cloneDir, getWorkspace, historySlug, taskDir, withScopeWrite } from './store'
 import { gurtRoot } from './paths'
 import { listCredentials } from './credentials'
 import { hostGitAccess } from './git/env'
@@ -170,15 +169,16 @@ async function provisionClone(
     await run('git', ['-C', dir, ...gitArgs, 'merge', '--ff-only', 'FETCH_HEAD'], log, { env })
     return dir
   }
-  const branch = scopeBranch(ref.task)
-  // A scope named after the default branch would work on it directly, and push
+  // Wait for a branch edit accepted just before git created .git.
+  const branch = await withScopeWrite(ref.workspace, async () => branchFor(ref.workspace, ref.task))
+  // A scope using the default branch would work on it directly, and push
   // to it. `main`/`master` are refused as scope names already; this catches a
   // repo whose default is something else (`develop`, `trunk`). Ahead of the
   // early return below: a fresh clone already sits on that branch, and so does
   // a scope created before this check — renaming it moves its work off.
   if ((await originHead(dir, gitArgs, env)) === branch)
     throw new Error(
-      `Scope "${ref.task}" has the name of ${repo.name}'s default branch — rename the scope to work on its own branch`
+      `Branch "${branch}" is ${repo.name}'s default branch — use another scope with a different branch`
     )
   // Nothing to check out when we are already on the task branch — and skipping
   // that no-op is what keeps a conflicted clone startable: with unmerged index
@@ -197,9 +197,9 @@ async function provisionClone(
   // `checkout -b` and report the misleading "branch already exists".
   if (await refExists(dir, gitArgs, env, `refs/heads/${branch}`))
     await run('git', ['-C', dir, ...gitArgs, 'checkout', branch], log, { env })
-  // A remote branch of the task's name *is* the task's branch, so continue it
+  // A remote branch of the selected name *is* the task's branch, so continue it
   // instead of forking a second one off the default branch: changes.ts already
-  // reads `origin/<task>` as this task's remote branch — it fetches and prunes
+  // reads `origin/<branch>` as this task's remote branch — it fetches and prunes
   // it, publishes with `push -u`, and splits pushed from local commits against
   // it — so provisioning has to agree, or a task whose branch already exists on
   // the remote would start from the wrong commit and report every commit

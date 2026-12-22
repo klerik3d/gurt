@@ -3,6 +3,7 @@ import type { McpRegistryEntry } from './mcp'
 import type { ProactiveAgentView, ProactiveConfig, ProactiveOrigin } from './proactive'
 import type { PendingWake, WakeOrigin, WatcherConfig, WatcherState, WatcherView } from './watchers'
 import type { WorkspacePresets } from './presets'
+import type { EventTopic, TurnEvents } from './agentEvents'
 import { sanitizeDomainPolicy, type DomainPolicy } from './proxy'
 import type { RpmChatLine, SettledTurn } from '../rpm/core'
 import type { DpmChatLine } from '../dpm/core'
@@ -266,6 +267,10 @@ export interface WorkspaceFile {
   /** Named settings presets for the chat config, the review and the delivery
    *  (`shared/presets.ts`). Absent = none saved. */
   presets?: WorkspacePresets
+  /** The workspace's event topics (docs/requirements-agent-events.md §4): what
+   *  proactive agents emit to and orchestrators subscribe to. Built-ins are
+   *  code (`EVENT_TOPIC_DEFS`), never here. Absent = none. */
+  eventTopics?: EventTopic[]
 }
 
 /**
@@ -340,6 +345,7 @@ export interface SessionContainer {
  * the clones live on disk as `<task>/<repo>` and are discovered from there.
  */
 export interface TaskFile {
+  branch?: string
   /** ISO timestamp the task was created. Absent on tasks made before this was
    *  recorded — `buildTree` stands in the marker file's own birth time there,
    *  so the tree always carries one. */
@@ -408,7 +414,8 @@ export type SessionState = 'draft' | 'queued' | 'starting' | 'started'
  *              Never picked for an ordinary session: it exists only as a
  *              proactive agent's template and the runs copied from it.
  *
- * watcher    — the one session of a watcher (docs/requirements-watchers.md):
+ * watcher    — the one session of a watcher (docs/requirements-watchers.md),
+ *              shown as Orchestrator in the UI:
  *              monitors an outside process, wakes itself with `wake_me` and
  *              ends every turn with `wake_me`, `cancel_wakeup`-less or
  *              `finish_watch`. Its repos are always read-only. Never picked:
@@ -440,7 +447,14 @@ export const SESSION_ROLES: readonly SessionRole[] = [
 export const roleIsManagerOwned = (role: SessionRole): boolean => role === 'watcher' || role === 'reviewer'
 
 /** Who creates a manager-owned role — the refusal texts name it. */
-export const roleManagerName = (role: SessionRole): string => (role === 'reviewer' ? 'RPM' : 'the Watchers mode')
+export const roleManagerName = (role: SessionRole): string => (role === 'reviewer' ? 'RPM' : 'the Orchestrators mode')
+
+/** A role named in a refusal text, with its article — `watcher` is shown as
+ *  "orchestrator" in the UI. */
+export const roleNoun = (role: SessionRole): string => {
+  const name = role === 'watcher' ? 'orchestrator' : role
+  return `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`
+}
 
 /** The roles a user picks for an ordinary session — every one but
  *  `proactive`, which only a proactive agent's template carries, and the
@@ -593,10 +607,13 @@ export const roleWritesAdmin = (role: SessionRole): boolean => role === 'operato
  *  the change it diagnosed, everyone else to nothing (empty = the tool is not
  *  offered at all). */
 export const spawnableRoles = (role: SessionRole): SessionRole[] =>
-  role === 'researcher' ? ['executor', 'researcher'] : role === 'inspector' ? ['operator'] : []
+  role === 'researcher' || role === 'watcher' ? ['executor', 'researcher'] : role === 'inspector' ? ['operator'] : []
 
-/** May aim a draft at another task (`create_session`'s `task`). */
-export const roleDraftsCrossTask = (role: SessionRole): boolean => role === 'researcher' || role === 'inspector'
+/** May aim a draft at another task (`create_session`'s `task`). The
+ *  orchestrator (`watcher`) drafts only there: its own scope holds itself
+ *  alone (docs/requirements-agent-events.md §9). */
+export const roleDraftsCrossTask = (role: SessionRole): boolean =>
+  role === 'researcher' || role === 'inspector' || role === 'watcher'
 
 /**
  * A draft one session's agent asked for via the `gurt` MCP server's
@@ -606,6 +623,7 @@ export const roleDraftsCrossTask = (role: SessionRole): boolean => role === 'res
  * follows the *target repo* instead (see below).
  */
 export interface AgentSessionRequest {
+  branch?: string
   role: SessionRole
   /** Repo names, any number; their order is the session's. */
   repos: string[]
@@ -917,6 +935,9 @@ export interface Tree {
     /** Saved settings presets — see `WorkspaceFile.presets`. */
     presets?: WorkspacePresets
     tasks: {
+      branch: string
+      branchExplicit: boolean
+      branchLocked: boolean
       name: string
       /** ISO timestamp the task was created — see {@link TaskFile.createdAt}.
        *  Always present here (backfilled from the filesystem when the file has
@@ -958,6 +979,9 @@ export interface ChatText {
   /** The write clones' snapshot taken right before this user message was sent
    *  (checkpoints.ts), patched in once it is written. */
   checkpoint?: { repo: string; commit: string }[]
+  /** An orchestrator's prompt: the events that rode this turn
+   *  (docs/requirements-agent-events.md §8.4) — the UI shows them under it. */
+  events?: TurnEvents
 }
 
 export interface ChatSubagent {
@@ -1000,6 +1024,8 @@ export interface ChatSystem {
   turn?: string
   /** The write clones' snapshot taken right before that DPM message was sent. */
   checkpoint?: { repo: string; commit: string }[]
+  /** The events that rode this turn (see `ChatText.events`). */
+  events?: TurnEvents
 }
 
 export interface PermissionOption {
@@ -1441,7 +1467,7 @@ export interface ThreadCommit {
   /** Full SHA; the UI shows the short prefix. */
   sha: string
   subject: string
-  /** Reachable from `origin/<task>`. */
+  /** Reachable from `origin/<branch>`. */
   pushed: boolean
 }
 

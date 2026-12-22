@@ -1,4 +1,4 @@
-// A scope's name is its branch (src/shared/scopeName.ts): the rules git puts on
+// A scope's name is its default branch (src/shared/scopeName.ts): the rules git puts on
 // a branch name, a `/` in it stored as one directory on disk, the clashes git
 // cannot hold side by side, and a clone of such a scope landing on exactly
 // that branch (real git, local bare origin — no electron, no docker).
@@ -27,7 +27,7 @@ await bundle({
   stdin: {
     contents: [
       `export * from ${S('src/shared/scopeName.ts')}`,
-      `export { createTask, renameTask, listTasks, taskDir, cloneDir, validateNewTaskName } from ${S('src/main/store.ts')}`,
+      `export { branchFor, getTask, saveTask, setTaskBranch, createTask, renameTask, listTasks, taskDir, cloneDir, validateNewTaskName } from ${S('src/main/store.ts')}`,
       `export { ensureClone } from ${S('src/main/provision.ts')}`
     ].join('\n'),
     resolveDir: ROOT,
@@ -152,4 +152,51 @@ test("a scope named after a repo's default branch is refused at provisioning", a
     m.ensureClone({ workspace: 'ws', task: 'develop', env: 'e' }, REPO, () => {}),
     /default branch/
   )
+})
+
+test('inheritance, pinning and branch-only rules', () => {
+  assert.equal(m.effectiveBranch('short'), 'short')
+  assert.equal(m.effectiveBranch('short', 'feat/login'), 'feat/login')
+  assert.equal(m.branchAfterRename('old', undefined, false), undefined)
+  assert.equal(m.branchAfterRename('old', undefined, true), 'old')
+  assert.equal(m.branchAfterRename('old', 'custom', false), 'custom')
+  assert.equal(m.branchChangeProblem('x', 'x', true, []), null)
+  assert.match(m.branchChangeProblem('x', 'y', true, []), /already has clones/)
+  assert.match(m.branchChangeProblem('x', 'feat', false, ['feat/login']), /cannot both/)
+  assert.equal(m.branchNameProblem('ticket%2F123'), null)
+  assert.ok(m.scopeNameProblem('ticket%2F123'))
+  for (const bad of ['main', 'MASTER', 'refs/foo', 'origin/foo', 'bad..name']) assert.ok(m.branchNameProblem(bad))
+  const scopes = [{ name: 'short', branch: 'feat/login', branchExplicit: true }]
+  assert.equal(m.scopeNameInput('short/sub', scopes).error, null)
+  assert.ok(m.scopeNameInput('feat', scopes).error)
+})
+
+test('custom branch tracks origin, survives rename and blocks subsequent edits', async () => {
+  await m.createTask('ws', 'ticket')
+  const stale = await m.getTask('ws', 'ticket')
+  await m.setTaskBranch('ws', 'ticket', 'topic/pr')
+  await m.saveTask('ws', 'ticket', { ...stale, maxConcurrentSessions: 2 })
+  await m.createTask('ws', 'ticket/sub')
+  await assert.rejects(m.createTask('ws', 'topic'), /cannot both/)
+  await assert.rejects(m.setTaskBranch('ws', 'other', 'topic/pr'), /already exists/)
+  await m.renameTask('ws', 'ticket', 'alias')
+  await pexecFile('git', ['-C', seed, 'push', origin, 'HEAD:refs/heads/topic/pr'])
+  const dir = await m.ensureClone({ workspace: 'ws', task: 'alias', env: 'e' }, REPO, () => {})
+  assert.equal(await branchOf(dir), 'topic/pr')
+  assert.equal((await pexecFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{u}'])).stdout.trim(), 'origin/topic/pr')
+  await m.setTaskBranch('ws', 'alias', 'topic/pr')
+  await assert.rejects(m.setTaskBranch('ws', 'alias', 'new'), /already has clones/)
+  await m.renameTask('ws', 'alias', 'renamed')
+  assert.equal(m.branchFor('ws', 'renamed'), 'topic/pr')
+  await m.renameTask('ws', 'feat/sign-in', 'login')
+  assert.equal((await m.getTask('ws', 'login')).branch, 'feat/sign-in')
+  assert.equal(await branchOf(m.cloneDir('ws', 'login', 'demo')), 'feat/sign-in')
+})
+
+test('concurrent edits cannot reserve the same branch', async () => {
+  await m.createTask('ws', 'first')
+  await m.createTask('ws', 'second')
+  const results = await Promise.allSettled(['first', 'second'].map(t => m.setTaskBranch('ws', t, 'shared')))
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(results.filter(r => r.status === 'rejected').length, 1)
 })

@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, CheckWait, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CallReason, CheckRun, CheckWait, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -109,6 +109,7 @@ export interface SessionsPort {
 // --- §4.2 GitPort, CheckPort, NotifyPort, StorePort -------------------------------
 
 export interface GitPort {
+  branchFor(ws: string, task: string): string
   trees(ws: string, task: string, repos: string[]): Promise<RepoTree[]>
   /** The branch `origin/HEAD` points at in the clone, else `main` (requirements-rpm-review-entry §6.3). */
   defaultBranch(ws: string, task: string, repo: string): Promise<string>
@@ -123,6 +124,10 @@ export interface GitPort {
    * (the empty tree). Never throws for those.
    */
   isAncestor(ws: string, task: string, repo: string, commit: string): Promise<boolean | undefined>
+  /** The first parent of `commit` (a checkpoint: the HEAD it was taken on); `''` for a root commit; undefined
+   *  when the clone has no such commit. A turn-entry run reaches back to an earlier checkpoint only on the same
+   *  HEAD (requirements-delivery.md §17). Optional: without it the run reaches back whatever HEAD was. Never throws. */
+  parentOf?(ws: string, task: string, repo: string, commit: string): Promise<string | undefined>
   /** Diff of the working tree (untracked files included) against the base commit. Cut to maxChars per repo. */
   diff(
     ws: string,
@@ -161,7 +166,9 @@ export interface CheckPort {
 }
 
 export interface NotifyPort {
-  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' | 'executor' } }): void
+  /** `reason`: why RPM called (`kind: 'called'` only) — what the host's `rpm.held`
+   *  event carries (docs/requirements-agent-events.md §4). */
+  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; reason?: CallReason; open: { finding?: string; filter?: 'you' | 'executor' } }): void
 }
 
 /** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */

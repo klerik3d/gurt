@@ -15,6 +15,7 @@ import { USER, userCause } from '../../shared/aim/cause'
 import type { Bus } from '../bus'
 import { drop, submit, type QueueingCtx } from './invocations'
 import { keptWhenTyping, pendingInfo, syncAwaiting } from './pure'
+import { eventsUpTo } from './wake'
 import type { Connection, PendingPrompt, Session } from './types'
 
 // The prompt queue as the outside sees it: typed prompts, and withdrawing or
@@ -31,6 +32,8 @@ export interface PromptsCtx extends QueueingCtx {
   drainPending(s: Session): Promise<void>
   dropAuto(s: Session, which: 'all' | 'limit' | 'wake', finalWithdrawn?: boolean): void
   endWatcher(sessionId: string, end: NonNullable<WatcherState['end']>): void
+  /** Move a watcher's event position forward (docs/requirements-agent-events.md §8.2). */
+  moveEventPosition(s: Session, upTo: string | undefined): void
   pendingSeq: number
   persistNow(s: Session): Promise<void>
   queuedWakes(s: Session): PendingPrompt[]
@@ -111,7 +114,10 @@ export function clearPending(mgr: PromptsCtx, sessionId: string): PendingPromptI
   const out = s.pending.filter((p) => !p.auto).map(pendingInfo)
   const finalQueued = s.pending.some((p) => isWakeOrigin(p.origin) && !!p.origin.final)
   const carried = s.pending.some((p) => p.continues)
+  // A withdrawn wake's events are set aside with it (agent events §8.2).
+  const eventsTo = eventsUpTo(s.pending)
   drop(mgr, s, () => true, 'cleared')
+  mgr.moveEventPosition(s, eventsTo)
   if (carried) void mgr.abandonCarry(s)
   mgr.schedulePersist(s.ref)
   mgr.dropAuto(s, 'all', finalQueued)
@@ -128,6 +134,7 @@ export function cancelPending(mgr: PromptsCtx, sessionId: string, promptId: stri
   if (!s.pending.some((p) => p.id === promptId)) return undefined
   const [gone] = drop(mgr, s, (p) => p.id === promptId, 'cancelled')
   if (gone?.continues) void mgr.abandonCarry(s)
+  if (gone) mgr.moveEventPosition(s, eventsUpTo([gone]))
   mgr.schedulePersist(s.ref)
   // Cancelling the automatic "continue" is "do not resume this one by
   // yourself": the session-level hold goes with it (the account's stays).
@@ -152,7 +159,9 @@ export function dropAuto(mgr: PromptsCtx, s: Session, which: 'all' | 'limit' | '
   const atEnd = finalWithdrawn || !!w.final
   s.info.wake = undefined
   if (w.watch) s.info.watcher = withoutWatch(w)
+  const eventsTo = eventsUpTo(s.pending)
   drop(mgr, s, (p) => isWakeOrigin(p.origin), 'wake-withdrawn')
+  mgr.moveEventPosition(s, eventsTo)
   mgr.schedulePersist(s.ref)
   mgr.bus.emit('session.changed', { sessionId: s.info.id })
   if (atEnd)

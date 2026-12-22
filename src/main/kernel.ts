@@ -12,6 +12,7 @@ import {
   isSessionRole,
   roleIsManagerOwned,
   roleManagerName,
+  roleNoun,
   sessionRole,
   type RepoConfig,
   type Tree
@@ -43,6 +44,7 @@ import { createPiiMask, type PiiManager } from './pii'
 import { createLogger, dropSessionLog, sessionLogLine } from './log'
 import { createProactive, type ProactiveManager } from './proactive'
 import { createWatchers, type WatcherManager } from './watchers'
+import { createAgentEventLog, prMergedEvent, rpmHeldEvent, sessionFinishedEvent, type AgentEventLog, type EmitInput } from './agentEvents'
 import type { PollerClock } from './watchPoller'
 import { createRpm, type Rpm } from '../rpm/main'
 import { catchUpRun, catchUpState, type CatchUpDeps } from './catchUp'
@@ -100,6 +102,9 @@ export interface Kernel {
   /** Watchers: one long-lived session each, woken by its own wakeups
    *  (docs/requirements-watchers.md). */
   watchers: WatcherManager
+  /** The workspaces' event logs and topic registries
+   *  (docs/requirements-agent-events.md). */
+  events: AgentEventLog
   /** RPM — the review process manager (t3v2 §3): loaded with the sessions,
    *  before the scheduler's first pass. */
   rpm: Rpm
@@ -119,8 +124,7 @@ export interface Kernel {
   /** Delete a whole workspace: every task, clone and session goes with it. */
   deleteWorkspace(ws: string): Promise<void>
   /** Rename a task: stops its envs (a running container's bind mount is
-   *  pinned to the old directory), moves the directory, and best-effort
-   *  renames its branch in every clone. */
+   *  pinned to the old directory), moves the directory and preserves cloned branches. */
   renameTask(ws: string, task: string, newName: string): Promise<void>
   /** Repos in this task whose clone has uncommitted changes. */
   taskDirtyRepos(ws: string, task: string): Promise<string[]>
@@ -229,6 +233,15 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     detach: (id) => sessions.detach(id)
   })
 
+  // Agent events (docs/requirements-agent-events.md): every workspace's log and
+  // topic registry. Before the managers that read it; loaded at boot.
+  const agentEvents = createAgentEventLog({ bus })
+  /** A built-in event, at its notification site; a failure is logged, never thrown. */
+  const emitBuiltin = (ws: string, input: EmitInput | undefined): void => {
+    if (!input) return
+    agentEvents.emit(ws, input).catch((e: unknown) => log.error('internal.fail', { site: 'event-emit', ws, topic: input.topic, err: e }))
+  }
+
   // The AIM journal: written by the session manager through `SessionEvents.ledger`,
   // read by scripts/ledger.mjs. Before the manager, which is handed it.
   const ledger = createLedger()
@@ -264,6 +277,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // this session manager.
       proactiveFor: (ws, agent, sessionId) => proactive.hooksFor(ws, agent, sessionId),
       watcherFor: (ws, task, sessionId) => watchers.hooksFor(ws, task, sessionId),
+      // The topics a session's instructions describe: an orchestrator's
+      // subscriptions, a proactive run's `emits`.
+      eventTopicsFor: (ws, task) => {
+        const ids = watchers.configOf(ws, task)?.subscriptions ?? proactive.configOf(ws, task)?.emits ?? []
+        return ids.map((id) => agentEvents.topic(ws, id) ?? { id, label: id, description: '' })
+      },
       checkDraftTarget: assertDraftTarget,
       // Rewind checkpoints: host git snapshots of the session's clones
       // (checkpoints.ts) — the refs and clone paths stay out of the manager.
@@ -291,8 +310,14 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // `task.json` marker) before the draft's first persist can mkdir into it.
       // `createTask` validates the agent-supplied name; an existing task is
       // simply drafted into.
-      ensureTask: async (ws, task) => {
-        if (!store.taskExists(ws, task)) await store.createTask(ws, task)
+      ensureTask: async (ws, task, branch) => {
+        sessions.assertTaskWritable(ws, task)
+        // A watcher's or proactive agent's scope holds only its own sessions
+        // (docs/requirements-watchers.md §4, docs/requirements-agent-events.md §9).
+        if (watchers.isWatcher(ws, task)) throw new Error(`"${task}" is an orchestrator's scope — draft into another task`)
+        if (proactive.isAgent(ws, task)) throw new Error(`"${task}" is a proactive agent's scope — draft into another task`)
+        await store.ensureDraftTask(ws, task, branch)
+        if (branch !== undefined) bus.emit('tree.changed', undefined)
       },
       persist: (ws, task, records) => store.writeSessions(ws, task, records),
       saveAgentConfig: (agentId, cfg) => {
@@ -324,12 +349,16 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   const proactive = createProactive({
     bus,
     sessions,
-    stopContainer: (id) => containers.stop(id, 'idle')
+    stopContainer: (id) => containers.stop(id, 'idle'),
+    events: agentEvents,
+    listening: (ws, topics) => watchers.listening(ws, topics)
   })
 
   const watchers = createWatchers({
     bus,
     sessions,
+    events: agentEvents,
+    listenersChanged: (ws) => proactive.onListenersChanged(ws),
     stopContainer: (id) => containers.stop(id, 'idle'),
     poll: {
       exec: (sessionId, argv, cwd) => containers.spawnExec(sessionId, argv, cwd),
@@ -445,7 +474,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
         return info && { ws: info.workspace, title: info.title }
       }
     }),
-    notify: createNotifyPort(notifications),
+    notify: createNotifyPort(notifications, ({ sessionId, reason, text }) => {
+      const info = sessions.sessionInfo(sessionId)
+      if (info) emitBuiltin(info.workspace, rpmHeldEvent(info, reason, text))
+    }),
     store: createStorePort(),
     forge: createForgePort()
   })
@@ -488,7 +520,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     notify: createDpmNotifyPort(notifications, {
       fallback: (ws, task, repo) =>
         sessions.writers(ws, task, repo)[0] ??
-        sessions.listForTask(ws, task).find((s) => sessionRole(s) !== 'reviewer')?.id
+        sessions.listForTask(ws, task).find((s) => sessionRole(s) !== 'reviewer')?.id,
+      ended: ({ ws, task, repo, why, method, pr }) => {
+        if (why === 'merged') emitBuiltin(ws, prMergedEvent({ task, repo, method, pr }))
+      }
     }),
     store: createDpmStorePort()
   })
@@ -517,6 +552,16 @@ export function createKernel(options: KernelOptions = {}): Kernel {
   // Fresh plan numbers can lift a hold before its reset time (an early reset,
   // extra usage switched on) — or impose one; either way the queue re-decides.
   bus.on('usage.changed', () => sessions.schedule())
+  // A new event may make an orchestrator's event wake pending: the pass arms
+  // its 30 s (docs/requirements-agent-events.md §8.2).
+  bus.on('agent.event', () => sessions.schedule())
+  // `session.finished`, at its site: the executor's settled turn (§4).
+  bus.on('session.settled', ({ sessionId, ref, turn }) => {
+    const info = sessions.sessionInfo(sessionId)
+    if (!info) return
+    const subject = turn.outcome === 'changes' ? sessions.snapshot(sessionId)?.proposal?.commit?.subject : undefined
+    emitBuiltin(ref.workspace, sessionFinishedEvent({ ...info, role: sessionRole(info) }, turn, subject))
+  })
 
   // Idle auto-stop policy: a session's container is stopped after it has sat
   // idle for a grace period; any activity cancels the pending stop. `noteIdle`
@@ -639,6 +684,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     // Before the queue resumes: a run left queued by the previous app life is
     // no run of this one, and must not start with its tools closed.
     await proactive.load(t)
+    // The event logs before the watchers: a position above a log's head is
+    // clamped when they load (docs/requirements-agent-events.md §5).
+    await agentEvents.load(t.workspaces.map((w) => w.name)).catch((e: unknown) => log.error('internal.fail', { site: 'events-load', err: e }))
+    agentEvents.start()
     // Same reason: attended work waits for the user, the watcher's own wake
     // turns go on, and nothing drains before this has sorted them (§10).
     await watchers.load(t)
@@ -683,6 +732,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     pii,
     proactive,
     watchers,
+    events: agentEvents,
     rpm,
     resources,
     dpm,
@@ -695,6 +745,12 @@ export function createKernel(options: KernelOptions = {}): Kernel {
         for (const task of ws.tasks) task.sessions = sessions.listForTask(ws.name, task.name)
         ws.proactive = proactive.views(ws.name)
         ws.watchers = watchers.views(ws.name)
+        for (const scope of [...ws.proactive, ...ws.watchers]) {
+          const marker = await store.getTask(ws.name, scope.name)
+          scope.branch = marker.branch ?? scope.name
+          scope.branchExplicit = marker.branch !== undefined
+          scope.branchLocked = (await store.taskClones(ws.name, scope.name)).length > 0
+        }
       }
       return t
     },
@@ -735,6 +791,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
           sessions.dropWorkspaceSessions(ws)
           proactive.dropWorkspace(ws)
           watchers.dropWorkspace(ws)
+          agentEvents.dropWorkspace(ws)
           await store.removeWorkspaceDir(ws)
         } finally {
           dpm.forget(ws)
@@ -753,15 +810,9 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       try {
         // Up front, before any container is stopped for a rename that cannot happen.
         store.validateNewTaskName(ws, newName, task)
-        // An open delivery names the scope in its journal, its queue item and
-        // its PR's branch (docs/requirements-delivery.md T12).
+        // An open delivery names the scope in its journal and queue item (T12).
         const delivering = dpm.renameRefusal(ws, task)
         if (delivering) throw new Error(delivering)
-        // A case-only rename would find its own branch on a case-insensitive filesystem.
-        const clashes =
-          newName.toLowerCase() === task.toLowerCase() ? [] : await changes.taskBranchClashes(ws, task, newName)
-        if (clashes.length)
-          throw new Error(`branch "${newName}" already exists in ${clashes.join(', ')} — pick another scope name`)
         await terminals.withScopeBlocked(ws, task, async () => {
           await containers.stopTask(ws, task)
           // Decided again with DPM held still: a turn the stop ended, or one
@@ -778,7 +829,6 @@ export function createKernel(options: KernelOptions = {}): Kernel {
           dpm.forget(ws, task)
           dpm.forget(ws, newName)
           terminals.renameScope(ws, task, newName)
-          await changes.renameTaskBranches(ws, newName, task)
           sessions.renameTask(ws, task, newName)
           if (isAgent) await proactive.onAgentRenamed(ws, task, newName)
           else proactive.onScopeRenamed(ws, task, newName)
@@ -808,7 +858,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       // §4, t3v2 §6.4): no edit makes a session one, or turns one into something else.
       if (patch.role !== undefined) {
         const owned = roleIsManagerOwned(patch.role) ? patch.role : info && roleIsManagerOwned(sessionRole(info)) ? sessionRole(info) : undefined
-        if (owned) throw new Error(`a ${owned} is created only by ${roleManagerName(owned)}, and keeps its role`)
+        if (owned) throw new Error(`${roleNoun(owned)} is created only by ${roleManagerName(owned)}, and keeps its role`)
       }
       if (info) await assertDraftTarget(info.workspace, patch.repos ?? [], patch.env, patch.agent)
       // Names become directories under the session's scratch dir, so the shape

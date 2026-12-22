@@ -32,7 +32,8 @@ const optionView: AgentOptionView = {
 // `[claudeai-mcp] Missing user:mcp_servers scope`. A CLAUDE_CODE_OAUTH_TOKEN
 // credential takes its scopes from CLAUDE_CODE_OAUTH_SCOPES (space-separated)
 // and defaults to `user:inference` alone, so the token's real grant has to be
-// declared beside it (main.ts `launchEnv`).
+// declared beside it (main.ts `launchEnv`). Rechecked at 0.117.1 (SDK 0.3.341):
+// the same log line and variable are in its binary.
 
 /** The scope the CLI's connector loader checks for. */
 export const CONNECTORS_SCOPE = 'user:mcp_servers'

@@ -8,9 +8,12 @@
 import { USER, proactiveActor, proactiveCause } from '../shared/aim/cause'
 import type { StartBy } from '../shared/aim/types'
 import { defaultEnvName, type EnvRef, type SessionInfo, type Tree } from '../shared/types'
+import { EVENT_LIMITS, sanitizeTopicIds } from '../shared/agentEvents'
 import {
+  PROACTIVE_BOUNDS,
   PROACTIVE_DEFAULTS,
   PROACTIVE_RUNS_KEPT,
+  quietRunsText,
   isPendingScope,
   nextRunDue,
   normalizeRefs,
@@ -24,6 +27,7 @@ import {
   type ProactiveState
 } from '../shared/proactive'
 import type { Bus } from './bus'
+import { emittable, type AgentEventLog } from './agentEvents'
 import type { ProactiveHooks, ProposeScopeInput } from './mcp/gurtServer'
 import type { DraftInheritance, PreparedDraft, SessionManager } from './sessions'
 import * as store from './store'
@@ -48,11 +52,20 @@ export interface ProactiveDeps {
   sessions: SessionManager
   /** Stop a finished run's container — nothing will prompt it again. */
   stopContainer: (sessionId: string) => Promise<void>
+  /** The workspace's event log (docs/requirements-agent-events.md §6): where
+   *  `emit_event` publishes, and the registry `emits` is checked against.
+   *  Absent: no agent may declare `emits`. */
+  events?: Pick<AgentEventLog, 'emit' | 'topic'>
+  /** Does an active, unpaused orchestrator subscribe to one of `topics`
+   *  (`onlyWhenSubscribed`, §7)? Absent: nobody does. */
+  listening?: (ws: string, topics: readonly string[]) => boolean
 }
 
 interface ActiveRun {
   id: string
   finished: boolean
+  /** `emit_event` calls (≤ 20 per run, duplicates included). */
+  emitCalls: number
 }
 
 interface Agent {
@@ -75,6 +88,8 @@ export interface ProactiveManager {
   tick(): void
   views(ws: string): ProactiveAgentView[]
   isAgent(ws: string, task: string): boolean
+  /** An agent's settings, if `task` is one. */
+  configOf(ws: string, task: string): ProactiveConfig | undefined
   create(ws: string, name: string): Promise<void>
   /** A new agent with the same schedule, limits and template (instructions,
    *  agent, env, repos…), switched off and with no runs. Returns its name. */
@@ -87,6 +102,10 @@ export interface ProactiveManager {
    *  raised scope frees its refs — a later run may raise them again. */
   onScopeDeleted(ws: string, task: string): Promise<void>
   onScopeRenamed(ws: string, task: string, newName: string): void
+  /** Who listens changed in `ws` (an orchestrator started, resumed, paused,
+   *  stopped, or changed its subscriptions): an `onlyWhenSubscribed` agent
+   *  whose last slot was skipped for nobody listening runs it now. */
+  onListenersChanged(ws: string): void
   /** Reserve an agent for a rename, synchronously: refused mid-run (its run's
    *  tools are bound to the old name), and until {@link releaseRename} no run
    *  of it starts, by schedule or by hand. */
@@ -180,7 +199,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     const startedAt = now()
     const title = `run ${startedAt.slice(0, 16).replace('T', ' ')}`
     const info = sessions.spawnRun(t.id, title, by)
-    a.active = { id: info.id, finished: false }
+    a.active = { id: info.id, finished: false, emitCalls: 0 }
     a.state.lastRunAt = startedAt
     a.state.runs.unshift({ id: info.id, startedAt, outcome: 'running', proposed: [], attached: [] })
     a.state.runs.length = Math.min(a.state.runs.length, PROACTIVE_RUNS_KEPT)
@@ -200,6 +219,25 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       rec.endedAt = now()
       if (error) rec.error = error
     }
+    // A producer's quiet run — finished, and emitted, raised and attached
+    // nothing — folds into one entry; its session goes at once, outside
+    // `keepRuns`, and it never notifies (agent events §7).
+    if (rec && outcome === 'finished' && a.config.emits?.length && !rec.emitted && !rec.proposed.length && !rec.attached.length) {
+      foldQuiet(a, rec)
+      persistLater(a)
+      log.info('proactive.run.end', { ws: a.ws, agent: a.name, s: active.id, outcome, quiet: true })
+      deps.stopContainer(active.id).catch((e: unknown) => log.error('internal.fail', { site: 'proactive-stop', s: active.id, err: e }))
+      // After the turn's own bookkeeping: this runs inside its end.
+      setTimeout(() => {
+        try {
+          if (sessions.sessionInfo(active.id)) sessions.deleteSession(active.id)
+        } catch (e) {
+          log.error('internal.fail', { site: 'proactive-quiet-delete', s: active.id, err: e })
+        }
+      }, 0).unref?.()
+      bus.emit('tree.changed', undefined)
+      return
+    }
     persistLater(a)
     log.info('proactive.run.end', { ws: a.ws, agent: a.name, s: active.id, outcome })
     const info = sessions.sessionInfo(active.id)
@@ -213,6 +251,22 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     }
     collectRuns(a)
     bus.emit('tree.changed', undefined)
+  }
+
+  /** Fold a quiet run into the quiet entry right below it, or make it one. */
+  function foldQuiet(a: Agent, rec: ProactiveRun): void {
+    const i = a.state.runs.indexOf(rec)
+    const below = i >= 0 ? a.state.runs[i + 1] : undefined
+    const at = rec.endedAt ?? now()
+    if (below?.quiet && i === 0) {
+      a.state.runs.splice(i, 1)
+      below.quiet = { runs: below.quiet.runs + 1, since: below.quiet.since }
+      below.endedAt = at
+      below.summary = quietRunsText(below.quiet, Date.now())
+      return
+    }
+    rec.quiet = { runs: 1, since: rec.startedAt }
+    rec.summary = quietRunsText(rec.quiet, Date.now())
   }
 
   /** Keep the newest `keepRuns` finished run sessions; the history keeps the
@@ -250,13 +304,15 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
    *  template that cannot start. It still counts as the slot's run, so the
    *  next attempt is a whole interval away rather than the next tick. Skips in
    *  a row fold into one entry, so a full inbox does not wash the history out. */
-  function recordSlot(a: Agent, outcome: 'skipped' | 'failed', text: string): void {
+  function recordSlot(a: Agent, outcome: 'skipped' | 'failed', text: string, skip?: 'full' | 'unheard'): void {
     const at = now()
     a.state.lastRunAt = at
     const last = a.state.runs[0]
     if (outcome === 'skipped' && last?.outcome === 'skipped') {
       last.endedAt = at
       last.summary = text
+      if (skip) last.skip = skip
+      else delete last.skip
     } else {
       a.state.runs.unshift({
         id: `${outcome}-${Date.now()}`,
@@ -265,7 +321,8 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
         outcome,
         proposed: [],
         attached: [],
-        ...(outcome === 'skipped' ? { summary: text } : { error: text })
+        ...(outcome === 'skipped' ? { summary: text } : { error: text }),
+        ...(skip ? { skip } : {})
       })
       a.state.runs.length = Math.min(a.state.runs.length, PROACTIVE_RUNS_KEPT)
     }
@@ -292,11 +349,17 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       }
       if (renaming.has(key(a.ws, a.name))) continue
       if (!a.config.enabled || t < nextRunDue(a.config, a.state)) continue
+      // A producer that only matters to a listener does not run for nobody (§7).
+      if (a.config.onlyWhenSubscribed && !(a.config.emits?.length && deps.listening?.(a.ws, a.config.emits))) {
+        recordSlot(a, 'skipped', 'nobody listens', 'unheard')
+        continue
+      }
       // A run could raise nothing while the user's inbox from this agent is
-      // full: no session is started for it.
+      // full: no session is started for it. An event producer still runs: its
+      // events are not scopes (agent events §6); `propose_scope` still refuses.
       const waiting = pendingCount(a)
-      if (waiting >= a.config.maxPendingScopes) {
-        recordSlot(a, 'skipped', `${waiting} scopes waiting for you`)
+      if (waiting >= a.config.maxPendingScopes && !a.config.emits?.length) {
+        recordSlot(a, 'skipped', `${waiting} scopes waiting for you`, 'full')
         continue
       }
       try {
@@ -412,6 +475,33 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
           return { scope: input.scope, attached: fresh, noted: !!input.note }
         }),
 
+      ...(agents.get(key(ws, name))?.config.emits?.length
+        ? {
+            emitEvent: async (input: { topic: string; text: string; refs?: string[] | undefined }) => {
+              const a = agentOf(ws, name)
+              const active = activeFor(a, sessionId)
+              if (!a.config.emits?.includes(input.topic))
+                throw new Error(`you do not emit to "${input.topic}" — yours: ${(a.config.emits ?? []).join(', ')}`)
+              if (!deps.events) throw new Error('events are not available right now')
+              if (active.emitCalls >= EVENT_LIMITS.perRun)
+                throw new Error(`at most ${EVENT_LIMITS.perRun} events per run — finish the run; the next one continues from your cursor`)
+              active.emitCalls++
+              const r = await deps.events.emit(ws, {
+                topic: input.topic,
+                from: { kind: 'proactive', agent: a.name, run: active.id },
+                text: input.text,
+                refs: input.refs
+              })
+              if ('id' in r) {
+                const rec = runRecord(a, active.id)
+                if (rec) rec.emitted = (rec.emitted ?? 0) + 1
+                persistLater(a)
+              }
+              return r
+            }
+          }
+        : {}),
+
       finishRun: (input) =>
         locked(ws, async () => {
           const a = agentOf(ws, name)
@@ -455,8 +545,13 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       const origin = origins.get(key(ws, bound))
       // A scope whose drafts never landed (the app died between the scope and
       // its sessions) is finished here instead of answered empty.
-      if (!existing.length && origin?.agent === a.name) {
-        const prepared = await prepare()
+      const prepared = !existing.length && origin?.agent === a.name ? await prepare() : undefined
+      if (input.branch !== undefined) {
+        sessions.assertTaskWritable(ws, bound)
+        await store.setTaskBranch(ws, bound, input.branch)
+        if (!prepared) bus.emit('tree.changed', undefined)
+      }
+      if (prepared) {
         const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, bound, p, inherit))
         if (a.config.autoRun) autoRun(a, bound, drafted.map((d) => d.id))
         bus.emit('tree.changed', undefined)
@@ -481,14 +576,18 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     const taken = (n: string): boolean => {
       if (store.taskExists(ws, n) || agents.has(key(ws, n))) return true
       try {
-        store.validateNewTaskName(ws, n)
+        if (input.branch !== undefined) store.validateScopeIdentity(ws, n)
+        else store.validateNewTaskName(ws, n)
         return false
       } catch {
         return true // a reserved name ("skills", "repos", "main", …) or a branch clash
       }
     }
     let scope = base
-    for (let i = 2; taken(scope); i++) scope = `${base}-${i}`
+    for (let i = 2; taken(scope); i++) {
+      if (i > 1000) throw new Error('Cannot find a free scope name. Try another title.')
+      scope = `${base}-${i}`
+    }
     const origin: ProactiveOrigin = {
       agent: a.name,
       run: active.id,
@@ -499,7 +598,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       ...(a.config.label ? { label: a.config.label } : {})
     }
     // One write: the scope exists exactly when its refs are bound.
-    await store.createTask(ws, scope, { origin })
+    await store.createTask(ws, scope, { origin, ...(input.branch !== undefined && { branch: input.branch }) })
     indexOrigin(ws, scope, origin)
     const drafted = prepared.map((p) => sessions.createPreparedDraft(ws, scope, p, inherit))
     if (a.config.autoRun) autoRun(a, scope, drafted.map((d) => d.id))
@@ -508,6 +607,21 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     log.info('proactive.scope', { ws, agent: a.name, scope, s: active.id, sessions: drafted.length })
     bus.emit('tree.changed', undefined)
     return { scope, created: true, sessions: drafted.map((d) => ({ id: d.id, title: d.title })) }
+  }
+
+  /** `emits` from outside: registry topics of this workspace, never a
+   *  built-in (gurt's own; `from` is the host's). */
+  function checkEmits(ws: string, raw: unknown): void {
+    if (!Array.isArray(raw)) throw new Error('emits is a list of event topic ids')
+    if (raw.length > EVENT_LIMITS.emits) throw new Error(`at most ${EVENT_LIMITS.emits} topics`)
+    const ids = sanitizeTopicIds(raw, EVENT_LIMITS.emits)
+    const bad = raw.filter((v) => typeof v !== 'string' || !ids.includes(v.trim()))
+    if (bad.length) throw new Error(`not a topic id: ${bad.map((b) => JSON.stringify(b)).join(', ')}`)
+    const builtin = ids.filter((id) => !emittable(id))
+    if (builtin.length) throw new Error(`${builtin.join(', ')}: gurt's own topics — only gurt emits to them`)
+    if (ids.length && !deps.events) throw new Error('events are not available')
+    const unknown = ids.filter((id) => !deps.events?.topic(ws, id))
+    if (unknown.length) throw new Error(`no event topic ${unknown.map((u) => `"${u}"`).join(', ')} in "${ws}" — add it in Settings → Events first`)
   }
 
   // --- the user's side ----------------------------------------------------
@@ -570,6 +684,8 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     },
 
     isAgent: (ws, task) => agents.has(key(ws, task)),
+
+    configOf: (ws, task) => agents.get(key(ws, task))?.config,
 
     create: (ws, name) =>
       locked(ws, async () => {
@@ -651,6 +767,9 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
     update: (ws, name, patch) =>
       locked(ws, async () => {
         const a = agentOf(ws, name)
+        if (patch.everyMinutes !== undefined && !(patch.everyMinutes >= PROACTIVE_BOUNDS.everyMinutes[0]))
+          throw new Error(`runs are at least ${PROACTIVE_BOUNDS.everyMinutes[0]} minutes apart`)
+        if (patch.emits !== undefined) checkEmits(ws, patch.emits)
         // The template id is the manager's, never the caller's.
         const { templateId: _ignored, ...rest } = patch
         const next = sanitizeProactiveConfig({ ...a.config, ...rest }, a.config)
@@ -662,6 +781,7 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
         // The scopes it raised carry its label: they follow it.
         if (labelChanged)
           await rewriteOrigins(a, ({ label: _old, ...o }) => ({ ...o, ...(next.label ? { label: next.label } : {}) }))
+        if (patch.emits !== undefined && !patch.emits.length) delete a.config.emits
         bus.emit('tree.changed', undefined)
         // A shorter interval or a fresh enable may have made a run due now.
         tick()
@@ -697,6 +817,22 @@ export function createProactive(deps: ProactiveDeps): ProactiveManager {
       if (!origin) return
       origins.delete(key(ws, task))
       indexOrigin(ws, newName, origin)
+    },
+
+    onListenersChanged(ws) {
+      for (const a of agents.values()) {
+        if (a.ws !== ws || a.active || !a.config.enabled || !a.config.onlyWhenSubscribed) continue
+        const last = a.state.runs[0]
+        if (last?.outcome !== 'skipped' || last.skip !== 'unheard') continue
+        if (!a.config.emits?.length || !deps.listening?.(ws, a.config.emits)) continue
+        if (renaming.has(key(ws, a.name))) continue
+        // The slot nobody listened to runs now.
+        try {
+          startRun(a, { actor: proactiveActor(a.ws, a.name), cause: proactiveCause(a.ws, a.name) })
+        } catch (e) {
+          recordSlot(a, 'failed', e instanceof Error ? e.message : String(e))
+        }
+      }
     },
 
     reserveRename(ws, name) {

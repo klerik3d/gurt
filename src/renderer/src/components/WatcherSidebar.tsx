@@ -30,7 +30,7 @@ function watcherDot(w: WatcherView, now: number): { phrase: WatcherPhrase; tone:
   return { phrase, tone: WATCHER_TONE[phrase.tone], pulse: phrase.status === 'working', hollow: phrase.tone === 'hollow' }
 }
 
-/** Left sidebar of the Watchers mode: the workspace's watchers, newest first,
+/** Left sidebar of the Watchers mode (shown as Orchestrators): the workspace's watchers, newest first,
  *  one row each — status dot and phrase, name, label. No nested rows: there
  *  are no runs (§12). */
 export function WatcherSidebar({
@@ -88,8 +88,8 @@ export function WatcherSidebar({
   }
   const del = async (name: string): Promise<void> => {
     if (!ws) return
-    const ok = await confirmDialog(`Delete the watcher "${name}"? Its conversation and container go with it.`, {
-      title: 'Delete watcher',
+    const ok = await confirmDialog(`Delete the orchestrator "${name}"? Its conversation and container go with it.`, {
+      title: 'Delete orchestrator',
       confirmText: 'Delete',
       danger: true
     })
@@ -101,14 +101,14 @@ export function WatcherSidebar({
     <aside className="sidebar" style={{ width }}>
       <div className="sb-head">
         <div className="sb-ws">
-          <span className="sb-ws-name">Watchers</span>
+          <span className="sb-ws-name">Orchestrators</span>
         </div>
         <span className="spacer" />
-        <button className="icon-sq" title="New watcher" aria-label="New watcher" onClick={onNew}>
+        <button className="icon-sq" title="New orchestrator" aria-label="New orchestrator" onClick={onNew}>
           <Icon name="plus" size={14} />
         </button>
       </div>
-      <div className="sb-tree" role="tree" aria-label="Watchers">
+      <div className="sb-tree" role="tree" aria-label="Orchestrators">
         {watchers.map((w) => {
           const dot = watcherDot(w, now)
           const active = w.session?.watcher && !w.session.watcher.end
@@ -134,7 +134,7 @@ export function WatcherSidebar({
                 <Dot tone={dot.tone} pulse={dot.pulse} hollow={dot.hollow} />
                 {renaming?.name === w.name ? (
                   <RenameInput
-                    ariaLabel="Watcher name"
+                    ariaLabel="Orchestrator name"
                     value={renaming.draft}
                     error={rename.error}
                     onChange={(draft) => setRenaming({ name: w.name, draft })}
@@ -153,7 +153,7 @@ export function WatcherSidebar({
         })}
         {tree && !watchers.length && (
           <div className="sb-empty pa-empty" style={{ '--level': 1 } as CSSProperties}>
-            No watchers yet. A watcher is one long-lived session that monitors an outside process —
+            No orchestrators yet. An orchestrator is one long-lived session that monitors an outside process —
             a release, a CI run — and calls you when it needs you. “+” to add one.
           </div>
         )}

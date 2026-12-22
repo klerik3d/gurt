@@ -85,9 +85,9 @@ export const ROLE_INFO: Record<SessionRole, { label: string; hint: string; icon:
     icon: 'history'
   },
   watcher: {
-    label: 'watcher',
-    hint: 'A watcher: one long-lived session that monitors an outside process, wakes itself with wake_me and calls you when something needs you — repos read-only, only its manager creates it',
-    icon: 'history'
+    label: 'orchestrator',
+    hint: 'An orchestrator: one long-lived session that monitors an outside process, wakes itself with wake_me and calls you when something needs you — repos read-only, only its manager creates it',
+    icon: 'hub'
   },
   reviewer: {
     label: 'reviewer',
@@ -124,7 +124,7 @@ export const REPO_MODE_INFO: Record<RepoMode, { label: string; locked: boolean; 
 export function RoleTag({ role }: { role: SessionRole }): JSX.Element {
   const info = ROLE_INFO[role]
   return (
-    <span className="tag tag-ico" title={`${role} session — ${info.hint}`}>
+    <span className="tag tag-ico" title={`${info.label} session — ${info.hint}`}>
       <Icon name={info.icon} size={10} />
       {info.label}
     </span>
@@ -271,8 +271,7 @@ const MARK_NAMES_SHOWN = 2
 
 /** The same pair unpilled, for the header pills and the footer — the chip around
  *  them already carries the frame, and both lay their children out with a gap.
- *  `task`, when given alongside `repos`, appends the task's branch name — every
- *  clone's task branch is named `<task>` (see `branchFor` in changes.ts).
+ *  Show the effective branch alongside the repositories.
  *  More than one repo shows a branch mark per repo, up to `MARK_NAMES_SHOWN` —
  *  the rest become "+N", with the whole list in the tooltip. `session`, when
  *  given, adds each repo's mount mode: a pen for `write`, a lock for
@@ -281,12 +280,12 @@ const MARK_NAMES_SHOWN = 2
 export function EnvRepoMarks({
   env,
   repos,
-  task,
+  branch,
   session
 }: {
   env: string
   repos?: string[]
-  task?: string
+  branch?: string | undefined
   session?: Pick<SessionInfo, 'role' | 'repos' | 'repoModes'>
 }): JSX.Element {
   const list = repos ?? []
@@ -314,7 +313,7 @@ export function EnvRepoMarks({
           {rest > 0 && <span className="dim">+{rest}</span>}
         </span>
       )}
-      {list.length > 0 && task && <span className="dim">{task}</span>}
+      {list.length > 0 && branch && <span className="dim">{branch}</span>}
     </>
   )
 }

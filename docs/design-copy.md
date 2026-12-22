@@ -36,8 +36,8 @@ Rules:
   several sentences ends every sentence with one, including the last. `…` (an action that asks more) and
   `?` are part of the words and stay.
 - **One action, one wording.**
-  - The tooltip of an icon button uses the same words as the dialog it opens. For example, `Delete watcher`
-    on the icon and `Delete watcher` as the confirm title, not `delete this watcher`.
+  - The tooltip of an icon button uses the same words as the dialog it opens. For example, `Delete orchestrator`
+    on the icon and `Delete orchestrator` as the confirm title, not `delete this orchestrator`.
   - `aria-label` uses the title's words. It may name the object (`Close ${path}`, `Move ${q.item} up`). The
     title may add the shortcut (`Close · ⌘W`).
   - A toggle with `aria-pressed` names its "on" state in `aria-label` (`Overlay usage and time bars`).
@@ -49,8 +49,8 @@ Rules:
   `sb-empty`, `tp-empty`, `tp-dashed`, `menu-empty`, `cmp-menu-empty`, `pane-note`, `diff-files-empty`,
   `archive-empty`, `terminal-empty` and `dash-col-empty` texts, `PickerField`'s `emptyText` and its
   fallbacks, and the main-pane `.placeholder-text` hints (`Select a session on the left, or press ⌘K to
-  get started`). A note with several sentences ends each one with a full stop (`No watchers yet. A
-  watcher is … “+” to add one.`). A note that starts with a value (`` `${id} · loading…` ``) takes its first
+  get started`). A note with several sentences ends each one with a full stop (`No orchestrators yet. An
+  orchestrator is … “+” to add one.`). A note that starts with a value (`` `${id} · loading…` ``) takes its first
   letter from the data, like any other text.
 - **Not covered:**
   - Status words of the one status grammar stay lowercase. That is `SESSION_DOT`/`FLOW_DOT`/`CONTAINER_DOT`

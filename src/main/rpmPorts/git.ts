@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { GitPort } from '../../rpm/main'
 import type { FileChange, RepoTree } from '../../rpm/core'
 import { isolated, readRef, safeBranchName, snapshotTree } from '../git/isolated'
-import { cloneDir } from '../store'
+import { branchFor, cloneDir } from '../store'
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
@@ -43,6 +43,7 @@ function parseNameStatus(out: string): FileChange[] {
 
 export function createGitPort(): GitPort {
   return {
+    branchFor,
     async trees(ws, task, repos): Promise<RepoTree[]> {
       const names = [...new Set(repos)].sort()
       return Promise.all(
@@ -84,6 +85,16 @@ export function createGitPort(): GitPort {
         let code: number | null = null
         await g(['merge-base', '--is-ancestor', commit, head.sha], { okCodes: [0, 1], workTree: false, exitCode: (c) => (code = c) })
         return code === 0
+      })
+    },
+
+    async parentOf(ws, task, repo, commit) {
+      if (!SHA.test(commit)) return undefined
+      return isolated(cloneDir(ws, task, repo), async ({ git: g }) => {
+        const type = (await g(['cat-file', '-t', commit], { okCodes: [0, 1, 128], workTree: false })).trim()
+        if (type !== 'commit') return undefined
+        const [, parent] = (await g(['rev-list', '--parents', '-n', '1', commit], { workTree: false })).trim().split(/\s+/)
+        return parent ?? ''
       })
     },
 

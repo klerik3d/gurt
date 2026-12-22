@@ -119,6 +119,15 @@ const figuresOf = (w: CheckWait): string =>
 
 const waitKey = (w: CheckWait): string => `${w.position}/${w.queued}/${w.short}/${w.holders.map((h) => h.label).join('|')}`
 
+/** The turn that closed a run: its last turn, or its start's. A review entry's start has no turn: with no
+ *  turn after it either, the run gives none, and the task is read from the start (its first message never
+ *  became a user turn, requirements-rpm-review-entry §4.1). */
+function runEnd(entries: readonly Entry[]): string | undefined {
+  let id: string | undefined
+  for (const e of entries) if ((e.kind === 'turn' || e.kind === 'start') && e.turnId !== undefined) id = e.turnId
+  return id
+}
+
 export class Engine {
   /** The running check per executor: its step key and how to stop it. */
   private checks = new Map<string, { key: string; stop(): Promise<{ ok: boolean; detail?: string }> }>()
@@ -296,16 +305,16 @@ export class Engine {
 
   /**
    * Run (catch-up): open the run that turn would have opened — the same `start`, the same steps after it. It
-   * reviews from the first turn after the previous run (or from the session's first turn): every change nobody
-   * has reviewed, as the reviewer's task is every message typed since. Throws when there is nothing to catch up.
+   * reviews from the first turn after the last run with a mark (or from the session's first turn): every change
+   * nobody has reviewed (`reviewFrom`), as the reviewer's task is every message typed since the previous run.
+   * Throws when there is nothing to catch up.
    */
   catchUp(executor: string): Promise<void> {
     return this.journals.serial(executor, async () => {
       const t = this.catchUpTurn(executor)
       const f = this.ports.sessions.info(executor)
       if (!t || !f) throw new Error('Nothing to review: no change of this session is waiting for a review.')
-      const after = this.prevRunEnd(executor, Number.POSITIVE_INFINITY)
-      await this.startRun(executor, f, t, this.ports.sessions.firstCheckpointAfter?.(executor, after))
+      await this.startRun(executor, f, t, true)
     })
   }
 
@@ -631,6 +640,7 @@ export class Engine {
       sessionId: executor,
       kind: 'called',
       text: calledText(before, why, yours.length),
+      reason: why,
       // A hold opens on what it holds: the findings for the executor (requirements-rpm-review-entry §9.2).
       open: why === 'review-held' ? { filter: 'executor' } : { filter: 'you', ...(yours.length === 1 && yours[0] && { finding: yours[0].id }) }
     })
@@ -958,9 +968,10 @@ export class Engine {
     const withStep = fold(rec.entries.slice(0, i + 1))
     // The first RPM executor step of a review-entry run carries the goal (§7.2): the fold before the step
     // says whether one went out already, so a re-send after a restart carries it too.
+    const facts = this.ports.sessions.info(executor)
     const brief: Brief | undefined =
       before.goal !== undefined && !before.briefed
-        ? { goal: before.goal, base: before.base, branch: this.ports.sessions.info(executor)?.task ?? '' }
+        ? { goal: before.goal, base: before.base, branch: facts ? this.ports.git.branchFor(facts.ws, facts.task) : '' }
         : undefined
     let text: string
     let line
@@ -1049,16 +1060,21 @@ export class Engine {
     return ran ? { ran } : {}
   }
 
-  /** §6.1: open a run on an executor turn with changes. `from`: where a catch-up run reviews from (`catchUp`),
-   *  before the turn's own checkpoint. */
-  private async startRun(executor: string, f: SessionFacts, t: SettledTurn, from?: { repo: string; commit: string }[]): Promise<void> {
+  /** §6.1: open a run on an executor turn with changes. Each repo's base: DPM's override; else where the
+   *  session's unreviewed work begins (`reviewFrom`); else the previous mark's HEAD; else HEAD now. */
+  private async startRun(executor: string, f: SessionFacts, t: SettledTurn, catchUp = false): Promise<void> {
     const repos = f.writeRepos
     if (!repos.length) return // TODO(rpm): an executor without write repos has nothing to review.
-    const cp = [...(from ?? []), ...(this.ports.sessions.checkpointBefore(executor, t.turnId) ?? [])]
+    const own = this.ports.sessions.checkpointBefore(executor, t.turnId) ?? []
+    const first = this.ports.sessions.firstCheckpointAfter?.(executor, this.markedEnd(executor)) ?? []
     // DPM's fix after a conflict (requirements-delivery.md §5.4): the run reviews the whole PR diff, from `onto`.
     const override = t.key ? this.journals.override(executor, t.key) : undefined
     const prevMark = [...this.journals.runs(executor)].reverse().flatMap((r) => r.entries.filter((x): x is EntryOf<'mark'> => x.kind === 'mark'))[0]?.mark
     let trees: RepoTree[] | undefined
+    const head = async (repo: string): Promise<string> => {
+      trees ??= await this.ports.git.trees(f.ws, f.task, repos)
+      return trees.find((x) => x.repo === repo)?.head ?? ''
+    }
     const base: StartFields['base'] = []
     for (const repo of repos) {
       // DPM's base override wins (requirements-delivery.md §5.4); no BaseFrom names it, so `from` is left out.
@@ -1067,7 +1083,7 @@ export class Engine {
         base.push({ repo, commit: overridden })
         continue
       }
-      const checkpoint = cp.find((c) => c.repo === repo)?.commit
+      const checkpoint = await this.reviewFrom(f, repo, own.find((c) => c.repo === repo)?.commit, first.find((c) => c.repo === repo)?.commit, head, catchUp)
       if (checkpoint) {
         base.push({ repo, commit: checkpoint, from: 'checkpoint' })
         continue
@@ -1078,9 +1094,8 @@ export class Engine {
         base.push({ repo, commit: marked, from: 'mark' })
         continue
       }
-      trees ??= await this.ports.git.trees(f.ws, f.task, repos)
       // TODO(rpm): an unborn repo has no HEAD; its diff will fail and the review with it.
-      base.push({ repo, commit: trees.find((x) => x.repo === repo)?.head ?? '', from: 'head' })
+      base.push({ repo, commit: await head(repo), from: 'head' })
     }
     await this.journals.startRun(executor, { turnId: t.turnId, origin: 'turn', base, config: this.journals.config(executor) })
     this.ports.sessions.hold(executor)
@@ -1090,12 +1105,45 @@ export class Engine {
   /** The turn that closed the previous run (§6.1): the reviewer's task is what was typed after it. */
   private prevRunEnd(executor: string, n: number): string | undefined {
     const prev = this.journals.runs(executor).filter((r) => r.n < n).at(-1)
-    if (!prev) return undefined
-    let id: string | undefined
-    // A review entry's start has no turn: with no turn after it either, the previous run gives none, and
-    // the task is read from the start (its first message never became a user turn, §4.1).
-    for (const e of prev.entries) if ((e.kind === 'turn' || e.kind === 'start') && e.turnId !== undefined) id = e.turnId
-    return id
+    return prev && runEnd(prev.entries)
+  }
+
+  /** Another executor of the scope writes `repo` (drafts have not run): its changes share the clone. */
+  private otherWriters(f: SessionFacts, repo: string): boolean {
+    return this.ports.sessions.list().some((id) => {
+      const o = id === f.id ? undefined : this.ports.sessions.info(id)
+      return o?.role === 'executor' && o.state !== 'draft' && o.ws === f.ws && o.task === f.task && o.writeRepos.includes(repo)
+    })
+  }
+
+  /** The turn that closed the last run with a mark: the session's work up to it is reviewed. */
+  private markedEnd(executor: string): string | undefined {
+    const last = this.journals.runs(executor).filter((r) => r.entries.some((e) => e.kind === 'mark')).at(-1)
+    return last && runEnd(last.entries)
+  }
+
+  /**
+   * Where a turn-entry run reviews one repo from (requirements-delivery.md §17): the checkpoint before the
+   * session's first turn after its last mark (`first`), so the changes of turns that opened no run — they did
+   * not report `changes`, or the review was off — are reviewed too, and the mark covers every change of the
+   * session since the last one. A live turn's run only while the session is the repo's one writer in its
+   * scope: another executor's change between the two would land in this mark, under this session's settings,
+   * not its own (review F1); Run (`catchUp`) reaches back as it did before. Not past a commit made since (a
+   * delivery, an adopted or hand commit, an update from the default branch): `first` counts only when it was
+   * taken on the same HEAD as the turn's own checkpoint (`own`; HEAD now, when the turn has none). Else `own`.
+   */
+  private async reviewFrom(
+    f: SessionFacts, repo: string, own: string | undefined, first: string | undefined, head: (repo: string) => Promise<string>, catchUp: boolean
+  ): Promise<string | undefined> {
+    if (!first || first === own) return own
+    if (!catchUp && this.otherWriters(f, repo)) return own
+    const parentOf = this.ports.git.parentOf?.bind(this.ports.git)
+    if (!parentOf) return first // a port that cannot tell trusts the session's turns
+    const [a, b] = await Promise.all([
+      parentOf(f.ws, f.task, repo, first).catch(() => undefined),
+      own ? parentOf(f.ws, f.task, repo, own).catch(() => undefined) : head(repo)
+    ])
+    return a !== undefined && a === b ? first : own
   }
 
   /** The goal of the latest review entry among the runs before run n (requirements-rpm-review-entry §7.1). */
@@ -1144,7 +1192,7 @@ export class Engine {
         const read = this.ports.forge ? await this.ports.forge.readPr(f.ws, f.task, input, repos) : { error: 'Reading pull requests is not available here.' }
         if ('error' in read) return refuse(`The pull request "${input}" cannot be reviewed: ${read.error}`)
         pr = read
-        const why = prProblem(pr, f)
+        const why = prProblem(pr, f, this.ports.git.branchFor(f.ws, f.task))
         if (why) return refuse(why)
         // …and its HEAD contains the PR's head commit (§11): a clone whose branch of that name holds other
         // commits, or lags behind a later push, would be reviewed with the PR attached. Fetched first, so a
@@ -1378,10 +1426,10 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * The PR a review entry's start refuses (§11): its repository is not mounted for write, or the scope is not its
  * head branch, so the clone does not continue it.
  */
-function prProblem(pr: PrRef, f: SessionFacts): string | undefined {
+function prProblem(pr: PrRef, f: SessionFacts, branch: string): string | undefined {
   if (!f.writeRepos.includes(pr.repo)) return `The pull request's repository "${pr.repo}" is not mounted for write.`
-  if (f.task !== pr.head) {
-    return `The scope \`${f.task}\` is not the PR's head branch \`${pr.head}\`, so its clone does not continue the PR. Start the review in a scope named \`${pr.head}\` (rename this one, or create it).`
+  if (branch !== pr.head) {
+    return `The scope branch "${branch}" is not the PR's head branch "${pr.head}". Start the review in a scope with branch "${pr.head}" set before its first clone.`
   }
   return undefined
 }

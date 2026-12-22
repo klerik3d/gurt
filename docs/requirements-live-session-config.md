@@ -120,8 +120,9 @@ user:
   success, and a failure restores the previous list. Reconnect also requires
   that no background work is reported (`Session.background` is empty):
   killing the adapter would end it.
-- codex: with the 2.7.0 pin, its app server keeps its MCP configuration on an
-  open thread. A fresh process does not have that problem, so codex goes
+- codex: with the 2.7.0 pin, its app server kept its MCP configuration on an
+  open thread (not re-run at the 2.15.0 pin). A fresh process does not have
+  that problem, so codex goes
   through reconnect instead of being disabled. `acpV2LiveMcpUnavailable`
   stops meaning "disabled" and starts meaning "reconnect".
 - As built: the reconnect path keeps the new list out of the record
@@ -250,7 +251,7 @@ version-named index files; B needs neither.
   `-wal`/`-shm` are at rest. An old container without `~/.codex` carries
   nothing; any other failure fails the replacement (§5.2 step 5).
 - Not yet done: re-verify the codex pin (the table in
-  `requirements-agent-history.md` §3 was taken on 1.11.0; the pin is 2.7.0),
+  `requirements-agent-history.md` §3 was taken on 1.11.0; the pin is 2.15.0),
   and run the live check of §9. The check also covers a codex thread
   started in an older container whose cwd was `/workspaces/<repo>`: the
   replacement resumes it with cwd `/workspaces`.

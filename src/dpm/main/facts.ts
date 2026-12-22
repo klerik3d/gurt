@@ -63,6 +63,7 @@ export function factsOf(ports: DpmPorts, journals: Journals, clock: Clock, rec: 
     rpmEnabled: Object.fromEntries(ids.map((id) => [id, ports.rpm.enabled(id)])),
     ...reviewsOf(ports, rec),
     queueHead: headsQueue(journals, rec.ws, rec.repo, queueItem(rec.task, d.n)),
+    writers: ports.sessions.writers(rec.ws, rec.task, rec.repo).filter((id) => ports.sessions.info(id)?.state !== 'draft'),
     now: clock.now(),
     ...(rec.seen?.local && { local: { ...rec.seen.local } })
   }

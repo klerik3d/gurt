@@ -10,7 +10,7 @@ const NOTIFICATION_COPY: Record<NotificationType, { label: string; hint: string 
   proposal: { label: 'Proposal', hint: 'changes are ready to review' },
   error: { label: 'Error', hint: 'a session or its container failed' },
   'turn-ended': { label: 'Turn ended', hint: 'turn finished, nothing to review' },
-  watcher: { label: 'Watcher', hint: 'a watcher asks for attention — a failure, or the outcome is known' }
+  watcher: { label: 'Orchestrator', hint: 'an orchestrator asks for attention — a failure, or the outcome is known' }
 }
 
 const NOTIFICATION_ORDER: NotificationType[] = ['awaiting', 'proposal', 'error', 'turn-ended', 'watcher']
