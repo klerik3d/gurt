@@ -31,7 +31,11 @@ await bundle({
       `export * from ${S('src/shared/watchers.ts')}\n` +
       `export { nudgePromptFor, contractToolFor, postTurnDecision } from ${S('src/main/sessions.ts')}\n` +
       `export { buildGurtHttpServer, instructionsFor } from ${S('src/main/mcp/gurtServer.ts')}\n` +
-      `export { roleForcesRead, roleNeedsRepo, roleHasTurnContract, USER_SESSION_ROLES, repoMode } from ${S('src/shared/types.ts')}`,
+      `export { roleForcesRead, roleNeedsRepo, roleHasTurnContract, USER_SESSION_ROLES, repoMode } from ${S('src/shared/types.ts')}\n` +
+      `export { createNotifyPort } from ${S('src/main/rpmPorts/notify.ts')}\n` +
+      `export { createDpmNotifyPort } from ${S('src/main/dpmPorts/notify.ts')}\n` +
+      `export { rpmHeldEvent, prMergedEvent } from ${S('src/main/agentEvents.ts')}\n` +
+      `export { addEventTopic, removeEventTopic, updateEventTopic } from ${S('src/main/store.ts')}`,
     resolveDir: ROOT,
     loader: 'ts',
     sourcefile: 'entry.ts'
@@ -54,7 +58,8 @@ fs.writeFileSync(
   path.join(GURT_ROOT, ws, 'workspace.json'),
   JSON.stringify({
     repos: [{ name: 'alpha', url: 'https://github.com/o/alpha.git' }],
-    envs: [{ name: 'dev', image: 'x', repo: 'alpha' }]
+    envs: [{ name: 'dev', image: 'x', repo: 'alpha' }],
+    eventTopics: [{ id: 'slack-dm', label: 'Slack DM', description: 'A direct message.' }]
   })
 )
 fs.writeFileSync(path.join(GURT_ROOT, ws, 'agents.json'), JSON.stringify({}))
@@ -174,7 +179,7 @@ test('the contract and the role table', () => {
   assert.equal(m.roleHasTurnContract('watcher'), true)
   assert.equal(m.roleNeedsRepo('watcher'), false)
   assert.ok(!m.USER_SESSION_ROLES.includes('watcher'), 'never offered as an ordinary role')
-  assert.match(m.instructionsFor('watcher'), /WATCHER/)
+  assert.match(m.instructionsFor('watcher'), /ORCHESTRATOR/, 'the watcher is the orchestrator (agent events §9)')
 })
 
 /** A watcher staged as started; its drain only records what it was asked to run. */
@@ -283,7 +288,7 @@ test('wake_me after the deadline in a running turn is a non-error and schedules 
   assert.equal(info(id).wake, undefined)
 })
 
-test('the role\'s tool set over real HTTP: five tools, no complete, no create_session', async () => {
+test('the role\'s tool set over real HTTP: five tools and create_session (the orchestrator), no complete', async () => {
   const calls = []
   const hooks = {
     role: 'watcher',
@@ -311,7 +316,9 @@ test('the role\'s tool set over real HTTP: five tools, no complete, no create_se
   }
   try {
     const list = await rpc('tools/list', {})
-    assert.deepEqual(list.result.tools.map((t) => t.name).sort(), ['cancel_wakeup', 'finish_watch', 'notify_user', 'wake_me', 'watch'])
+    // docs/requirements-agent-events.md §9: the orchestrator drafts (read_events
+    // comes with its host hook, absent here).
+    assert.deepEqual(list.result.tools.map((t) => t.name).sort(), ['cancel_wakeup', 'create_session', 'finish_watch', 'notify_user', 'wake_me', 'watch'])
     const bad = await rpc('tools/call', { name: 'wake_me', arguments: { in_minutes: 5, note: 'n', extra: 1 } }, 2)
     assert.ok(bad.error || bad.result?.isError, 'strict schemas: unknown keys are rejected')
     const ok = await rpc('tools/call', { name: 'wake_me', arguments: { in_minutes: 5, note: 'n' } }, 3)
@@ -910,7 +917,7 @@ test('a limited result after Stop leaves no automatic continue', async () => {
 // --- Duplicate (§14) -----------------------------------------------------------
 test('duplicate: a new unstarted watcher with the same settings and start prompt, none of the run', async () => {
   const src = await stage('dup-src')
-  await kernel.watchers.update(ws, 'dup-src', { maxWakeups: 7, label: 'release 41' })
+  await kernel.watchers.update(ws, 'dup-src', { maxWakeups: 7, label: 'release 41', subscriptions: ['slack-dm', 'pr.merged'] })
   src.live.info.startPrompt = 'watch CI of v41'
   const name = await kernel.watchers.duplicate(ws, 'dup-src')
   assert.equal(name, 'dup-src-copy')
@@ -924,6 +931,8 @@ test('duplicate: a new unstarted watcher with the same settings and start prompt
   assert.equal(copy[0].watcher, undefined, 'no run state')
   const view = (await kernel.tree()).workspaces[0].watchers.find((x) => x.name === name)
   assert.equal(view.config.maxWakeups, 7)
+  assert.deepEqual(view.config.subscriptions, ['slack-dm', 'pr.merged'], 'subscriptions are copied (agent events §8.1)')
+  assert.equal(view.events?.position, undefined, 'the copy has no position until Start puts it at the head')
   assert.equal(JSON.parse(fs.readFileSync(path.join(GURT_ROOT, ws, name, 'task.json'), 'utf8')).watcher.maxWakeups, 7)
   assert.equal(copy[0].autoAllow, true)
   assert.equal(info(src.id).state, 'started', 'the original is untouched')
@@ -946,4 +955,55 @@ test('cache hint: the watcher instructions name the lifetime only when the kind 
   assert.doesNotMatch(m.instructionsFor('watcher'), /caches the conversation/)
   assert.match(m.instructionsFor('watcher', [], { cacheSeconds: 300 }), /about 5 minutes: a look within about 4 minutes is cheap; otherwise prefer 15 minutes or more/)
   assert.doesNotMatch(m.instructionsFor('executor', [], { cacheSeconds: 300 }), /caches the conversation/)
+})
+
+// --- agent events (docs/requirements-agent-events.md §4, §12 item 7) ------------
+test('the registry: built-in and reserved ids refused; a topic named anywhere cannot be deleted, and the refusal names who', async () => {
+  await assert.rejects(() => m.addEventTopic(ws, { id: 'pr.merged', label: 'x', description: 'y' }), /gurt's own/)
+  await assert.rejects(() => m.addEventTopic(ws, { id: 'delivery.anything', label: 'x', description: 'y' }), /gurt's own/)
+  await assert.rejects(() => m.addEventTopic(ws, { id: 'slack-dm', label: 'x', description: 'y' }), /already exists/)
+  await m.addEventTopic(ws, { id: 'ci-release', label: 'CI release', description: 'A release job changed state.' })
+  await m.updateEventTopic(ws, { id: 'ci-release', label: 'CI', description: 'Changed.' })
+  await assert.rejects(() => m.updateEventTopic(ws, { id: 'nope', label: 'x', description: 'y' }), /not found/)
+  await kernel.events.refreshTopics(ws)
+  await kernel.watchers.create(ws, 'ref-holder', { subscriptions: ['ci-release'] })
+  await assert.rejects(() => m.removeEventTopic(ws, 'ci-release'), /orchestrator "ref-holder" \(subscriptions\)/)
+  await kernel.watchers.update(ws, 'ref-holder', { subscriptions: [] })
+  await m.removeEventTopic(ws, 'ci-release')
+  const disk = JSON.parse(fs.readFileSync(path.join(GURT_ROOT, ws, 'workspace.json'), 'utf8'))
+  assert.deepEqual(disk.eventTopics.map((t) => t.id), ['slack-dm'])
+})
+
+test('built-ins fire once each: session.finished per turn, rpm.held with its reason, pr.merged never for local', async () => {
+  const before = kernel.events.head(ws)
+  const ex = kernel.sessions.createSession({ workspace: ws, task: 'built-ins', env: 'dev' }, ['alpha'], 'a1', 'x', 'none', [], true, {}, 'executor')
+  const ref = { workspace: ws, task: 'built-ins', env: 'dev' }
+  const settled = (turnId, outcome) => kernel.bus.emit('session.settled', { sessionId: ex.id, ref, turn: { sessionId: ex.id, turnId, origin: 'user', outcome, tools: [] } })
+  settled(`${ex.id}:1`, 'no_changes')
+  settled(`${ex.id}:1`, 'no_changes') // the same turn again: deduped by its ref
+  settled(`${ex.id}:2`, 'cancelled') // not one of the five
+  await tick(50)
+  const fin = kernel.events.list(ws, { since: before, topics: ['session.finished'] })
+  assert.deepEqual(fin.map((e) => e.refs), [[`turn:${ex.id}:1`]], 'once per settled turn')
+  assert.match(fin[0].text, /built-ins · ".*" finished: no_changes/)
+  // RPM's notify port: the reason rides to the event.
+  const held = []
+  const notifications = { rpm: () => {} }
+  const port = m.createNotifyPort(notifications, (n) => held.push(n))
+  port.notify({ sessionId: ex.id, kind: 'called', text: 'Review waits for you', reason: 'review-held', open: {} })
+  port.notify({ sessionId: ex.id, kind: 'passed', text: 'Review passed', open: {} })
+  assert.deepEqual(held.map((h) => h.reason), ['review-held'], 'a pass is no hold')
+  const h = await kernel.events.emit(ws, m.rpmHeldEvent(info(ex.id), held[0].reason, held[0].text))
+  assert.match(kernel.events.list(ws).find((e) => e.id === h.id).text, /review held \(review-held\)/)
+  // DPM's port: the end reaches it with method and PR; local fires nothing.
+  const ends = []
+  const dport = m.createDpmNotifyPort({ dpm: () => {} }, { ended: (n) => ends.push(n) })
+  dport.ended({ ws, task: 'built-ins', repo: 'alpha', why: 'merged', method: 'pr', pr: { number: 7, url: 'https://github.com/o/alpha/pull/7' } })
+  dport.ended({ ws, task: 'built-ins', repo: 'alpha', why: 'merged', method: 'local' })
+  const merged = ends.map((n) => m.prMergedEvent(n)).filter(Boolean)
+  assert.equal(merged.length, 1)
+  assert.deepEqual(merged[0].refs, ['gh:o/alpha#7'])
+  const p1 = await kernel.events.emit(ws, merged[0])
+  assert.deepEqual(await kernel.events.emit(ws, merged[0]), { duplicate: true }, 'the same PR merges once')
+  assert.ok(p1.id)
 })

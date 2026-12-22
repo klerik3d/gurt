@@ -631,6 +631,7 @@ export class Engine {
       sessionId: executor,
       kind: 'called',
       text: calledText(before, why, yours.length),
+      reason: why,
       // A hold opens on what it holds: the findings for the executor (requirements-rpm-review-entry §9.2).
       open: why === 'review-held' ? { filter: 'executor' } : { filter: 'you', ...(yours.length === 1 && yours[0] && { finding: yours[0].id }) }
     })

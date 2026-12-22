@@ -130,7 +130,8 @@ test('role table', () => {
       [false, true, true, [], false],
       [true, false, false, [], false],
       [true, false, false, [], false],
-      [true, false, false, [], false]
+      // The watcher is the orchestrator (docs/requirements-agent-events.md §9).
+      [true, false, false, ['executor', 'researcher'], true]
     ],
     'complete / admin reads / admin writes / create_session / task per role'
   )
