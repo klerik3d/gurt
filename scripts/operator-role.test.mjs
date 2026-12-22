@@ -332,22 +332,25 @@ test('a repo-less operator mounts no repos and works in /workspaces', () => {
   // workdir docker creates at container start (docs/requirements-env-docker.md §3.3).
   assert.deepEqual(m.containerLayout(info('operator', []), []), {
     mounts: [],
-    workdir: '/workspaces'
+    workdir: '/workspaces',
+    scriptDir: '/workspaces'
   })
   // …and the gurt binds (skills, history) still ride beside it.
   const bind = { hostDir: '/h/skills', target: '/gurt/skills', readonly: true }
   assert.deepEqual(m.containerLayout(info('operator', []), [], [bind]).mounts, [
     { type: 'bind', source: '/h/skills', target: '/gurt/skills', readonly: true }
   ])
-  // The other shapes keep today's container paths.
+  // The other shapes keep today's mount paths; the workdir is always the root.
   const clone = { name: 'alpha', dir: '/h/alpha' }
   assert.deepEqual(m.containerLayout(info('researcher', ['alpha']), [clone]), {
     mounts: [{ type: 'bind', source: '/h/alpha', target: '/workspaces/alpha', readonly: true }],
-    workdir: '/workspaces/alpha'
+    workdir: '/workspaces',
+    scriptDir: '/workspaces/alpha'
   })
   assert.deepEqual(m.containerLayout(info('executor', ['alpha']), [clone]), {
     mounts: [{ type: 'bind', source: '/h/alpha', target: '/workspaces/alpha' }],
-    workdir: '/workspaces/alpha'
+    workdir: '/workspaces',
+    scriptDir: '/workspaces/alpha'
   })
 })
 

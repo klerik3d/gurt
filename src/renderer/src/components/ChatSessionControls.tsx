@@ -40,19 +40,25 @@ export function LiveMcp({ info, live }: { info: SessionInfo; live: NonNullable<S
     }
   }
 
+  const asleep = live.path === 'asleep'
+  const count = asleep ? selection.length : live.connected.filter((id) => id !== 'gurt').length
   return (
-    <HeaderPanel label={applying || live.applying ? 'Applying MCP…' : `MCP (${live.connected.filter((id) => id !== 'gurt').length})`}>
+    <HeaderPanel label={applying || live.applying ? 'Applying MCP…' : `MCP (${count})`}>
       <div className="seclabel">Session MCP servers</div>
       {(applying || live.applying) && <div className="chat-hint" role="status">Applying changes…</div>}
       {!live.editable && !live.applying && (
-        <div className="chat-hint">{live.unavailable ?? 'Changes are available between turns while the agent is connected.'}</div>
+        <div className="chat-hint">{live.unavailable ?? 'Changes are available between turns.'}</div>
+      )}
+      {live.editable && asleep && <div className="chat-hint">Changes apply when the session wakes.</div>}
+      {live.editable && live.path === 'reconnect' && (
+        <div className="chat-hint">Changes reconnect the agent. The conversation is kept.</div>
       )}
       {error && <div className="chat-control-error" role="alert">{error}</div>}
       {picked.map(({ selection: item, entry }) => {
         const connected = live.connected.includes(item.id)
         return (
           <div className="chat-control-row" key={item.id}>
-            <span>{entry?.label ?? item.id} <small>{connected ? 'Connected' : 'Unavailable'}</small></span>
+            <span>{entry?.label ?? item.id} <small>{asleep ? 'On wake' : connected ? 'Connected' : 'Unavailable'}</small></span>
             {entry && mcpHasModes(entry) && (['read-only', 'full'] as const).map((mode) => (
               <button key={mode} className={`chip-btn ${item.mode === mode ? 'on' : ''}`}
                 aria-pressed={item.mode === mode} disabled={disabled || item.mode === mode}
@@ -60,9 +66,9 @@ export function LiveMcp({ info, live }: { info: SessionInfo; live: NonNullable<S
                 {mode}
               </button>
             ))}
-            {!!entry && !connected && <button className="chip-btn" disabled={disabled} onClick={() => void apply(selection)}>Retry</button>}
+            {!!entry && !connected && !asleep && <button className="chip-btn" disabled={disabled} onClick={() => void apply(selection)}>Retry</button>}
             <button className="chip-btn" disabled={disabled} onClick={() => void apply(selection.filter(({ id }) => id !== item.id))}>
-              {connected ? 'Disconnect' : 'Remove'}
+              {connected && !asleep ? 'Disconnect' : 'Remove'}
             </button>
           </div>
         )

@@ -206,6 +206,14 @@ export interface Session {
   remoteCwd?: string | undefined
   busy: boolean
   mcpApplying?: boolean | undefined
+  /** While a reconnect applies a new MCP selection: the selection the
+   *  reattach uses, kept out of `info` (the persisted record) until the
+   *  adapter has resumed with it (docs/requirements-live-session-config.md §4). */
+  pendingMcp?: McpSelection[] | undefined
+  /** A change of the session's repos is being applied: its container is
+   *  being stopped and the record written
+   *  (docs/requirements-live-session-config.md §5.1). */
+  reposApplying?: boolean | undefined
   attachedMcp?: string[] | undefined
   interrupted?: boolean | undefined
   recovering?: boolean | undefined
@@ -383,6 +391,17 @@ export interface SessionEvents {
    *  every later change — the token never changes with it. */
   pushProxyScope: (sessionId: string, config: ProxyConfig) => Promise<void>
   revokeProxyScope: (sessionId: string) => Promise<void>
+  /** Stop the session's container through the ordinary stop path (adapter
+   *  detached, container stopped, clones released) — a repo change's first
+   *  step (docs/requirements-live-session-config.md §5.1). */
+  stopContainer?: (sessionId: string) => Promise<void>
+  /** Remove the container a replacement kept as `retiring`, once the agent
+   *  has attached to its successor (§5.2 step 4). */
+  retireReplacedContainer?: (sessionId: string) => Promise<void>
+  /** The names of the repos registered in a workspace, in its order. */
+  workspaceRepos?: (ws: string) => Promise<string[]>
+  /** Whether a session's host history dir holds what its agent wrote. */
+  hasHostHistory?: (ref: EnvRef, sessionId: string) => Promise<boolean>
   /** Ensure the per-session `gurt` server is up; return its ACP descriptor.
    *  Attached to every session unconditionally — its tool set follows the
    *  session's role (`complete` for an executor, `create_session` for the

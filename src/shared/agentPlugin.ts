@@ -130,6 +130,16 @@ export interface AgentManifest {
    *  today — a pin bump re-checks this field, same rule as `skillsDir`.
    *  (docs/requirements-agent-history.md §3) */
   historyPaths: readonly string[]
+  /** For a kind whose history cannot be bound to the host (`historyPaths`
+   *  empty): the directory under `$HOME` that gurt carries from a replaced
+   *  container into its replacement — `docker cp` streamed through the host,
+   *  never written to its disk (docs/requirements-live-session-config.md §7).
+   *  `exclude` names top-level entries of `dir` that stay behind: the
+   *  credential file, which gurt writes afresh at every launch. A kind with
+   *  this set keeps its conversation across a repo change; a container
+   *  removed outside gurt's control (the boot reconcile, the retention sweep)
+   *  still takes it along. */
+  historyCarryOver?: { dir: string; exclude: readonly string[] }
   /** Repo paths this kind's CLI loads as instructions or settings when it
    *  works in a checkout: a name matches that file at any depth, a name
    *  ending in `/` that directory at any depth (case-insensitive). A reviewed
@@ -137,6 +147,15 @@ export interface AgentManifest {
    *  cross-vendor `AGENTS.md`. Over-listing costs a reviewer a line; missing
    *  one lets a change steer the next agent unremarked. Absent: none. */
   instructionPaths?: readonly string[]
+  /** Project files and directories this kind's CLI reads from its working
+   *  directory at startup — instructions, project settings, project
+   *  commands. The workdir is always `/workspaces`, above the repos, so gurt
+   *  links each of these from the anchor repo into it (`linkProjectPaths`,
+   *  docs/requirements-live-session-config.md §3); a single-repo session
+   *  then sees what it saw when it worked in the repo itself. Top-level names
+   *  only, no trailing `/`. The core adds the cross-vendor `AGENTS.md`.
+   *  Absent: only `AGENTS.md`. */
+  projectPaths?: readonly string[]
 
   /** Whether the adapter hands the ACP `session/new` `mcpServers` on to its
    *  agent, so gurt's own per-session MCP server (`complete`, ...) reaches it.
@@ -148,7 +167,11 @@ export interface AgentManifest {
    *  v1 only, and the switch is disabled. Verified against the *pinned*
    *  adapter, same rule as `skillsDir` — a pin bump re-checks it. */
   acpV2?: boolean
-  /** Why the pinned adapter cannot replace MCP servers through live v2 resume. */
+  /** Why the pinned adapter cannot replace MCP servers through live v2
+   *  resume on an open connection. Set: a change of MCP servers reaches a
+   *  v2 session of this kind by reconnecting — a fresh adapter process,
+   *  resumed with the new list (docs/requirements-live-session-config.md
+   *  §4) — instead of in place. */
   acpV2LiveMcpUnavailable?: string
 
   /** The CLI's native settings file, written from an instance's config JSON

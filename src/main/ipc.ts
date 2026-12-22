@@ -595,6 +595,8 @@ export function registerIpc(): void {
     sessionCancel: async (id) => kernel.sessions.cancel(id),
     sessionStopBackgroundTask: async (id, kind, taskId) => kernel.sessions.stopBackgroundTask(id, kind, taskId),
     sessionSetLiveMcp: async (id, selection) => kernel.sessions.setLiveMcp(id, selection),
+    sessionLiveRepoOptions: async (id) => kernel.sessions.liveRepoOptions(id),
+    sessionSetLiveRepos: async (id, repos, repoModes) => kernel.sessions.setLiveRepos(id, repos, repoModes),
     sessionSetMode: (id, modeId) => kernel.sessions.setMode(id, modeId),
     sessionSetConfigOption: async (id, configId, value) => {
       await kernel.ready

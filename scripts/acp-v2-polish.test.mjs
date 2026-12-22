@@ -116,6 +116,8 @@ fs.writeFileSync(
     { ...started('rw3', 'r-rw3'), acpSessionVersion: undefined },
     started('log', 'r-log'),
     started('mcp', 'r-mcp'),
+    { ...started('mcp1', 'r-mcp1'), acpSessionVersion: undefined },
+    { ...started('mcpz', 'r-mcpz'), acpSessionVersion: undefined },
     // Queued behind `bg`'s clone, for the reaper.
     { ...started('q1', 'r-bg'), acpSessionVersion: undefined }
   ])
@@ -699,7 +701,7 @@ test('live MCP commits only on resume success, serializes prompt delivery and re
     agent('mcp', { type: 'message', kind: 'agent', text: 'keep me', messageId: 'history', replace: false })
     const entries = s.entries
     const applying = sess.setLiveMcp('mcp', docs)
-    await assert.rejects(sess.setLiveMcp('mcp', docs), /between turns/)
+    await assert.rejects(sess.setLiveMcp('mcp', docs), /Applying the previous change/)
     await sess.prompt('mcp', 'wait until applied')
     assert.deepEqual(s.info.mcp, [])
     assert.equal(sess.snapshot('mcp').liveMcp.applying, true)
@@ -734,12 +736,147 @@ test('live MCP commits only on resume success, serializes prompt delivery and re
     assert.deepEqual(calls.at(-1)[2].mcpServers.map((item) => item.name), ['gurt'])
     assert.equal(Object.hasOwn(scopes.at(-1).mcp, 'docs'), false)
     protocol.version = 1
-    await assert.rejects(sess.setLiveMcp('mcp', docs), /requires a connected ACP v2/)
+    assert.equal(sess.snapshot('mcp').liveMcp.path, 'reconnect', 'v1 is not refused: it reconnects')
   } finally {
     release()
     sess.events.pushProxyScope = originalScope
     sess.events.resolveGurtServer = originalGurt
     sess.runPrompt = originalRun
     sess.connections.delete('mcp')
+  }
+})
+
+test('live MCP on v1 (or a v2 adapter that cannot apply it in place) reconnects the agent: a fresh adapter, the container untouched', async () => {
+  const s = S_('mcp1')
+  s.attached = true
+  s.attachedMcp = ['gurt']
+  const originalScope = sess.events.pushProxyScope
+  const originalGurt = sess.events.resolveGurtServer
+  const originalAttach = sess.attach
+  const originalDetach = sess.detach
+  const gurt = { name: 'gurt', type: 'http', url: 'http://host.internal:42/private', headers: [] }
+  sess.events.resolveGurtServer = async () => gurt
+  sess.events.pushProxyScope = async () => {}
+  const calls = []
+  /** What the persisted record said while each attach ran. */
+  const recorded = []
+  let failAttach = 0
+  /** A server the reattach's own plan leaves out. */
+  let dropServer = ''
+  const killed = { superseded: false }
+  sess.detach = (id) => {
+    calls.push(['detach', id])
+    S_(id).attached = false
+  }
+  sess.attach = async (x) => {
+    const list = x.pendingMcp ?? x.info.mcp
+    calls.push(['attach', list.map(({ id }) => id)])
+    recorded.push(x.info.mcp.map(({ id }) => id))
+    if (failAttach) {
+      failAttach--
+      throw new Error('adapter refused')
+    }
+    x.attached = true
+    x.attachedMcp = ['gurt', ...list.map(({ id }) => id).filter((id) => id !== dropServer)]
+    return {}
+  }
+  const protocol = { version: 1, capabilities: {} }
+  const conn = Object.assign(killed, {
+    protocol, agent: 'claude-code', containerId: 'c1',
+    mcpContext: { remoteWorkspaceFolder: '/workspaces', proxy: { base: 'http://gurt-proxy:8100', token: 't' } }
+  })
+  sess.connections.set('mcp1', conn)
+  const docs = [{ id: 'docs', mode: 'full' }]
+  try {
+    assert.equal(sess.snapshot('mcp1').liveMcp.path, 'reconnect')
+    assert.equal(sess.snapshot('mcp1').liveMcp.editable, true)
+    await sess.setLiveMcp('mcp1', docs)
+    assert.deepEqual(calls, [['detach', 'mcp1'], ['attach', ['docs']]])
+    assert.deepEqual(recorded, [[]], 'the record keeps the old list until the resume succeeded')
+    assert.equal(conn.superseded, true, "the killed adapter's late exit cannot reset its successor")
+    assert.equal(sess.connections.get('mcp1'), undefined, 'the killed adapter left the slot at once')
+    assert.deepEqual(s.info.mcp, docs)
+    // Background work holds the reconnect path off: the adapter would take it along.
+    sess.connections.set('mcp1', conn)
+    s.background = [{ kind: 'terminal', id: 't' }]
+    assert.match(sess.snapshot('mcp1').liveMcp.unavailable, /background work/)
+    await assert.rejects(sess.setLiveMcp('mcp1', []), /background work/)
+    s.background = undefined
+    // A refused attach: the old list is put back and attached again.
+    calls.length = 0
+    failAttach = 1
+    await assert.rejects(sess.setLiveMcp('mcp1', []), /adapter refused/)
+    assert.deepEqual(calls.filter(([t]) => t === 'attach').map(([, ids]) => ids), [[], ['docs']])
+    assert.deepEqual(s.info.mcp, docs)
+    assert.equal(s.attached, true)
+    assert.equal(s.mcpApplying, undefined)
+    assert.equal(s.draining, false)
+    // The reattach came up without a server the check had accepted: refused,
+    // and back on the old list.
+    calls.length = 0
+    dropServer = 'wiki'
+    // No live context: the up-front check is skipped, the reattach decides.
+    sess.connections.set('mcp1', { ...conn, mcpContext: undefined })
+    await assert.rejects(sess.setLiveMcp('mcp1', [...docs, { id: 'wiki', mode: 'full' }]), /Could not attach MCP servers: wiki/)
+    assert.deepEqual(calls.filter(([t]) => t === 'attach').map(([, ids]) => ids), [['docs', 'wiki'], ['docs']])
+    assert.deepEqual(s.info.mcp, docs)
+    dropServer = ''
+    // Resumed fine, but the record could not be written: not applied either.
+    const persistence = sess.persistNow
+    sess.persistNow = async () => { throw new Error('disk full') }
+    sess.connections.set('mcp1', { ...conn, mcpContext: undefined })
+    calls.length = 0
+    try {
+      await assert.rejects(sess.setLiveMcp('mcp1', []), /disk full/)
+    } finally {
+      sess.persistNow = persistence
+    }
+    assert.deepEqual(calls.filter(([t]) => t === 'attach').map(([, ids]) => ids), [[], ['docs']])
+    assert.deepEqual(s.info.mcp, docs, 'the old list, in the record and on the adapter')
+  } finally {
+    sess.events.pushProxyScope = originalScope
+    sess.events.resolveGurtServer = originalGurt
+    sess.attach = originalAttach
+    sess.detach = originalDetach
+    sess.connections.delete('mcp1')
+  }
+})
+
+test('live MCP on a sleeping session changes only the record; the wake attaches it', async () => {
+  const s = S_('mcpz')
+  s.attached = false
+  const originalAttach = sess.attach
+  let attached = 0
+  sess.attach = async () => { attached++; return {} }
+  const docs = [{ id: 'docs', mode: 'read-only' }]
+  try {
+    const live = sess.snapshot('mcpz').liveMcp
+    assert.equal(live.path, 'asleep')
+    assert.equal(live.editable, true, 'canEditMcp would say no: it needs an attached adapter')
+    const persistence = sess.persistNow
+    let during
+    sess.persistNow = async (x) => {
+      during ??= { draining: x.draining, applying: x.mcpApplying }
+      return persistence.call(sess, x)
+    }
+    try {
+      await sess.setLiveMcp('mcpz', docs)
+    } finally {
+      sess.persistNow = persistence
+    }
+    assert.deepEqual(during, { draining: true, applying: true }, 'no wake while the record is written')
+    assert.equal(s.draining, false)
+    assert.equal(s.mcpApplying, undefined)
+    assert.deepEqual(s.info.mcp, docs)
+    assert.equal(attached, 0, 'nothing is woken')
+    const onDisk = JSON.parse(fs.readFileSync(path.join(GURT_ROOT, ws, task, 'sessions.json'), 'utf8'))
+    assert.deepEqual(onDisk.find((x) => x.info.id === 'mcpz').info.mcp, docs, 'persisted before it returns')
+    // Something on its way to attaching: no edit.
+    s.loading = true
+    assert.equal(sess.snapshot('mcpz').liveMcp.editable, false)
+    await assert.rejects(sess.setLiveMcp('mcpz', []), /between turns/)
+  } finally {
+    s.loading = false
+    sess.attach = originalAttach
   }
 })

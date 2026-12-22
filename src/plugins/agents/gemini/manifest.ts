@@ -40,6 +40,7 @@ export const manifest: AgentManifest = {
   // kind that needs §3.1's file-entry case. Empty until that phase.
   historyPaths: [],
   instructionPaths: ['GEMINI.md', '.gemini/'],
+  projectPaths: ['GEMINI.md', '.gemini'],
 
   // Verified in the @google/gemini-cli@0.65.0 bundle: its ACP modes are
   // `default`, `autoEdit` ("Auto Edit"), `yolo` ("YOLO") and, with plan mode

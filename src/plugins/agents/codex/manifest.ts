@@ -30,7 +30,9 @@ export const manifest: AgentManifest = {
   acpV2: true,
   // codex-acp@2.7.0 acknowledged resume on an open thread, but the app server
   // kept its previous MCP configuration, even after a completed turn. Not
-  // rechecked live at 2.15.0 — kept, since reconnect works either way.
+  // rechecked live at 2.15.0 — kept, since reconnect works either way: a
+  // change reaches a codex session by reconnecting, a fresh adapter process
+  // resumed with the new list (docs/requirements-live-session-config.md §4).
   acpV2LiveMcpUnavailable: 'Codex ACP cannot change MCP servers on an open session.',
   secretEnv: 'OPENAI_API_KEY',
   // §5.2.1: fed through a materialized `~/.codex/auth.json`, with the env var
@@ -50,9 +52,19 @@ export const manifest: AgentManifest = {
   // `auth.json`, and stores an absolute `rollout_path` — binding those
   // files individually needs a live resume check first. Empty until then.
   historyPaths: [],
+  // Carried instead (docs/requirements-live-session-config.md §7): the whole
+  // `~/.codex` — rollouts, the sqlite index and its -wal/-shm — goes from a
+  // replaced container into its replacement, except `auth.json`, which gurt
+  // writes at every launch. The index stores an absolute `rollout_path`:
+  // still valid, because `$HOME` comes from the env's image, which a repo
+  // change cannot touch (the anchor is fixed).
+  historyCarryOver: { dir: '.codex', exclude: ['auth.json'] },
   // Instructions come from the cross-vendor AGENTS.md (the core's); project
   // config from `.codex/`.
   instructionPaths: ['.codex/'],
+  // AGENTS.md comes from the core; the project config is `.codex/`
+  // (docs/requirements-live-session-config.md §3).
+  projectPaths: ['.codex'],
 
   // An MCP tool call titled `Tool: <server>/<tool>` — the form gurt has read
   // for codex. Stale: codex-acp@2.2.2 titles one `mcp.<server>.<tool>`, and
