@@ -1250,7 +1250,7 @@ test('catch-up · after an earlier run, Run reviews from the first turn after th
     return [{ repo: 'app', commit: 'since1' }]
   }
   await started(w)
-  await w.rest() // run 1 on e1:1
+  await w.rest() // run 1 on e1:1 (from the session's first turn: no mark before it)
   await w.rpm.setConfig('e1', { enabled: false })
   w.userTurn() // e1:2 while off
   await later()
@@ -1260,7 +1260,7 @@ test('catch-up · after an earlier run, Run reviews from the first turn after th
   const s = await w.until((x) => x.run === 2 && x.status.phase === 'passed', 'run 2 passed')
   assert.equal(s.journal[0].turnId, 'e1:2')
   assert.equal(s.journal[0].base[0].commit, 'since1')
-  assert.deepEqual(asked, ['e1:1'], 'from the turn after run 1')
+  assert.deepEqual(asked, [undefined, 'e1:1'], 'run 1 from the first turn; Run from the turn after run 1')
 })
 
 test('catch-up · a later turn without changes does not hide the unreviewed change (review F1)', async () => {
@@ -1278,6 +1278,77 @@ test('catch-up · a later turn without changes does not hide the unreviewed chan
   const s = await w.rest()
   assert.equal(w.phase(s), 'passed')
   assert.equal(s.journal[0].turnId, 'e1:1')
+})
+
+// --- the turn entry's base: every change of the session since its last mark (requirements-delivery.md §17) --------
+
+/** Checkpoints per turn, each taken on the HEAD of `heads[turn]` (default `h0`), as the session manager keeps them. */
+function checkpointed(w, heads = {}) {
+  const cp = (n) => [{ repo: 'app', commit: `cp${n}` }]
+  const seq = (turnId) => Number(turnId.split(':')[1])
+  w.ports.sessions.checkpointBefore = (_id, turnId) => cp(seq(turnId))
+  w.ports.sessions.firstCheckpointAfter = (_id, after) => (seq(after ?? 'e1:0') < w.turns ? cp(seq(after ?? 'e1:0') + 1) : undefined)
+  w.ports.git.parentOf = async (_ws, _task, _repo, c) => heads[Number(c.slice(2))] ?? 'h0'
+}
+
+test('§17 · turns that edited files without reporting changes: the run opened by a later turn reviews them too', async () => {
+  const w = world('base-unreported', { reviewer: [{}, {}] })
+  checkpointed(w)
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  // The field case: turns 1 and 2 edit the clone but end blocked / without `complete` — no run opens on them.
+  for (const outcome of ['blocked', 'incomplete']) {
+    w.tree++
+    w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome, tools: [] })
+  }
+  await later()
+  assert.equal(w.rpm.state('e1'), undefined, 'no run on a turn that did not report changes')
+  w.userTurn() // e1:3 reports changes
+  let s = await w.rest()
+  assert.equal(w.phase(s), 'passed')
+  assert.equal(s.journal[0].turnId, 'e1:3')
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'cp1', from: 'checkpoint' }], 'from before turn 1, not before turn 3')
+  // After that mark, a cancelled turn with edits and a turn with changes: the next run starts after the mark.
+  w.tree++
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome: 'cancelled', tools: [] })
+  w.userTurn() // e1:5
+  s = await w.until((x) => x.run === 2 && x.status.phase === 'passed', 'run 2 passed')
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'cp4', from: 'checkpoint' }], 'from the first turn after run 1')
+  assert.deepEqual(w.errors, [])
+})
+
+test('§17 · not past another writer: with a second executor writing the repo, a live turn\'s run starts at its own checkpoint (review F1)', async () => {
+  const w = world('base-other-writer', { reviewer: [{}] })
+  checkpointed(w)
+  w.facts.e2 = { id: 'e2', ws: 'w', task: 't', title: 'Helper', role: 'executor', agent: 'claude', writeRepos: ['app'], state: 'started' }
+  await w.boot()
+  await w.rpm.setConfig('e1', CFG)
+  w.tree++
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome: 'no_changes', tools: [] })
+  w.tree++ // e2 edits the shared clone in between, Deliver off
+  w.userTurn() // e1:2
+  const s = await w.rest()
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'cp2', from: 'checkpoint' }], 'e2’s change is not reviewed under e1')
+  // A draft writer has run nothing: e1 reaches back again.
+  w.facts.e2.state = 'draft'
+  w.tree++
+  w.settle({ sessionId: 'e1', turnId: `e1:${++w.turns}`, origin: 'user', outcome: 'blocked', tools: [] })
+  w.userTurn() // e1:4
+  const s2 = await w.until((x) => x.run === 2 && x.status.phase === 'passed', 'run 2 passed')
+  assert.deepEqual(s2.journal[0].base, [{ repo: 'app', commit: 'cp3', from: 'checkpoint' }])
+})
+
+test('§17 · not past a commit: an earlier checkpoint on another HEAD (a delivery, an adopt) is not reached back to', async () => {
+  const w = world('base-head-moved', { reviewer: [{}] })
+  checkpointed(w, { 2: 'h1' }) // a commit between turn 1 and turn 2 (DPM delivered turn 1's change)
+  await w.boot()
+  await w.rpm.setConfig('e1', { enabled: false })
+  w.userTurn() // e1:1, review off: delivered without one
+  await later()
+  await w.rpm.setConfig('e1', CFG)
+  w.userTurn() // e1:2, on h1
+  const s = await w.rest()
+  assert.deepEqual(s.journal[0].base, [{ repo: 'app', commit: 'cp2', from: 'checkpoint' }], 'its own checkpoint, as before')
 })
 
 // --- the review entry (requirements-rpm-review-entry, phase 1) ---------------------------------

@@ -124,6 +124,10 @@ export interface GitPort {
    * (the empty tree). Never throws for those.
    */
   isAncestor(ws: string, task: string, repo: string, commit: string): Promise<boolean | undefined>
+  /** The first parent of `commit` (a checkpoint: the HEAD it was taken on); `''` for a root commit; undefined
+   *  when the clone has no such commit. A turn-entry run reaches back to an earlier checkpoint only on the same
+   *  HEAD (requirements-delivery.md §17). Optional: without it the run reaches back whatever HEAD was. Never throws. */
+  parentOf?(ws: string, task: string, repo: string, commit: string): Promise<string | undefined>
   /** Diff of the working tree (untracked files included) against the base commit. Cut to maxChars per repo. */
   diff(
     ws: string,

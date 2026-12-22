@@ -263,6 +263,9 @@ export interface Facts {
   rpmEnabled: Record<string, boolean>
   /** This delivery heads its repo's queue. */
   queueHead: boolean
+  /** The executors of the scope that write this repo and have run (drafts left out): for the texts only
+   *  (§17 R3: a session's next turn takes in its unreported edits only while it is the one writer). */
+  writers?: string[]
   /** ms since epoch */
   now: number
   /** §16 R7: the RPM runs of this repo's writers that are live (what makes the clone not quiet), with their
