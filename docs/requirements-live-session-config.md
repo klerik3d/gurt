@@ -121,8 +121,8 @@ user:
   success, and a failure restores the previous list. Reconnect also requires
   that no background work is reported (`Session.background` is empty):
   killing the adapter would end it.
-- codex: with the 2.7.0 pin, its app server keeps its MCP configuration on an
-  open thread. A fresh process does not have that problem, so codex goes
+- codex: with the 2.7.0 pin, its app server kept its MCP configuration on an
+  open thread (not re-run at the 2.15.0 pin). A fresh process does not have that problem, so codex goes
   through reconnect instead of being disabled. `acpV2LiveMcpUnavailable`
   stops meaning "disabled" and starts meaning "reconnect".
 
@@ -290,13 +290,12 @@ attempts. The first mechanism that passes the live check ships; if none of
 them passes, the work order is not complete.
 
 1. **Re-verify the pin.** The table in `requirements-agent-history.md` §3
-   was taken on codex-acp 1.11.0; the pin is now 2.7.0. Run the pinned
+   was taken on codex-acp 1.11.0; the pin is now 2.15.0. Run the pinned
    binary under a scratch `HOME`, do one real turn, and list what appears
    under `~/.codex`. The index file names carry versions (`state_5`,
    `thread_history_1`) and may have changed. Record the result in that
-   table. If 2.7.0 cannot resume a thread at all, bump the pin first. The
-   bump to ≥ 2.13.0 is already owed for the MCP approval defect
-   (`requirements-acp-v2.md` §5). After a bump, re-run this step.
+   table. If 2.15.0 cannot resume a thread at all, bump the pin first.
+   After a bump, re-run this step.
 2. **Mechanism A, links (preferred).** `historyPaths` names `.codex/sessions`
    (a directory) plus the index files as file entries. Dangling-symlink file
    entries already work (gemini's `projects.json`). That includes the SQLite
