@@ -205,6 +205,67 @@ export function canEditMcp(s: Session): boolean {
     (!s.agentState || s.agentState === 'idle')
 }
 
+/** Whether a sleeping session's configuration (MCP servers, repos) can be
+ *  changed right now: it is started, no adapter is attached, and nothing is
+ *  on its way to attaching one — no start, wake, recovery, load, poll or
+ *  turn, and no queued prompt that would wake it. Only the record changes;
+ *  the next wake applies it under the normal start gate
+ *  (docs/requirements-live-session-config.md §6). `canEditMcp` cannot answer
+ *  this: it requires an attached adapter. */
+export function canEditAsleep(s: Session): boolean {
+  return s.info.state === 'started' && !s.attached && !s.busy && !s.draining &&
+    !s.promptRunning && !s.nudgePending && !s.loading && !s.startInFlight &&
+    !s.recovering && !s.polling && !s.pending.length && !s.pendingPermissions.size &&
+    !s.mcpApplying && !s.reposApplying
+}
+
+/** How a change of MCP servers reaches this session
+ *  (docs/requirements-live-session-config.md §4):
+ *  - `asleep` — no adapter attached: only the record changes;
+ *  - `in-place` — ACP v2 whose adapter applies a new list on the open
+ *    connection (`session/resume` on the same connection);
+ *  - `reconnect` — anything else: a fresh adapter process, resumed with the
+ *    new list. */
+export type McpApplyPath = 'asleep' | 'in-place' | 'reconnect'
+
+export function mcpApplyPath(
+  s: Session,
+  conn: { protocol: { version: number; capabilities: { liveMcpUnavailable?: string | undefined } } } | undefined
+): McpApplyPath {
+  if (!s.attached || !conn) return 'asleep'
+  return conn.protocol.version === 2 && !conn.protocol.capabilities.liveMcpUnavailable ? 'in-place' : 'reconnect'
+}
+
+/** Why the session's MCP servers cannot be changed right now, or undefined
+ *  when they can — one predicate per path (§6). The reconnect path kills the
+ *  adapter, so it also needs no background work running. */
+export function mcpEditBlock(s: Session, path: McpApplyPath): string | undefined {
+  if (s.info.state !== 'started') return 'MCP servers can be changed on a started session'
+  if (s.mcpApplying || s.reposApplying) return 'Applying the previous change.'
+  if (path === 'asleep') return canEditAsleep(s) ? undefined : 'MCP servers can be changed between turns'
+  if (!canEditMcp(s)) return 'MCP servers can be changed between turns'
+  if (path === 'reconnect' && s.background?.length)
+    return 'MCP servers can be changed when no background work is running'
+  return undefined
+}
+
+/** The snapshot's `liveMcp` for a started session. */
+export function liveMcpOf(
+  s: Session,
+  conn: { protocol: { version: number; capabilities: { liveMcpUnavailable?: string | undefined } } } | undefined
+): { connected: string[]; applying: boolean; editable: boolean; unavailable?: string | undefined; path: McpApplyPath } {
+  const path = mcpApplyPath(s, conn)
+  const applying = !!s.mcpApplying
+  const block = applying ? undefined : mcpEditBlock(s, path)
+  return {
+    connected: s.attached ? s.attachedMcp ?? [] : [],
+    applying,
+    editable: !applying && !block,
+    ...(block ? { unavailable: block } : {}),
+    path
+  }
+}
+
 /** A background task's title: the newest timeline entry for the same tool call
  *  or subagent, if there is one. */
 export function backgroundTaskTitle(s: Session, item: BackgroundTask): string | undefined {

@@ -39,7 +39,9 @@ const labelOf = (id: string): string => LABELS[id] ?? id.replace(/_/g, ' ')
 // included). gurt's older config (claude.ai/oauth/authorize,
 // console.anthropic.com token endpoint, three scopes, port 54545) is what
 // claude.ai began answering with "Invalid request format"; this one is the
-// request the CLI itself sends. A pin bump re-reads them.
+// request the CLI itself sends. A pin bump re-reads them. Rechecked at 0.117.1
+// (SDK 0.3.341): the same endpoints, client id, redirect URI and scope strings
+// (no new ones) are in its binary.
 
 /** The claude.ai login's scopes, in the CLI's order. `user:mcp_servers` is
  *  what lets a session load the account's claude.ai connectors (./shared.ts). */
@@ -339,7 +341,7 @@ export function parseClaudeRateLimitState(body: unknown): LivePlanState {
 
 /** Where claude-agent-acp puts a live rate-limit event: one top-level key of
  *  `usage_update._meta`, the SDK's `rate_limit_info` whole (v1 and v2 alike;
- *  claude-agent-acp@0.108.1 `dist/v2/reports.js`). */
+ *  claude-agent-acp@0.117.1 `dist/v2/reports.js`). */
 const RATE_LIMIT_KEY = '_claude/rateLimit'
 
 /**

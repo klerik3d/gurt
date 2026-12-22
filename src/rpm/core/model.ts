@@ -228,7 +228,7 @@ export interface RanOn {
 
 /** Where a run's base commit came from (requirements-rpm-review-entry §4.1, §6.3). */
 export type BaseFrom =
-  | 'checkpoint'      // the snapshot before the opening turn (turn entry)
+  | 'checkpoint'      // a snapshot before a turn: the session's first after its last mark, on the same HEAD, else the opening turn's (turn entry; requirements-delivery §17)
   | 'mark'            // the previous run's mark (turn entry)
   | 'head'            // HEAD now (turn entry, nothing better)
   | 'default-branch'  // merge-base(origin/<default>, HEAD) (review entry)

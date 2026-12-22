@@ -7,6 +7,7 @@ import {
   repoMode,
   roleForcesRead,
   sessionRole,
+  type LiveRepoOptions,
   type McpMode,
   type RepoMode,
   type SessionConfigOption,
@@ -998,6 +999,166 @@ function DraftConfig({ tree, info }: { tree: Tree; info: SessionInfo }) {
   )
 }
 
+/** A started session's repos, editable between turns
+ *  (docs/requirements-live-session-config.md §5, §8). Edits are staged and
+ *  applied together: Apply stops the session, and the next message recreates
+ *  its container with the new mounts. What cannot be picked is shown disabled
+ *  with its reason — never hidden. Staged edits belong to this session only
+ *  (the caller keys the component by session id). */
+function LiveRepos({ snapshot }: { snapshot: SessionSnapshot }) {
+  const { info } = snapshot
+  const [opts, setOpts] = useState<LiveRepoOptions | null>(null)
+  const [staged, setStaged] = useState<{ repos: string[]; modes: Record<string, RepoMode> } | null>(null)
+  const [applying, setApplying] = useState(false)
+  const [error, setError] = useState('')
+  const hintBase = useId()
+  const current = { repos: info.repos, modes: Object.fromEntries(info.repos.map((r) => [r, repoMode(info, r)])) }
+  const shown = staged ?? current
+  // What the options depend on that the snapshot shows: the record, and
+  // whether a turn runs. Other sessions take and release clones on their own,
+  // so the options are also refreshed on a timer.
+  const liveKey = `${info.repos.join(',')}|${JSON.stringify(current.modes)}|${info.container?.status ?? ''}|${snapshot.busy}|${snapshot.pending?.length ?? 0}`
+  useEffect(() => {
+    let live = true
+    const load = () =>
+      void window.gurt.sessionLiveRepoOptions(info.id).then((o) => { if (live) setOpts(o) }, () => undefined)
+    load()
+    const timer = setInterval(load, 5000)
+    return () => { live = false; clearInterval(timer) }
+  }, [info.id, liveKey])
+  const optFor = (repo: string) => opts?.repos.find((r) => r.repo === repo)
+  const unavailable = opts?.unavailable
+  const locked = !opts || !!unavailable || applying || opts.applying
+  const readonlyOf = (m: { repos: string[]; modes: Record<string, RepoMode> }) =>
+    m.repos.filter((r) => m.modes[r] !== 'write').join(',')
+  const changed = !!staged && (staged.repos.join(',') !== current.repos.join(',') ||
+    staged.repos.some((r) => staged.modes[r] !== current.modes[r]))
+  const recreates = !!staged && (staged.repos.join(',') !== current.repos.join(',') || readonlyOf(staged) !== readonlyOf(current))
+  const edit = (next: { repos: string[]; modes: Record<string, RepoMode> }) => {
+    setError('')
+    setStaged(next)
+  }
+  const apply = async () => {
+    if (!staged) return
+    setApplying(true)
+    setError('')
+    try {
+      await window.gurt.sessionSetLiveRepos(info.id, staged.repos, staged.modes)
+      setStaged(null)
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setApplying(false)
+    }
+  }
+  const others = (opts?.repos ?? []).filter((r) => !shown.repos.includes(r.repo))
+  return (
+    <div className="cfg-live-repos">
+      <div className="seclabel-row">
+        <span className="seclabel">REPOSITORIES</span>
+        <InfoDot text="write — read-write, holds the clone exclusively; read with a lock — read-only, the tree does not move while this session runs; read — read-only, blocks nobody. Changes apply between turns." />
+      </div>
+      {unavailable && <div className="hc-note">{unavailable}</div>}
+      {(applying || opts?.applying) && <div className="hc-note" role="status">Applying…</div>}
+      {shown.repos.map((name) => {
+        const o = optFor(name)
+        const fresh = !current.repos.includes(name)
+        const mode = shown.modes[name] ?? 'read-locked'
+        // Judged against the record, not the staged list: a repo staged for
+        // adding can always be taken out again.
+        const removeHint = fresh ? undefined : o?.blocked
+        const hintId = `${hintBase}-${name}`
+        const modeHints = REPO_MODES.filter((m) => m !== mode && o?.modes[m]).map((m) => `${REPO_MODE_INFO[m].label}: ${o!.modes[m]}`)
+        return (
+          <div className="repo-mode-row" key={name}>
+            <div className="repo-mode-head">
+              <Icon name="branch" size={11} className="faint icon-fixed" />
+              <span className="repo-mode-name">{name}</span>
+              <span className="spacer" />
+              <button
+                type="button"
+                className="chip-x"
+                title={removeHint ?? 'Remove'}
+                aria-label={`Remove ${name}`}
+                aria-describedby={removeHint ? hintId : undefined}
+                disabled={locked || !!removeHint}
+                onClick={() => {
+                  const { [name]: _drop, ...modes } = shown.modes
+                  edit({ repos: shown.repos.filter((r) => r !== name), modes })
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div className="repo-mode-seg" role="radiogroup" aria-label={`${name} mount mode`}>
+              {REPO_MODES.map((m) => {
+                const reason = m === mode ? undefined : o?.modes[m]
+                return (
+                  <button
+                    type="button"
+                    key={m}
+                    role="radio"
+                    data-mode={m}
+                    aria-checked={mode === m}
+                    aria-describedby={reason ? hintId : undefined}
+                    className={`chip-btn ${mode === m ? 'on' : ''}`}
+                    title={reason ?? REPO_MODE_INFO[m].hint}
+                    disabled={locked || !!reason}
+                    onClick={() => mode !== m && edit({ repos: shown.repos, modes: { ...shown.modes, [name]: m } })}
+                  >
+                    {REPO_MODE_INFO[m].locked && <Icon name="lock" size={10} className="icon-fixed" />}
+                    {REPO_MODE_INFO[m].label}
+                  </button>
+                )
+              })}
+            </div>
+            {(removeHint || modeHints.length > 0) && !unavailable && (
+              <small className="hc-note" id={hintId}>{[removeHint, ...modeHints].filter(Boolean).join(' · ')}</small>
+            )}
+          </div>
+        )
+      })}
+      {others.map((o) => {
+        const hintId = `${hintBase}-add-${o.repo}`
+        return (
+          <div className="chat-control-row" key={o.repo}>
+            <span>
+              {o.repo}
+              {o.blocked && !unavailable && <small id={hintId}>{o.blocked}</small>}
+            </span>
+            <button
+              type="button"
+              className="chip-btn"
+              disabled={locked || !!o.blocked}
+              aria-describedby={o.blocked && !unavailable ? hintId : undefined}
+              aria-label={`Add ${o.repo}`}
+              onClick={() => edit({ repos: [...shown.repos, o.repo], modes: { ...shown.modes, [o.repo]: 'read-locked' } })}
+            >
+              Add
+            </button>
+          </div>
+        )
+      })}
+      {error && <div className="chat-control-error" role="alert">{error}</div>}
+      {changed && (
+        <div className="cfg-queued">
+          <span className="hc-note">
+            {recreates
+              ? 'Stops the session now; the container is recreated with the next message — packages installed outside the repositories are lost.'
+              : 'Stops the session now; the container restarts with the next message.'}
+          </span>
+          <button type="button" className="btn btn-sm" disabled={locked} onClick={() => void apply()}>
+            Apply
+          </button>
+          <button type="button" className="btn btn-sm" disabled={applying} onClick={() => { setError(''); setStaged(null) }}>
+            Cancel
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** Read-only once a session has queued or started — see `SessionDraftPatch`
  *  (main only accepts an edit while `state === 'draft'`). A started session
  *  still accepts a handful of live knobs through ACP itself (model, effort,
@@ -1045,7 +1206,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
         {!skillsUnsupported &&
           skills.map((r) => <SkillTag key={r.selection.name} {...r} />)}
         <NetTag network={info.network} />
-        <InfoDot text="role, environment, repository, MCP, skills and network are fixed once a session leaves draft — duplicate it to change them and start over" />
+        <InfoDot text="role, environment, skills and network are fixed once a session leaves draft — duplicate it to change them and start over. Repositories change below, MCP servers in the chat header." />
       </div>
       {skillsUnsupported && skills.length > 0 && (
         <div className="hc-note">
@@ -1069,6 +1230,7 @@ function LiveConfig({ snapshot }: { snapshot: SessionSnapshot }) {
           </button>
         </div>
       )}
+      {info.state === 'started' && <LiveRepos key={info.id} snapshot={snapshot} />}
       {info.state === 'started' && (
         <LiveHarness
           sessionId={info.id}

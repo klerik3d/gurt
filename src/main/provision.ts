@@ -798,6 +798,29 @@ async function inspectImage(image: string): Promise<{ user: string; arch: string
   }
 }
 
+/** Whether the daemon has this container, without reading its silence as
+ *  "no": `absent` only on the daemon's own "no such container", `unknown` on a
+ *  timeout or any other failure. What a container replacement asks before it
+ *  decides there is nothing to carry over
+ *  (docs/requirements-live-session-config.md §5.2) — `dockerContainerExists`
+ *  folds `unknown` into `false`. */
+export function dockerContainerPresence(containerId: string): Promise<'present' | 'absent' | 'unknown'> {
+  return new Promise((resolve) => {
+    const child = spawn('docker', ['inspect', '-f', '{{.Id}}', containerId])
+    killAfter(child, PROBE_TIMEOUT_MS)
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()))
+    child.stderr.on('data', (d: Buffer) => (err += d.toString()))
+    child.on('error', () => resolve('unknown'))
+    child.on('close', (code) => {
+      if (code === 0 && out.trim()) resolve('present')
+      else if (code !== 0 && /no such (object|container)/i.test(err)) resolve('absent')
+      else resolve('unknown')
+    })
+  })
+}
+
 /** True if a container with this id exists (running or not). */
 export async function dockerContainerExists(containerId: string): Promise<boolean> {
   return run('docker', ['inspect', '-f', '{{.Id}}', containerId], () => {}, {
@@ -1154,6 +1177,10 @@ interface ContainerSpec {
   env: EnvConfig
   /** Container-side working directory of every exec. */
   workdir: string
+  /** Where the env's setup and start scripts run: the anchor repo's
+   *  directory (docs/requirements-live-session-config.md §3). Absent: the
+   *  workdir. */
+  scriptDir?: string
   /** Every mount except the node runtime and adapters volumes, added here. */
   mounts: ContainerMount[]
   /** The session's agent kind: its adapters volume is mounted read-only at
@@ -1331,13 +1358,14 @@ export async function createContainer(
     })
     hooks.onCreated?.()
     const target: ExecTarget = { containerId, user, cwd: spec.workdir }
+    const scripts: ExecTarget = { ...target, cwd: spec.scriptDir ?? spec.workdir }
     await alignUserUid(target, log)
     if (spec.env.setup?.trim()) {
       if (spec.skipSetup)
         log('read-only mount session: skipping the setup script (this role does not install dependencies)')
       else {
         log('running the setup script ...')
-        const r = await timedPhase(spec.session, 'setup', () => runScript(target, spec.env.setup!, log))
+        const r = await timedPhase(spec.session, 'setup', () => runScript(scripts, spec.env.setup!, log))
         if (r.code !== 0) {
           await dockerRemove(containerId, log)
           if (setupRetries < MAX_SETUP_RETRIES) {
@@ -1356,7 +1384,7 @@ export async function createContainer(
     hooks.onSetupDone?.(containerId, user, adapters)
     if (spec.env.start?.trim()) {
       log('running the start script ...')
-      const r = await timedPhase(spec.session, 'start', () => runScript(target, spec.env.start!, log))
+      const r = await timedPhase(spec.session, 'start', () => runScript(scripts, spec.env.start!, log))
       if (r.code !== 0) throw startScriptError(r)
     }
     const path = await timedPhase(spec.session, 'exec-path-probe', () => probeExecPath(target, log))
@@ -1371,20 +1399,22 @@ function startScriptError(r: ExecResult): Error {
 
 /**
  * Bring a stopped container of this session back (§3.4, restart): `docker
- * start` → the `start` script → the cached env probe (a missing one is probed
- * again — a container created by an older build has none recorded).
+ * start` → the `start` script (in `scriptDir`, the anchor's directory, when
+ * given) → the cached env probe (a missing one is probed again — a container
+ * created by an older build has none recorded).
  */
 export async function restartContainer(
   t: ExecTarget,
   env: EnvConfig,
   bindSources: string[],
   log: LogSink,
-  session?: string
+  session?: string,
+  scriptDir?: string
 ): Promise<string> {
   await timedPhase(session, 'docker-start', () => dockerStart(t.containerId, bindSources, log))
   if (env.start?.trim()) {
     log('running the start script ...')
-    const r = await timedPhase(session, 'start', () => runScript(t, env.start!, log))
+    const r = await timedPhase(session, 'start', () => runScript(scriptDir ? { ...t, cwd: scriptDir } : t, env.start!, log))
     if (r.code !== 0) throw startScriptError(r)
   }
   return t.path ?? (await timedPhase(session, 'exec-path-probe', () => probeExecPath(t, log)))
@@ -1457,6 +1487,140 @@ export async function linkContainerHistory(
     log(`history mounted at ${HISTORY_MOUNT}, linked as ${linked.map((e) => `~/${e}`).join(', ')}`)
   for (const f of failed)
     log(`could not link ${HISTORY_MOUNT} entry ~/${f.entry} into the agent's home (exit ${f.code})`)
+}
+
+/** A project path an agent reads from its cwd: one plain top-level name. */
+const PROJECT_PATH = /^[A-Za-z0-9._-]+$/
+
+/** POSIX single-quote, for a value that reaches `sh -c`. */
+const shQuote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`
+
+/**
+ * The script {@link linkProjectPaths} runs, as a pure function for its test.
+ * For each entry: when the anchor has it, `<root>/<entry>` becomes a link to
+ * it — unless that name is already something real (a repo mount, the
+ * artifacts directory), which is never replaced. When the anchor does not
+ * have it, a link left by an earlier start is removed, so no dangling link
+ * invites a CLI to write through it. Names that are not a plain top-level
+ * name are dropped here, whatever a manifest says.
+ */
+export function projectLinkScript(root: string, anchor: string, entries: readonly string[]): string {
+  const lines: string[] = []
+  for (const entry of new Set(entries)) {
+    if (!PROJECT_PATH.test(entry) || entry === '.' || entry === '..') continue
+    const src = shQuote(`${root}/${anchor}/${entry}`)
+    const dst = shQuote(`${root}/${entry}`)
+    lines.push(
+      `if [ -e ${src} ] || [ -L ${src} ]; then` +
+        ` if [ -L ${dst} ] || [ ! -e ${dst} ]; then ln -sfn ${src} ${dst}; fi;` +
+        ` elif [ -L ${dst} ]; then rm -f ${dst}; fi`
+    )
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Link the anchor repo's project files into the workdir (`/workspaces`), so
+ * the agent finds its instructions and project settings where it looks for
+ * them — its cwd — though the cwd is above the repos
+ * (docs/requirements-live-session-config.md §3). Runs as root: `/workspaces`
+ * is the image's directory, not the remote user's. Re-run after every
+ * container start; idempotent. Never fatal: an agent without the anchor's
+ * instructions still works, and the failure is logged.
+ */
+export async function linkProjectPaths(
+  t: ExecTarget,
+  root: string,
+  anchor: string | undefined,
+  entries: readonly string[],
+  log: LogSink
+): Promise<void> {
+  if (!anchor || !entries.length) return
+  const script = projectLinkScript(root, anchor, entries)
+  if (!script) return
+  const { code } = await dockerExec({ ...t, user: 'root', cwd: root }, ['sh', '-c', script], log)
+  if (code === 0) log(`project files of ${anchor} linked into ${root}: ${entries.join(', ')}`)
+  else log(`could not link the project files of ${anchor} into ${root} (exit ${code})`)
+}
+
+/** Where a carried-over history is staged inside the new container. */
+const CARRY_STAGE = '/tmp/gurt-carry'
+
+/** The script that moves a staged history into place, as root: every
+ *  top-level entry of the staged `dir` except the excluded ones replaces the
+ *  same entry under `<home>/<dir>`; the directory goes to the agent user (and
+ *  its login group), and the stage is removed, excluded files included.
+ *  Pure, for its test. */
+export function carryOverScript(home: string, dir: string, exclude: readonly string[], user: string): string {
+  const src = shQuote(`${CARRY_STAGE}/${path.posix.basename(dir)}`)
+  const dst = shQuote(`${home}/${dir}`)
+  const skip = exclude.length ? `case "$n" in ${exclude.map(shQuote).join('|')}) continue;; esac; ` : ''
+  return (
+    `set -e; if [ -d ${src} ]; then mkdir -p ${dst}; ` +
+    `for e in ${src}/* ${src}/.[!.]* ${src}/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; ` +
+    `n=$(basename "$e"); ${skip}rm -rf ${dst}/"$n"; cp -a "$e" ${dst}/"$n"; done; ` +
+    `chown -R ${shQuote(user)}: ${dst}; fi; rm -rf ${CARRY_STAGE}`
+  )
+}
+
+/**
+ * Carry the agent's history from a replaced container into its replacement
+ * (docs/requirements-live-session-config.md §7): `docker cp` of
+ * `$HOME/<dir>` out of the old container (stopped, so its files are at rest),
+ * piped straight into a stage in the new one, then moved into place without
+ * the excluded entries (the credential file). Nothing is written to the
+ * host's disk: the archive only passes through this process's pipes.
+ *
+ * `$HOME` is the new container's: the same image and user as the old one, so
+ * the same path. An old container without that directory (its agent never
+ * wrote one) carries nothing, which is not an error. Any other failure
+ * throws: the caller gives up the replacement and keeps the old container,
+ * rather than start an agent that has lost its conversation.
+ */
+export async function carryOverHistory(
+  oldId: string,
+  t: ExecTarget,
+  carry: { dir: string; exclude: readonly string[] },
+  log: LogSink
+): Promise<boolean> {
+  const homeProbe = await dockerExec(t, ['sh', '-c', 'printf %s "$HOME"'], log, { quiet: true })
+  const home = homeProbe.stdout.trim()
+  if (homeProbe.code !== 0 || !home.startsWith('/')) throw new Error('could not read the agent home in the new container')
+  const root: ExecTarget = { ...t, user: 'root' }
+  const stage = await dockerExec(root, ['sh', '-c', `rm -rf ${CARRY_STAGE} && mkdir -m 700 ${CARRY_STAGE}`], log, { quiet: true })
+  if (stage.code !== 0) throw new Error('could not prepare the history stage in the new container')
+  const copied = await new Promise<{ ok: boolean; missing: boolean; err: string }>((resolve, reject) => {
+    const out = spawn('docker', ['cp', `${oldId}:${home}/${carry.dir}`, '-'])
+    const into = spawn('docker', ['cp', '-', `${t.containerId}:${CARRY_STAGE}`])
+    let err = ''
+    let outCode: number | null | undefined
+    let intoCode: number | null | undefined
+    const settle = (): void => {
+      if (outCode === undefined || intoCode === undefined) return
+      const missing = outCode !== 0 && /no such file|could not find/i.test(err)
+      resolve({ ok: outCode === 0 && intoCode === 0, missing, err: err.trim() })
+    }
+    out.stderr.on('data', (d: Buffer) => { err += d.toString() })
+    into.stderr.on('data', (d: Buffer) => { err += d.toString() })
+    out.on('error', reject)
+    into.on('error', reject)
+    // A missing source ends `out` at once; `into` then reads an empty archive
+    // and fails on its own — the source's verdict is the one kept.
+    into.stdin.on('error', () => {})
+    out.stdout.pipe(into.stdin)
+    out.on('close', (code) => { outCode = code; settle() })
+    into.on('close', (code) => { intoCode = code; settle() })
+  })
+  if (copied.missing) {
+    await dockerExec(root, ['rm', '-rf', CARRY_STAGE], log, { quiet: true })
+    log(`history: nothing to carry over (~/${carry.dir} is not in the old container)`)
+    return false
+  }
+  if (!copied.ok) throw new Error(`could not copy the agent history out of the old container${copied.err ? `: ${copied.err}` : ''}`)
+  const moved = await dockerExec(root, ['sh', '-c', carryOverScript(home, carry.dir, carry.exclude, t.user)], log, { quiet: true })
+  if (moved.code !== 0) throw new Error(`could not move the carried history into place (exit ${moved.code})`)
+  log(`history: carried ~/${carry.dir} over from the replaced container`)
+  return true
 }
 
 /**

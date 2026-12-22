@@ -16,6 +16,11 @@ mount table), `src/main/store.ts` (migration),
 > everything else about roles — turn contract, drafts as approval, the admin
 > surface — which is unchanged unless this document says otherwise.
 
+> **Superseded in part** by `requirements-live-session-config.md`: the
+> workdir is always `/workspaces`, with the anchor's project files linked in
+> (§3 there), and a started session's repos and modes can change between
+> turns (§5 there) — §2's "fixed once it has run" no longer holds.
+
 ## 1. Motivation
 
 A session's repos were simply "mounted"; whether they were writable, locked
@@ -49,8 +54,10 @@ Every repo of a session carries one of three modes:
   > **Superseded in part** by `requirements-review-loop.md`: a review loop's
   > `reviewer` is a second such role — its repos are always `read`.
 - Modes are structural, like the repo list: editable while the session is a
-  draft (a change releases a container a failed start may have left) and
-  fixed once it has run.
+  draft (a change releases a container a failed start may have left). On a
+  started session they change between turns, and a change of the mount list
+  recreates the container at the next wake
+  (`requirements-live-session-config.md` §5).
 
 ### 2.1 Clone claims (the scheduler)
 

@@ -39,6 +39,7 @@ export const manifest: AgentManifest = {
   // the secret, so this stays `[]` unless upstream splits the store.
   historyPaths: [],
   instructionPaths: ['opencode.json', 'opencode.jsonc', '.opencode/'],
+  projectPaths: ['opencode.json', 'opencode.jsonc', '.opencode'],
 
   clientConfig: {
     path: '.config/opencode/opencode.json',

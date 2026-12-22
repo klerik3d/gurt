@@ -1,7 +1,7 @@
 # Requirements: DPM — delivery process manager
 
 Status: **implemented** (tasks T1–T14 of §14, each with its deviations; the
-field fixes of §16). The
+field fixes of §16 and §17). The
 owner's decisions are final unless §15 lists them as open. Line numbers are
 omitted on purpose: find code by its names.
 
@@ -132,8 +132,11 @@ A **source** comes from an executor session that writes the repo:
   *reviewed* mark.
 - **turn source**: a settled turn with `outcome: 'changes'`
   (`session.settled`), when that session's RPM is disabled. Its base is the
-  turn's checkpoint (`checkpointBefore`), its tree is read when the turn
-  settles. If RPM is enabled, turns are not sources: DPM waits for the mark.
+  turn's checkpoint (`checkpointBefore`), or an earlier one of the same
+  session when its turns since its last turn source edited the repo without
+  reporting `changes` (§17 R1). Its tree is read when the turn settles. If RPM
+  is enabled, turns are not sources: DPM waits for the mark, whose base RPM
+  picks the same way (§17 R2).
 
 Each source carries the session's latest proposal for this repo (commit text,
 optional PR text; `proposalForRepo`) and `baseTree = tree(base)`.
@@ -152,8 +155,9 @@ one:
   question answered after it does not hide it), as one turn source
   `turn:<its id>`. Its base is the checkpoint before the first turn after the
   session's last turn source in the unit, or before its first turn
-  (`firstCheckpointAfter`). That is every change of the session not delivered,
-  as a chain of turn sources would have carried it.
+  (`firstCheckpointAfter`), when it was taken on the same HEAD as the turn's
+  own (§17 R1). That is every change of the session not delivered, as a chain
+  of turn sources would have carried it.
 
 A change that no delivery could record (the session did not deliver, and no
 other writer's delivery was open) is remembered durably as **missed**:
@@ -201,8 +205,10 @@ A unit is **eligible to commit** when all of the following hold:
 
 If condition 3 fails but a chain made of turn sources would pass, the reason
 is `needs-review`. If no chain exists at all, the reason is `uncovered`:
-someone changed files outside a session (Files view, terminal), or the user
-committed by hand. A failed condition 6 gives `no-commit-text`. Both
+someone changed files outside a session (Files view, terminal), the user
+committed by hand, or a session edited files in turns that reported no
+changes and none of its later turns reported any on the same HEAD (§17). The
+call offers only what works in the clone's state (§17 R3). A failed condition 6 gives `no-commit-text`. Both
 `uncovered` and `no-commit-text` call you. A new source, or your command,
 clears the call. For history the user wrote by hand, the command `adopt` takes
 the current HEAD and tree as this delivery's `delivered`.
@@ -2355,7 +2361,8 @@ tasks adapt to these facts.
    must surface its `reason` (e.g. as `git-failed`). `RepoConfig.local` is the
    same fact on the config side.
 3. **Mark base**: `mark.repos[].base` is the RPM run's start base. That is
-   `checkpointBefore` of the opening turn, else the previous mark's **HEAD**
+   `checkpointBefore` of the opening turn (since §17: the session's first
+   checkpoint after its last mark, on the same HEAD, else that one), else the previous mark's **HEAD**
    (not its tree: a `TODO(rpm)` in `engine.ts` `startRun`, by owner decision),
    else the clone's HEAD, or `''` when unborn. Without a checkpoint,
    `tree(base)` can therefore differ from the previous source's `tree`, and
@@ -2544,3 +2551,111 @@ rerun; new ones cover R1's refused rerun, R2, R5 and R4's `kept`.
 - A fix waiting for its session's agent limit (`session.queued
   agent-limited`, 4 h in #288) is not said in the Delivery view.
 - `queue` does not say which delivery is ahead.
+
+## 17. Changes no turn reported (2026-12-22)
+
+Status: **implemented** (R1–R3); R4 is an open question for the owner.
+
+### 17.1 What happened
+
+One executor session made most of its changes in turns 1–2, then a review run
+opened on turn 3. Its base was the checkpoint before turn 3, which already held
+turns 1–2, so the mark covered only turn 3. DPM opened delivery 1 from that
+mark: `delivered` was the merge-base with main, and the mark's `baseTree` was
+not its tree, so the call was `uncovered`. You approved the whole undelivered
+diff and Resumed: still `uncovered`, as approval is no coverage (§4.2). Both
+ways out the call named failed inside the app: another turn opened another run
+from the checkpoint before *that* turn, and Adopt needs a commit beyond tip,
+which the app does not make. A `git commit` in a terminal and Adopt got it out,
+as an unmarked delivery.
+
+**Cause.** A run (RPM on), and a turn source (RPM off), opens only on a settled
+turn with `outcome: 'changes'`. A turn that edits files and ends otherwise —
+`blocked` (a question), `no_changes`, `incomplete` (no `complete` call),
+`cancelled` (Esc), `failed` — is nobody's: no run, no source, and no catch-up
+record either (`missed` keeps only `changes` turns and marks, and only while
+nothing delivers). The next turn that reports changes started from its own
+checkpoint, which holds those edits, so they fell between the delivered tree
+and the first source. The same gap came from a turn with review and Deliver
+off, followed by a turn sent with both on instead of Run: DPM's live turn
+carries the missed change (§4.1), RPM's live run did not. The session's chat
+log was not available, so which of the two it was in the field is not known;
+both are covered below.
+
+### 17.2 Rules
+
+- **R1 A turn source carries the session's unreported turns.** Its base is
+  `firstCheckpointAfter(session, its last turn source in the unit)` instead of
+  its own checkpoint, when (a) both checkpoints were taken on the same HEAD
+  (their first parents; not past a delivery's commit, an adopted or hand
+  commit, an update from main), (b) the session is the repo's one writer in
+  its scope (`writers`, drafts left out: another writer's change between the
+  two checkpoints would be delivered under this session's settings, not its
+  own) and (c) the own checkpoint does not already join a chain: its tree is
+  not the open delivery's tip, `onto`, carried tree or the end of a source not
+  used yet, nor, with no delivery open, HEAD's tree. Catch-up (Run, or a live
+  turn carrying a missed change) uses (a) only, as before §17. A failed read
+  keeps the own checkpoint.
+- **R2 A turn-entry run reviews every change since the last mark.** RPM's
+  `startRun` takes, after DPM's override, `firstCheckpointAfter(executor, the
+  last turn of its last run with a mark)` when it was taken on the same HEAD as
+  the turn's own checkpoint (HEAD now when the turn has none;
+  `GitPort.parentOf`) and, for a live turn, the executor is the repo's one
+  writer in its scope (no other executor that is not a draft writes it), else
+  the own checkpoint; then the previous mark's HEAD, then HEAD. Run (catch-up)
+  uses the same HEAD rule, so it also no longer skips the changes of a run that
+  ended without a mark. The reviewer's task is still what was typed since the
+  previous run.
+- **R3 The `uncovered` call offers only what works now** (`callParts` with
+  `uncoveredHelp`: the clone's HEAD and `Facts.writers`). Adopt first only
+  when HEAD is not tip. A session's next turn with changes is offered only
+  when it can take the gap in: the gap is after every open source (the chain
+  from tip reaches the last of them, `gapAtEnd`) and one session writes the
+  repo. A gap before a source (the field case: before the mark) is not, as a
+  later run starts after that mark. Otherwise the call says no turn takes them
+  in now, and that a commit (in a terminal) and Adopt are the way, with what
+  that costs (no mark: you merge). "Ask a session to take them over" is gone.
+
+What R1/R2 do not cover, on purpose: edits made outside a session (they land
+in the next checkpoint and stay `uncovered`), and a session whose first
+checkpoint already held edits of no session.
+
+With several writers in a scope (not drafts), a live turn does not reach
+back at all (R1 b, R2): the fix covers a session that writes its repo alone,
+as in the field case. Edits of a session that is not alone stay `uncovered` as
+before §17.
+
+### 17.3 Tests
+
+`dpm-engine`: the field case with RPM on (a mark from turn 3's checkpoint is
+`uncovered`; approve and Resume keep it so; the text offers neither a turn nor
+Adopt first, only a commit + Adopt) and the same with the mark from where RPM
+starts now (commits); RPM off, turns `blocked`/`cancelled`/`incomplete` before
+a change (one source from before them, and again after a delivery); no
+reach-back past another writer's source, another writer's change nothing
+recorded, or a hand commit; the call offers a turn only for a gap after every
+source with one writer (a draft does not count). `rpm-engine`: the run of turn
+3 reviews from before turn 1, the next from after the mark; not past another
+writer or a commit. `rpm-ports`: `parentOf` on a real clone.
+
+### 17.4 Open (R4): a way out of `uncovered` inside the app
+
+Still none when the gap is not a session's own edits and HEAD = tip. For the
+owner to choose:
+
+- **(a) Your approval counts as coverage.** Smallest change (`coverage` step
+  3 accepts `approval.tree = working tree` as a one-link chain from tip). But
+  it turns the §4.2 guard against a second writer (§16 F3) into one click, and
+  with `requires.review` it stands in for a review; the delivery would have to
+  be unmarked (§15.6), so no auto-merge.
+- **(b) "Review it": a review run from tip.** A command that sends the unit's
+  delivering executor a dpm message with a base override = tip (the §5.4
+  conflict path, §15.4): its run reviews tip → working tree and its mark covers
+  everything. Keeps marks and auto-merge; needs an executor that writes the
+  repo, an agent that answers with `changes`, and a turn source with the same
+  override for RPM off. New command, journal entry and UI.
+- **(c) "Adopt as is": DPM commits the uncovered part itself** (a commit of the
+  first source's `baseTree` on tip, then adopt), the in-app form of the
+  terminal workaround. Unmarked, like any adopt.
+
+Recommended: (b), with (c) as the fallback when no executor can take it.

@@ -239,6 +239,9 @@ const SAFE_ARGS = new Set([
   'sessionDelete',
   'sessionCancel',
   'sessionStopBackgroundTask',
+  // A session id, and repo names and modes from the workspace's own list.
+  'sessionLiveRepoOptions',
+  'sessionSetLiveRepos',
   // Session id and a queued-prompt id. The prompt text these *return* is
   // another matter, and the trace never logs return values.
   'sessionClearPending',

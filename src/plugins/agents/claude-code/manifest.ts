@@ -22,17 +22,16 @@ export const manifest: AgentManifest = {
   },
   // @agentclientprotocol/claude-agent-acp bundles the Claude Agent SDK — the
   // claude-code image feature is not needed.
-  adapterPackages: ['@agentclientprotocol/claude-agent-acp@0.108.1'],
+  adapterPackages: ['@agentclientprotocol/claude-agent-acp@0.117.1'],
   bin: 'claude-agent-acp',
   binArgs: [],
-  // Verified in claude-agent-acp@0.108.1 (dist/serve.js, ACP SDK 2.8.0's
-  // `agentProtocolRouter`): unless CLAUDE_AGENT_ACP_PROTOCOL says otherwise
-  // it serves v1 and v2 side by side, routing each connection by the
-  // `initialize` it reads — v2 for a requested version ≥ 2. Its v2 is the one
-  // published just before the Preview: `state_update`, `session/resume`,
-  // `replay_complete` and subagents are there, `idempotencyKey` is not (the
-  // SDK's schema drops the field; 0.109.0 is the first to honour it). v1 and
-  // v2 sessions share Claude Code's transcripts, so either resumes the other.
+  // Verified in claude-agent-acp@0.117.1 (dist/serve.js, ACP SDK 2.14.0):
+  // unless CLAUDE_AGENT_ACP_PROTOCOL says otherwise it serves v1 and v2 side
+  // by side, routing each connection by the `initialize` it reads — v2 for a
+  // requested version ≥ 2. Its v2 has `state_update`, `session/resume`,
+  // `replay_complete`, subagents and `idempotencyKey` (honoured since
+  // 0.109.0). v1 and v2 sessions share Claude Code's transcripts, so either
+  // resumes the other.
   acpV2: true,
   secretEnv: 'CLAUDE_CODE_OAUTH_TOKEN',
   // §5.2.1: the access token rides that variable directly — the one kind for
@@ -56,6 +55,9 @@ export const manifest: AgentManifest = {
   // Project memory, its local variant, project settings / agents / commands,
   // and the project MCP servers it offers to load.
   instructionPaths: ['CLAUDE.md', 'CLAUDE.local.md', '.claude/', '.mcp.json'],
+  // What it reads from its cwd at startup — linked into `/workspaces` from
+  // the anchor repo (docs/requirements-live-session-config.md §3).
+  projectPaths: ['CLAUDE.md', 'CLAUDE.local.md', '.claude', '.mcp.json'],
 
   clientConfig: {
     path: '.claude/settings.json',
@@ -108,7 +110,7 @@ export const manifest: AgentManifest = {
   // `_meta.kind` this matches is what earlier versions sent. `auto` is still
   // found by its id.)
   //
-  // ACP v2 has no modes. claude-agent-acp@0.108.1 keeps them in its `mode`
+  // ACP v2 has no modes. claude-agent-acp@0.117.1 keeps them in its `mode`
   // config option (`dist/session-mode.js` `SessionModeManager.configOption`:
   // category `mode`, a select whose values are the mode ids above —
   // `default` "Manual", `acceptEdits`, `plan`, `auto` "Auto" unless auto mode

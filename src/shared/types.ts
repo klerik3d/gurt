@@ -320,6 +320,20 @@ export interface SessionContainer {
    *  pin bump, or a container from before the volume existed) is re-created
    *  rather than restarted — a mount cannot be changed in place. */
   adapters?: string
+  /** The repos it mounts read-only (stamped at `up`). With `repos`, its mount
+   *  list: a session whose repos, their order or read-only set differ gets a
+   *  new container (`sameMounts`). `read` and `read-locked` are the same
+   *  mount. Absent on a container from before this was recorded: read as
+   *  matching (docs/requirements-live-session-config.md §5.2). */
+  readonlyRepos?: string[]
+  /** Created with the agent's history bind: what the agent wrote is on the
+   *  host, so a replacement keeps the conversation (§6). Absent on a
+   *  container from before this was recorded. */
+  history?: boolean
+  /** The container this one replaced, stopped and kept until the agent has
+   *  attached to this one, then removed. Written in the same record write
+   *  that first names this container (the commit of §5.2). */
+  retiring?: Omit<SessionContainer, 'retiring'>
   /** Last provisioning failure. Cleared by assignment on the next transition —
    *  every status change either sets it or resets it. */
   error?: string | undefined
@@ -534,6 +548,26 @@ export function normalizeRepoModes(
     out[r] = isRepoMode(m) ? m : DEFAULT_REPO_MODE
   }
   return out
+}
+
+/** What a started session's repos may change to right now, and why not
+ *  (docs/requirements-live-session-config.md §6). Every repo of the workspace
+ *  is listed: one that cannot be picked is shown disabled with its reason,
+ *  never hidden. */
+export interface LiveRepoOptions {
+  /** Why the session's repos cannot be changed at all right now. */
+  unavailable?: string | undefined
+  /** A change is being applied. */
+  applying: boolean
+  repos: {
+    repo: string
+    /** In the session now. */
+    picked: boolean
+    /** Why it cannot be added (not picked) or removed (picked). */
+    blocked?: string | undefined
+    /** Why each mode cannot be picked; absent: it can. */
+    modes: Partial<Record<RepoMode, string>>
+  }[]
 }
 
 /** Needs at least one repository to start at all: a researcher reads one.
@@ -1279,7 +1313,18 @@ export interface SessionSnapshot {
    *  agent reports none. While any runs the session is not idle (auto-stop). */
   backgroundWork?: number | undefined
   backgroundTasks?: BackgroundTask[] | undefined
-  liveMcp?: { connected: string[]; applying: boolean; editable: boolean; unavailable?: string | undefined } | undefined
+  /** The session's MCP servers as the chat header edits them
+   *  (docs/requirements-live-session-config.md §4): present on every started
+   *  session. `path` is how a change reaches it — only the record while it
+   *  sleeps, the open connection (ACP v2 that applies it), or a fresh adapter
+   *  process. `unavailable` is why it cannot be edited right now. */
+  liveMcp?: {
+    connected: string[]
+    applying: boolean
+    editable: boolean
+    unavailable?: string | undefined
+    path: 'asleep' | 'in-place' | 'reconnect'
+  } | undefined
   /** ACP v2: the agent is doing work of its own outside gurt's turns — the
    *  background work above, or a foreground cycle it started itself
    *  (`running`, `requires_action`, `unknown`). The session is not idle, and

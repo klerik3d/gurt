@@ -19,7 +19,7 @@ export const manifest: AgentManifest = {
   // package; that CLI needs node >= 22.19, which gurt's node runtime (the
   // LTS pinned in NODE_RUNTIME_IMAGE) covers.
   //
-  // MCP does not reach this kind yet: pi-acp@0.0.34 advertises
+  // MCP does not reach this kind yet: pi-acp@0.0.36 advertises
   // `mcpCapabilities: { http: false, sse: false }` and keeps the
   // `session/new` `mcpServers` without handing them to pi (which reads its
   // own `~/.pi/agent/mcp.json` instead). So the gurt server — and with it
@@ -28,7 +28,7 @@ export const manifest: AgentManifest = {
   // The same fact as the paragraph above, as data: a review loop reads it to
   // refuse pi as executor and not offer it as reviewer.
   acpMcp: false,
-  adapterPackages: ['pi-acp@0.0.34', '@earendil-works/pi-coding-agent@1.5.2'],
+  adapterPackages: ['pi-acp@0.0.36', '@earendil-works/pi-coding-agent@1.10.0'],
   bin: 'pi-acp',
   binArgs: [],
   // pi is multi-provider and reads each provider's standard key variable

@@ -20,7 +20,7 @@ export const manifest: AgentManifest = {
   },
   // gemini cli speaks ACP itself (`--experimental-acp`) — no adapter package
   // besides the CLI, so `bin` is the CLI and the flag rides in `binArgs`.
-  adapterPackages: ['@google/gemini-cli@0.68.0'],
+  adapterPackages: ['@google/gemini-cli@0.73.0'],
   bin: 'gemini',
   binArgs: ['--experimental-acp'],
   secretEnv: 'GEMINI_API_KEY',
@@ -40,6 +40,7 @@ export const manifest: AgentManifest = {
   // kind that needs §3.1's file-entry case. Empty until that phase.
   historyPaths: [],
   instructionPaths: ['GEMINI.md', '.gemini/'],
+  projectPaths: ['GEMINI.md', '.gemini'],
 
   // Verified in the @google/gemini-cli@0.65.0 bundle: its ACP modes are
   // `default`, `autoEdit` ("Auto Edit"), `yolo` ("YOLO") and, with plan mode

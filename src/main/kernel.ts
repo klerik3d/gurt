@@ -228,6 +228,7 @@ export function createKernel(options: KernelOptions = {}): Kernel {
     session: (id) => sessions.sessionInfo(id),
     sessions: () => sessions.allSessions(),
     patchContainer: (id, patch) => sessions.patchContainer(id, patch),
+    persist: (id) => sessions.persistSession(id),
     isSessionIdle: (id) => sessions.isSessionIdle(id),
     detach: (id) => sessions.detach(id)
   })
@@ -253,6 +254,10 @@ export function createKernel(options: KernelOptions = {}): Kernel {
       resolveLaunch: (sessionId) => containers.resolveLaunch(sessionId),
       pushProxyScope: (sessionId, config) => containers.pushProxyScope(sessionId, config),
       revokeProxyScope: (sessionId) => containers.revokeProxyScope(sessionId),
+      stopContainer: (sessionId) => containers.stop(sessionId, 'user'),
+      retireReplacedContainer: (sessionId) => containers.retireReplaced(sessionId),
+      workspaceRepos: async (ws) => (await store.getWorkspace(ws)).repos.map((r) => r.name),
+      hasHostHistory: (ref, sessionId) => store.hasSessionHistory(ref.workspace, ref.task, sessionId),
       // Never rejects: the session record is gone by the time this settles, so
       // a failure has nowhere to surface — it is logged, and the delete's own
       // follow-up (the scratch dir) still runs.

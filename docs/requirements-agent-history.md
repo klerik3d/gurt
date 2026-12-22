@@ -19,6 +19,11 @@ reinvented. Key code: `src/shared/agents.ts` (`AgentDef`), `src/main/store.ts`
 > from `~/.gurt/<ws>/<task>/sessions/<sessionId>.jsonl`. This document is
 > about the *agent's* private state, which gurt neither reads nor renders.
 
+> **Extended** by `requirements-live-session-config.md` §7: codex keeps its
+> history across a container replacement gurt makes for a repo change, by a
+> carry-over between containers (`AgentManifest.historyCarryOver`), not by a
+> bind. Its `historyPaths` stay `[]`.
+
 ## 1. Motivation
 
 **Two histories exist, and only one of them survives.**

@@ -2486,6 +2486,13 @@ button.menu-item {
   gap: 10px;
   margin-top: 10px;
 }
+/* A started session's repos (Config tab): the draft's repo rows, applied together. */
+.cfg-live-repos {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
 /* A checkbox row. */
 .rv-check {
   display: flex;

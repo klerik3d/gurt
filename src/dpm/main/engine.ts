@@ -525,7 +525,7 @@ export class Engine {
       const carry = this.isTurnSource(t) && carries(repo)
       // §4.1: the tree when the turn settles — read now, not behind the unit's queue (a step's git or network
       // work), where another writer's later edits would land in this source.
-      const read = this.isTurnSource(t) ? this.readTurn(u, f, t, carry ? this.catchUpBase(u, f.id) : undefined) : undefined
+      const read = this.isTurnSource(t) ? this.readTurn(u, f, t, carry) : undefined
       read?.catch(() => undefined) // awaited (and its failure logged) inside the queue
       void this.guarded(u, 'turn', async () => {
         // §5.4: the fix's turn settled — the answer first, then its source (if it is one).
@@ -584,18 +584,24 @@ export class Engine {
 
   // --- sources (§4.1, §4.3; inside serial) ----------------------------------------------------------
 
-  /** A turn source from the clone as it is now, or undefined when the turn is none (§4.1). Runs outside the queue. */
-  private async readTurn(u: UnitKey, f: SessionFacts, t: SettledTurn, baseFrom?: string): Promise<Source | undefined> {
+  /** A turn source from the clone as it is now, or undefined when the turn is none (§4.1). Runs outside the queue.
+   *  `whole`: a catch-up source, from the first change of the session not delivered (`turnBase`). */
+  private async readTurn(u: UnitKey, f: SessionFacts, t: SettledTurn, whole = false): Promise<Source | undefined> {
     const id = `turn:${t.turnId}`
     if (!this.mayRecord(u, f.id) || this.recorded(u, id)) return undefined
-    // `baseFrom`: a catch-up source starts at the first change not delivered (`catchUp`).
-    const base = baseFrom ?? this.ports.sessions.checkpointBefore(f.id, t.turnId)?.find((c) => c.repo === u.repo)?.commit
-    if (!base) {
+    const own = this.ports.sessions.checkpointBefore(f.id, t.turnId)?.find((c) => c.repo === u.repo)?.commit
+    const first = this.ports.sessions.firstCheckpointAfter?.(f.id, this.lastTurnSource(u, f.id))?.find((c) => c.repo === u.repo)?.commit
+    if (!own && !(whole && first)) {
       this.warn(`dpm: ${name(u)}: turn ${t.turnId} has no checkpoint of ${u.repo}: not a source`)
       return undefined
     }
-    // The read also writes the tree's objects into the clone (T5).
-    const now = await this.readClone(u)
+    // The tree when the turn settles: read before any other git read (§4.1). It also writes the tree's objects
+    // into the clone (T5).
+    const reading = this.readClone(u)
+    reading.catch(() => undefined) // awaited below
+    // A failed read of the reach-back leaves the turn's own checkpoint, as before §17.
+    const base = own ? await this.turnBase(u, f.id, own, first, whole).catch(() => own) : (first as string)
+    const now = await reading
     let from = { commit: base, tree: await this.ports.git.treeOf(u.ws, u.task, u.repo, base) }
     // §5.4: the turn that answers a conflict fix, having merged `onto` (its HEAD descends from it), starts at
     // `onto` — as RPM's base override makes its mark (§4.2: the chain ends with a merge commit, §5.1).
@@ -719,7 +725,7 @@ export class Engine {
         await this.journals.serial(unitKey(u), async () => {
           if (c.mark) await this.markSource(u, f, c.mark)
           else if (c.turn) {
-            const s = await this.readTurn(u, f, c.turn, this.catchUpBase(u, session))
+            const s = await this.readTurn(u, f, c.turn, true)
             if (s) await this.addSource(u, session, s)
           }
           await this.decide(u)
@@ -767,11 +773,40 @@ export class Engine {
     })
   }
 
-  /** Where a catch-up turn source of the session starts in the unit: before the first turn after its last turn
-   *  source there, or before its first turn; undefined = the turn's own checkpoint. */
-  private catchUpBase(u: UnitKey, session: string): string | undefined {
-    const after = this.lastTurnSource(u, session)
-    return this.ports.sessions.firstCheckpointAfter?.(session, after)?.find((x) => x.repo === u.repo)?.commit
+  /**
+   * §4.1, §17: where a turn source of `session` starts in the unit. Its turn's checkpoint (`own`), unless the
+   * session's turns since its last turn source in the unit changed the repo without becoming a source (they did not
+   * report `changes`, or nothing delivered then): then the checkpoint before the first of them (`first`), so the
+   * source carries every change of the session not delivered, as RPM's run does (`reviewFrom`). `first` only on
+   * the same HEAD as `own` — not past a commit (a delivery, an adopted or hand commit, an update from the default
+   * branch) — and, for a live turn, only when `own` does not already join a chain: its tree is where the delivery
+   * stands or where a source not used yet ends (another writer's change came in between), or, with no delivery
+   * open, HEAD's. Live, only while the session is the repo's one writer (`soleWriter`): with no delivery open
+   * another writer's change is recorded nowhere, and `first` would carry it under this session's settings
+   * (review F1). `whole` (catch-up): `first` whenever it is on the same HEAD.
+   */
+  private async turnBase(u: UnitKey, session: string, own: string, first: string | undefined, whole: boolean): Promise<string> {
+    if (!first || first === own) return own
+    if (!whole && !this.soleWriter(u, session)) return own
+    const parent = async (c: string): Promise<string> => (await this.ports.git.firstParents(u.ws, u.task, u.repo, c, 1))[0]?.parents[0] ?? ''
+    const [head, firstHead] = await Promise.all([parent(own), parent(first)])
+    if (head !== firstHead) return own
+    if (whole) return first
+    const tree = await this.ports.git.treeOf(u.ws, u.task, u.repo, own)
+    const live = this.journals.open(u)
+    if (live) {
+      const st = live.state
+      const ends = [st.tip.tree, st.onto?.tree, st.carried?.tree, ...st.sources.filter((x) => !st.used.includes(x.id)).map((x) => x.tree)]
+      return ends.includes(tree) ? own : first
+    }
+    const waiting = this.opening.get(unitKey(u))?.sources ?? this.journals.waiting(u)
+    if (waiting.some((x) => x.tree === tree)) return own
+    return head && tree === (await this.ports.git.treeOf(u.ws, u.task, u.repo, head)) ? own : first
+  }
+
+  /** No other executor of the scope that has run writes the repo (§17): its changes cannot be between two turns of `session`. */
+  private soleWriter(u: UnitKey, session: string): boolean {
+    return this.ports.sessions.writers(u.ws, u.task, u.repo).every((id) => id === session || this.ports.sessions.info(id)?.state === 'draft')
   }
 
   /** The session's last turn with changes not of RPM's: the port's record, else its last settled turn. */
