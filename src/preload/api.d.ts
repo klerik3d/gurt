@@ -45,6 +45,10 @@ declare global {
       onRpm(cb: (event: GurtEvents['rpm']) => void): () => void
       /** A delivery unit changed (docs/requirements-delivery.md §12): re-read `dpmState`. */
       onDpm(cb: (event: GurtEvents['dpm']) => void): () => void
+      /** An event was appended to a workspace's log (docs/requirements-agent-events.md). */
+      onAgentEvent(cb: (event: GurtEvents['agent-event']) => void): () => void
+      /** A workspace's event-topic registry changed. */
+      onEventTopics(cb: (event: GurtEvents['event-topics']) => void): () => void
     }
   }
 }

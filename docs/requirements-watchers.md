@@ -5,7 +5,7 @@
 > notification type `watcher`, the MCP tools). The rest of this document keeps
 > the internal name.
 
-> **Extended by `requirements-agent-events.md`** (proposal): subscriptions to
+> **Extended by `requirements-agent-events.md`** (backend built 2026-12-22, UI not yet): subscriptions to
 > event topics wake a watcher. An event is an interrupt beside §6.4's one
 > pending thing, not a replacement for it, and pending events ride whatever
 > turn comes next, a typed message included (its §8). The watcher becomes the
@@ -404,8 +404,17 @@ The first match wins:
 ## 4. The `watcher` role and its tools
 
 Repos: zero or more, always `read` (`roleForcesRead`, as proactive and
-reviewer). No clone claim, no `complete`, no `create_session`. Its turn
-contract is §7. The tools are bound to the session by the session manager.
+reviewer). No clone claim, no `complete`. Its turn
+contract is §7.
+
+> **Amended by `requirements-agent-events.md` §9 (built):** the watcher is the
+> orchestrator. It **has** `create_session` (`spawnableRoles('watcher') =
+> ['executor', 'researcher']`, `roleDraftsCrossTask('watcher')` true; `task`
+> required — never its own scope; never a watcher or proactive scope), with
+> `list_drafts` / `update_session`, and `read_events` (§8.5 there). Drafts stay
+> inert: it launches and enqueues nothing, and drafts no operator, watcher or
+> proactive agent. Its instructions (§4.2) say so; "monitor, never act" is gone:
+> it may act through its MCP servers and connectors. The tools are bound to the session by the session manager.
 A finished watcher's monitoring tools refuse, as an ended proactive run's
 tools do (§3).
 
@@ -827,6 +836,12 @@ changed), so a 30-second poll does not rewrite the file every 30 seconds.
 
 ### 6.4 One thing pending, not two
 
+> **Amended by `requirements-agent-events.md` §8.3 (built):** an event is an
+> interrupt, not a pending thing. At most one wakeup or watch is pending, as
+> below; an event wake does **not** cancel, replace or consume it. A wakeup due
+> or a watch fired in the same pass gives ONE wake carrying both, counted once.
+> The deadline's final wake lists pending events.
+
 A watch and a wakeup **do not coexist** (this document's decision). Setting
 one replaces the other, and the tool result says so. The watch's
 `timeout_minutes` already is the wakeup that bounds it, so a second pending
@@ -900,6 +915,14 @@ pass. §10 closes that for watchers.) A wake is
 exactly what that principle forbids: a prompt nobody typed, possibly into a
 stopped container, possibly hours later, possibly right after launch. It is
 an **explicit, bounded exception**, on these grounds:
+
+> **Amended by `requirements-agent-events.md` §9 (built):** "it drafts
+> nothing", "no `create_session`" and "monitor, never act on your sources"
+> below no longer hold. The orchestrator drafts executor and researcher
+> sessions (inert, for the user to launch) and may act through its MCP servers
+> and connectors, Slack included. Start's confirmation names that
+> (`orchestratorStartText`). Event wakes count toward `maxWakeups` and follow
+> the final-wake rule; events riding a typed turn do not count.
 
 - **Standing approval.** Starting a watcher with wakeups on is the user's
   approval for its wake turns. This is the precedent of a proactive agent's

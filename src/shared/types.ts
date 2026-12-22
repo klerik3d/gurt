@@ -3,6 +3,7 @@ import type { McpRegistryEntry } from './mcp'
 import type { ProactiveAgentView, ProactiveConfig, ProactiveOrigin } from './proactive'
 import type { PendingWake, WakeOrigin, WatcherConfig, WatcherState, WatcherView } from './watchers'
 import type { WorkspacePresets } from './presets'
+import type { EventTopic, TurnEvents } from './agentEvents'
 import { sanitizeDomainPolicy, type DomainPolicy } from './proxy'
 import type { RpmChatLine, SettledTurn } from '../rpm/core'
 import type { DpmChatLine } from '../dpm/core'
@@ -266,6 +267,10 @@ export interface WorkspaceFile {
   /** Named settings presets for the chat config, the review and the delivery
    *  (`shared/presets.ts`). Absent = none saved. */
   presets?: WorkspacePresets
+  /** The workspace's event topics (docs/requirements-agent-events.md §4): what
+   *  proactive agents emit to and orchestrators subscribe to. Built-ins are
+   *  code (`EVENT_TOPIC_DEFS`), never here. Absent = none. */
+  eventTopics?: EventTopic[]
 }
 
 /**
@@ -568,10 +573,13 @@ export const roleWritesAdmin = (role: SessionRole): boolean => role === 'operato
  *  the change it diagnosed, everyone else to nothing (empty = the tool is not
  *  offered at all). */
 export const spawnableRoles = (role: SessionRole): SessionRole[] =>
-  role === 'researcher' ? ['executor', 'researcher'] : role === 'inspector' ? ['operator'] : []
+  role === 'researcher' || role === 'watcher' ? ['executor', 'researcher'] : role === 'inspector' ? ['operator'] : []
 
-/** May aim a draft at another task (`create_session`'s `task`). */
-export const roleDraftsCrossTask = (role: SessionRole): boolean => role === 'researcher' || role === 'inspector'
+/** May aim a draft at another task (`create_session`'s `task`). The
+ *  orchestrator (`watcher`) drafts only there: its own scope holds itself
+ *  alone (docs/requirements-agent-events.md §9). */
+export const roleDraftsCrossTask = (role: SessionRole): boolean =>
+  role === 'researcher' || role === 'inspector' || role === 'watcher'
 
 /**
  * A draft one session's agent asked for via the `gurt` MCP server's
@@ -937,6 +945,9 @@ export interface ChatText {
   /** The write clones' snapshot taken right before this user message was sent
    *  (checkpoints.ts), patched in once it is written. */
   checkpoint?: { repo: string; commit: string }[]
+  /** An orchestrator's prompt: the events that rode this turn
+   *  (docs/requirements-agent-events.md §8.4) — the UI shows them under it. */
+  events?: TurnEvents
 }
 
 export interface ChatSubagent {
@@ -979,6 +990,8 @@ export interface ChatSystem {
   turn?: string
   /** The write clones' snapshot taken right before that DPM message was sent. */
   checkpoint?: { repo: string; commit: string }[]
+  /** The events that rode this turn (see `ChatText.events`). */
+  events?: TurnEvents
 }
 
 export interface PermissionOption {

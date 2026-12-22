@@ -658,6 +658,9 @@ export async function createAgentDraft(mgr: DraftsCtx, spawnerId: string,
   // roles allowed to use it.
   if (task !== spawner.ref.task && !roleDraftsCrossTask(from))
     throw new Error(`a ${from} session may only draft into its own task`)
+  // An orchestrator's scope holds itself alone (docs/requirements-agent-events.md §9).
+  if (from === 'watcher' && task === spawner.ref.task)
+    throw new Error('name a task to draft into — your own scope holds only you')
   const inherit = mgr.inheritanceOf(spawner.info)
   const prepared = await mgr.prepareDraft(spawner.ref.workspace, req, inherit)
   // The task name is agent-input too: `ensureTask` validates it and creates
@@ -759,6 +762,8 @@ export async function updateAgentDraft(mgr: DraftsCtx, spawnerId: string, sessio
   const task = upd.task?.trim() || s.ref.task
   const moving = task !== s.ref.task
   if (moving && !roleDraftsCrossTask(from)) throw new Error(`a ${from} session may only draft into its own task`)
+  if (from === 'watcher' && task === spawner.ref.task)
+    throw new Error('name a task to draft into — your own scope holds only you')
   // A new repo list comes with its own modes (the tool takes `{ name, mode }`);
   // otherwise the draft's current ones stand.
   const repos = upd.repos ?? s.info.repos

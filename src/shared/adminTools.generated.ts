@@ -238,6 +238,42 @@ export const ADMIN_TOOLS: readonly AdminToolDef[] = [
     input: { "id": z.string() }
   },
   {
+    name: "get_event_topics",
+    method: "getEventTopics",
+    exposure: "read",
+    description: "The workspace's event topics (docs/requirements-agent-events.md §4):\n`builtIn` are gurt's own, read-only; `topics` the workspace registry.",
+    bindWs: true,
+    params: [],
+    input: {}
+  },
+  {
+    name: "add_event_topic",
+    method: "addEventTopic",
+    exposure: "write",
+    description: "Register an event topic. Rejects a malformed or duplicate id, a built-in\nid or reserved namespace (session., rpm., pr., delivery., proactive.,\nwatcher.), a missing label or description.",
+    bindWs: true,
+    params: ["topic"],
+    input: { "topic": z.strictObject({ "id": z.string(), "label": z.string(), "description": z.string() }) }
+  },
+  {
+    name: "update_event_topic",
+    method: "updateEventTopic",
+    exposure: "write",
+    description: "Update an event topic's label and description, matched by its id — an\nid is never renamed.",
+    bindWs: true,
+    params: ["topic"],
+    input: { "topic": z.strictObject({ "id": z.string(), "label": z.string(), "description": z.string() }) }
+  },
+  {
+    name: "remove_event_topic",
+    method: "removeEventTopic",
+    exposure: "write",
+    description: "Remove an event topic. Refused while a proactive agent emits to it or an\norchestrator subscribes to it; the refusal names them.",
+    bindWs: true,
+    params: ["id"],
+    input: { "id": z.string() }
+  },
+  {
     name: "get_skills",
     method: "getSkills",
     exposure: "read",

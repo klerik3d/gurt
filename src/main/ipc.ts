@@ -5,6 +5,7 @@ import { app, clipboard, dialog, ipcMain, shell } from 'electron'
 import { API_METHODS, type GurtApi } from '../shared/api'
 import { defaultEnvName, isSessionRole, roleIsManagerOwned, roleManagerName, roleNoun } from '../shared/types'
 import { MCP_DEFS, isLocalMcpEntry, mcpEntryKind } from '../shared/mcp'
+import { EVENT_TOPIC_DEFS } from '../shared/agentEvents'
 import { USER, userCause, userStartBy } from '../shared/aim/cause'
 import type { StartBy } from '../shared/aim/types'
 import { onUnparsed } from './sessions'
@@ -79,6 +80,9 @@ const OPAQUE_ARGS = new Set<keyof GurtApi>([
   // A watcher's settings carry a free-text label.
   'watcherUpdate',
   'watcherRearm',
+  // A topic's description is prose producers and subscribers read.
+  'addEventTopic',
+  'updateEventTopic',
   'sessionEditPrompt',
   'sessionEditDraft',
   'sessionSetLiveMcp',
@@ -180,6 +184,8 @@ export function registerIpc(): void {
   kernel.bus.on('boot.progress', (p) => broadcast('boot-progress', p))
   kernel.bus.on('rpm', (e) => broadcast('rpm', e))
   kernel.bus.on('dpm', (e) => broadcast('dpm', e))
+  kernel.bus.on('agent.event', (e) => broadcast('agent-event', e))
+  kernel.bus.on('agent.topics', (e) => broadcast('event-topics', e))
 
   // Plan limits move with usage from every surface of an account, not just gurt's own
   // turns — so keep them fresh in the background instead of waiting for the
@@ -319,6 +325,24 @@ export function registerIpc(): void {
       await store.removeMcpServer(ws, id)
       kernel.bus.emit('tree.changed', undefined)
     },
+    getEventTopics: async (ws) => ({ builtIn: [...EVENT_TOPIC_DEFS], topics: await store.getEventTopics(ws) }),
+    addEventTopic: async (ws, topic) => {
+      await store.addEventTopic(ws, topic)
+      await kernel.events.refreshTopics(ws)
+    },
+    updateEventTopic: async (ws, topic) => {
+      await store.updateEventTopic(ws, topic)
+      await kernel.events.refreshTopics(ws)
+    },
+    removeEventTopic: async (ws, id) => {
+      await store.removeEventTopic(ws, id)
+      await kernel.events.refreshTopics(ws)
+    },
+    getEvents: async (ws, query = {}) => {
+      const limit = Math.min(500, Math.max(1, query.limit ?? 100))
+      const upTo = query.before !== undefined ? String(Number(query.before) - 1) : undefined
+      return kernel.events.list(ws, { ...(upTo !== undefined ? { upTo } : {}), ...(query.topics?.length ? { topics: query.topics } : {}), newestFirst: true, limit })
+    },
     // The registry lives in directories, not in workspace.json, so these ride
     // `tree.changed` the way the MCP writes do — it is the signal the picker
     // and the Settings list already re-read on (docs/requirements-skills.md §7).
@@ -382,7 +406,7 @@ export function registerIpc(): void {
     proactiveDuplicate: (ws, name) => kernel.proactive.duplicate(ws, name),
     proactiveUpdate: (ws, name, patch) => kernel.proactive.update(ws, name, patch),
     proactiveRunNow: (ws, name) => kernel.proactive.runNow(ws, name),
-    watcherCreate: (ws, name) => kernel.watchers.create(ws, name),
+    watcherCreate: (ws, name, opts) => kernel.watchers.create(ws, name, opts),
     watcherDuplicate: (ws, name) => kernel.watchers.duplicate(ws, name),
     watcherUpdate: (ws, name, patch) => kernel.watchers.update(ws, name, patch),
     watcherStart: (ws, name) => kernel.watchers.start(ws, name),
@@ -391,6 +415,7 @@ export function registerIpc(): void {
     watcherWakeNow: async (ws, name) => kernel.watchers.wakeNow(ws, name),
     watcherCheckNow: async (ws, name) => kernel.watchers.checkNow(ws, name),
     watcherCancelWake: async (ws, name) => kernel.watchers.cancelWake(ws, name),
+    watcherDismissEvents: async (ws, name) => kernel.watchers.dismissEvents(ws, name),
     setTaskBranch: async (ws, name, branch) => {
       kernel.sessions.assertTaskWritable(ws, name)
       await store.setTaskBranch(ws, name, branch)

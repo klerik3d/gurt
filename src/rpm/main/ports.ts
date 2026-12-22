@@ -3,7 +3,7 @@
 // code — everything it knows about sessions, git, containers and
 // notifications comes through here.
 import type { SessionRole } from '../../shared/types'
-import type { CheckRun, CheckWait, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
+import type { CallReason, CheckRun, CheckWait, FileChange, ImportedThread, PrRead, PrRef, PublishComment, RanOn, RepoTree, RpmChatLine, SettledTurn } from '../core'
 
 export interface RpmPorts {
   sessions: SessionsPort
@@ -162,7 +162,9 @@ export interface CheckPort {
 }
 
 export interface NotifyPort {
-  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; open: { finding?: string; filter?: 'you' | 'executor' } }): void
+  /** `reason`: why RPM called (`kind: 'called'` only) — what the host's `rpm.held`
+   *  event carries (docs/requirements-agent-events.md §4). */
+  notify(n: { sessionId: string; kind: 'called' | 'passed'; text: string; reason?: CallReason; open: { finding?: string; filter?: 'you' | 'executor' } }): void
 }
 
 /** The forge, as the host's own client of the github MCP server (requirements-rpm-review-entry §8). */

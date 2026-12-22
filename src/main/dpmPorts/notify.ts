@@ -15,6 +15,8 @@ const log = createLogger('dpm')
 export interface DpmNotifyPortDeps {
   /** A session of the scope to show a notification in when DPM names none. */
   fallback?: (ws: string, task: string, repo: string) => string | undefined
+  /** A delivery ended: where the `pr.merged` event fires (agent events §4). */
+  ended?: NonNullable<NotifyPort['ended']>
 }
 
 export function createDpmNotifyPort(notifications: Pick<Notifications, 'dpm'>, deps: DpmNotifyPortDeps = {}): NotifyPort {
@@ -30,6 +32,7 @@ export function createDpmNotifyPort(notifications: Pick<Notifications, 'dpm'>, d
         return
       }
       notifications.dpm({ sessionId: to, kind, detail: text, ws, task, repo })
-    }
+    },
+    ...(deps.ended ? { ended: deps.ended } : {})
   }
 }

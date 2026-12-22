@@ -218,4 +218,10 @@ export interface DomainEvents {
   /** DPM's state of a unit changed (`Dpm.onChange`, docs/requirements-delivery.md
    *  §12): the renderer re-reads `dpmState`, `dpmUnits` or `dpmQueue`. */
   dpm: { ws: string; task: string; repo: string }
+  /** An event was appended to a workspace's log (docs/requirements-agent-events.md
+   *  §5): the scheduler re-runs (event wakes), the renderer re-reads the log
+   *  view and the orchestrators' pending events. No text, no refs. */
+  'agent.event': { ws: string; id: string; topic: string }
+  /** A workspace's event-topic registry changed (Settings → Events, the operator). */
+  'agent.topics': { ws: string }
 }
