@@ -6247,3 +6247,205 @@ button.chip-x {
 .subagent-card > summary { cursor: pointer; }
 .subagent-card > summary > .chat-hint { margin-inline-start: 10px; }
 .subagent-card[open] > summary { margin-bottom: 8px; }
+
+/* ---- Agent events (docs/requirements-agent-events.md §10) ----
+   The topic picker inline in a settings phrase, the turn's events card,
+   the orchestrator header's count, Settings → Events. */
+.topic-pick {
+  display: inline-block;
+}
+.topic-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 360px;
+  height: 22px;
+  padding: 0 8px;
+  background: var(--app);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-12);
+}
+.topic-pick-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.topic-pick-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick-menu.topic-menu {
+  right: auto;
+  min-width: 300px;
+  max-height: 300px;
+}
+.pick-menu.topic-menu.right {
+  left: auto;
+  right: 0;
+}
+.topic-menu .menu-head {
+  padding: 6px 9px 2px;
+  font-size: var(--fs-10);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.topic-check {
+  display: inline-flex;
+  width: 12px;
+  color: var(--accent);
+}
+.topic-menu .menu-meta.warn {
+  color: var(--yellow);
+}
+.wp-settings-group {
+  flex: none;
+}
+.wp-settings-group .wp-settings + .wp-settings {
+  border-top: 0;
+}
+.wp-events {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  background: none;
+  border: 1px solid var(--border2);
+  border-radius: var(--r-md);
+  color: var(--faint);
+  font-size: var(--fs-11);
+}
+.wp-events.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.turn-events {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  font-size: var(--fs-12);
+  color: var(--dim);
+}
+.turn-events-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.turn-events-list {
+  list-style: none;
+  margin: 5px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.turn-events-list li {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.turn-events-topic {
+  color: var(--accent);
+  flex: none;
+}
+.turn-events-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.turn-events-json {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  max-height: 280px;
+  overflow: auto;
+  background: var(--app);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-11);
+  white-space: pre;
+  color: var(--text);
+}
+.turn-events-more {
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: var(--fs-11);
+}
+.ev-group {
+  margin-top: 2px;
+}
+.ev-topic-label {
+  flex: none;
+  font-size: var(--fs-12);
+  color: var(--dim);
+}
+.ev-log-head {
+  padding-top: 8px;
+}
+.ev-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.ev-log-row {
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+}
+.ev-log-row:first-child {
+  border-top: 0;
+}
+.ev-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-11);
+}
+.ev-log-topic {
+  color: var(--accent);
+}
+.ev-log-text {
+  margin-top: 3px;
+  font-size: var(--fs-13);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ev-log-refs {
+  margin-top: 3px;
+  font-size: var(--fs-11);
+  overflow-wrap: anywhere;
+}
+.ev-log-older {
+  align-self: flex-start;
+}
+.pa-runs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pa-run {
+  font-size: var(--fs-12);
+  min-width: 0;
+}
+.pa-run.folded {
+  color: var(--faint);
+}
+.pa-run-time {
+  flex: none;
+  min-width: 64px;
+}
+.pa-run-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

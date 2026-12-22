@@ -65,6 +65,17 @@ await kernel.ready
 kernel.proactive.stop()
 const sm = kernel.sessions
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+/** Until a queued wake's own write has landed: the drain delivers it only then
+ *  (§5.1). Waited for, not guessed with a fixed tick: on a loaded CI runner the
+ *  write can take longer than any short sleep. */
+async function landed(live) {
+  for (let i = 0; i < 500 && live.wakeWriting; i++) await tick(10)
+  assert.equal(live.wakeWriting, undefined, "the wake's write never landed")
+}
+/** Until `n` turns have run (a prompt drains in the background). */
+async function turns(r, n) {
+  for (let i = 0; i < 500 && r.ran.length < n; i++) await tick(10)
+}
 const info = (id) => sm.sessionInfo(id)
 const queued = (id) => sm['sessions'].get(id).pending
 const position = (id) => info(id).watcher.events?.position
@@ -164,7 +175,7 @@ test('a turn, a pause and a plan hold each hold events back; afterwards ONE wake
   live.busy = false
   sm.schedule()
   assert.equal(queued(id).length, 1, 'after the turn: one wake')
-  await tick(50) // the wake's own write lands first
+  await landed(live)
   const r = running(id)
   try {
     await sm['drainPending'](live)
@@ -202,7 +213,7 @@ test('a wakeup or a fired watch due with events gives ONE wake, counted once', a
   const o = queued(a.id)[0].origin
   assert.ok(o.at && o.events && !o.events.only, 'the wakeup is the wake; it carries the events')
   assert.match(queued(a.id)[0].text, /Wakeup 1\/50/)
-  await tick(50)
+  await landed(a.live)
   const r = running(a.id)
   try {
     await sm['drainPending'](a.live)
@@ -236,7 +247,7 @@ test("the deadline's final wake lists the pending events", async () => {
   assert.equal(queued(id).length, 1)
   assert.equal(queued(id)[0].origin.final, 'deadline')
   assert.ok(queued(id)[0].origin.events)
-  await tick(50)
+  await landed(live)
   const r = running(id)
   try {
     await sm['drainPending'](live)
@@ -281,7 +292,7 @@ test('a restart between queue and take re-delivers once: the position moves only
   const before = position(id)
   const ids = await burst(2, 'slack-dm')
   sm.schedule()
-  await tick(50)
+  await landed(live)
   const file = path.join(GURT_ROOT, ws, name, 'sessions.json')
   const onDisk = () => JSON.parse(fs.readFileSync(file, 'utf8')).find((r) => r.info.id === id)
   assert.equal(onDisk().info.watcher.events.position, before, 'queued: the position is unmoved on disk')
@@ -309,11 +320,11 @@ test('a typed message with events pending: ONE turn, position moved, wakeups unc
   const ids = await burst(2, 'slack-dm')
   sm.schedule()
   assert.equal(queued(id).length, 1, 'an event wake is queued')
-  await tick(50)
+  await landed(live)
   const r = running(id)
   try {
     await sm.prompt(id, 'what is new?')
-    await tick()
+    await turns(r, 1)
     assert.equal(r.ran.length, 1, 'one turn: the typed message replaced the event wake')
     assert.equal(r.ran[0].text, 'what is new?', 'the typed text is the prompt')
     assert.equal(r.ran[0].taken.standalone, false)
@@ -324,7 +335,7 @@ test('a typed message with events pending: ONE turn, position moved, wakeups unc
     // Events inside their 30 s ride it too.
     const fresh = await burst(1, 'slack-dm', 0)
     await sm.prompt(id, 'and now?')
-    await tick()
+    await turns(r, 2)
     assert.equal(r.ran.length, 2)
     assert.equal(r.ran[1].taken.entry.upTo, fresh[0])
   } finally {
@@ -337,7 +348,7 @@ test('overflow: 31 events list 30 and take 31', async () => {
   const { id, live } = await stage({}, ['slack-mention'])
   const ids = await burst(31, 'slack-mention')
   sm.schedule()
-  await tick(50)
+  await landed(live)
   const r = running(id)
   try {
     await sm['drainPending'](live)

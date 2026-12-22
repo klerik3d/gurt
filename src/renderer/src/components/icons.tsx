@@ -54,6 +54,7 @@ export type IconName =
   | 'agent-head'
   | 'review-cycle'
   | 'branch-out'
+  | 'mail'
 
 const PATHS: Record<IconName, JSX.Element> = {
   list: (
@@ -287,6 +288,13 @@ const PATHS: Record<IconName, JSX.Element> = {
       <circle cx="15" cy="14" r="1.3" />
       <line x1="12" y1="8" x2="12" y2="4" />
       <circle cx="12" cy="3" r="1.3" />
+    </>
+  ),
+  // An envelope: agent events (Settings → Events, an orchestrator's topics).
+  mail: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
     </>
   ),
   bell: (

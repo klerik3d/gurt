@@ -24,6 +24,7 @@ await bundle({
     contents: `
       export { EnvModal } from ${S('EnvironmentsSection.tsx')}
       export { SkillModal } from ${S('SkillsSection.tsx')}
+      export { EventTopicModal, newTopicIdProblem } from ${S('EventsSection.tsx')}
       export { McpServerModal, McpValueRowEditor, mcpProblemField } from ${S('McpServersSection.tsx')}
       export { createElement } from 'react'
       export { renderToStaticMarkup } from 'react-dom/server'
@@ -39,7 +40,7 @@ await bundle({
 // Effects do not run in a static render; the Modal reads the focused element.
 Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } })
 Object.defineProperty(globalThis, 'window', { configurable: true, value: { gurt: {} } })
-const { EnvModal, SkillModal, McpServerModal, McpValueRowEditor, mcpProblemField, createElement, renderToStaticMarkup } =
+const { EnvModal, SkillModal, EventTopicModal, newTopicIdProblem, McpServerModal, McpValueRowEditor, mcpProblemField, createElement, renderToStaticMarkup } =
   await import(pathToFileURL(outfile).href)
 after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
@@ -76,7 +77,7 @@ test('every action error in the settings editors is announced', () => {
   // The save/delete (and move-origin) error of each editor, and the list's own
   // load/toggle error. A bare
   // `{error && <div className="error">{error}</div>}` is never announced.
-  const files = ['EnvironmentsSection', 'ReposSection', 'McpServersSection', 'SkillsSection', 'CredentialsSection', 'ClientsSection']
+  const files = ['EnvironmentsSection', 'ReposSection', 'McpServersSection', 'SkillsSection', 'EventsSection', 'CredentialsSection', 'ClientsSection']
   for (const name of files) {
     const src = fs.readFileSync(path.join(SETTINGS, `${name}.tsx`), 'utf8')
     const containers = [...src.matchAll(/<div className="error"[^>]*>\s*\{error\}/g)].map((m) => m[0])
@@ -100,6 +101,7 @@ test('a new editor opens with no message and Save enabled', () => {
   const editors = [
     ['environment', render(EnvModal, { repos: [] })],
     ['skill', render(SkillModal, { taken: [] })],
+    ['event topic', render(EventTopicModal, { taken: [], referencers: [] })],
     ...['http', 'npm', 'command'].map((kind) => [`mcp ${kind}`, render(McpServerModal, { taken: [], initialKind: kind })])
   ]
   for (const [name, html] of editors) {
@@ -125,7 +127,7 @@ test('required fields are marked before Save', () => {
 })
 
 test('no editor disables Save (or Test) on what is in the form', () => {
-  const files = ['EnvironmentsSection', 'ReposSection', 'McpServersSection', 'SkillsSection', 'CredentialsSection', 'ClientsSection']
+  const files = ['EnvironmentsSection', 'ReposSection', 'McpServersSection', 'SkillsSection', 'EventsSection', 'CredentialsSection', 'ClientsSection']
   for (const name of files) {
     const src = fs.readFileSync(path.join(SETTINGS, `${name}.tsx`), 'utf8')
     assert.doesNotMatch(src, /disabled=\{[^}]*(valid|invalid|Problem|credError)/, name)
@@ -158,6 +160,32 @@ test('skill: a name problem marks the name input, not the document', () => {
   const name = field(html, /placeholder="review-checklist"/)
   describedBy(html, name, /is not a valid skill name/)
   othersValid(html, name)
+})
+
+test('event topic: the three fields are required, and the id is fixed once saved', () => {
+  const fresh = render(EventTopicModal, { taken: [], referencers: [] })
+  assert.match(field(fresh, /placeholder="slack-mention"/), /aria-required="true"/)
+  assert.match(field(fresh, /placeholder="Slack mention"/), /aria-required="true"/)
+  assert.match(field(fresh, /placeholder="Someone mentioned me/), /aria-required="true"/)
+  assert.match(fresh, /<span class="fld-hint">required<\/span>/)
+  assert.doesNotMatch(fresh, />Delete</, 'a new topic has nothing to delete')
+  const saved = render(EventTopicModal, {
+    taken: [],
+    referencers: [],
+    initial: { id: 'slack-mention', label: 'Slack mention', description: 'd' }
+  })
+  assert.match(field(saved, /placeholder="slack-mention"/), /disabled=""/)
+  assert.match(saved, />Delete</)
+})
+
+test('event topic: a malformed, reserved or taken id is reported as it is typed', () => {
+  assert.equal(newTopicIdProblem('', []), undefined, 'empty waits for Save')
+  assert.equal(newTopicIdProblem('slack-mention', ['other']), undefined)
+  assert.equal(newTopicIdProblem('ci.release', []), undefined)
+  assert.match(newTopicIdProblem('Bad Id', []), /lowercase words/)
+  assert.match(newTopicIdProblem('pr.opened', []), /^Pick another ID: "pr\.opened" is gurt's own/)
+  assert.match(newTopicIdProblem('session', []), /^Pick another ID: "session" is gurt's own/)
+  assert.match(newTopicIdProblem('dup', ['dup']), /^Pick another ID: a topic "dup" already exists/)
 })
 
 test('mcp: an invalid URL marks the endpoint input', () => {

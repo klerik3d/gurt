@@ -271,7 +271,7 @@ export function useBusy<K extends string>(): [
 /** A menu's items that can take focus: `[role="menuitem"]` (an action) or
  *  `[role="menuitemradio"]` (a picker's choice), not disabled. */
 function menuItems(menu: Element): HTMLElement[] {
-  return [...menu.querySelectorAll<HTMLElement>('[role="menuitem"],[role="menuitemradio"]')].filter(
+  return [...menu.querySelectorAll<HTMLElement>('[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]')].filter(
     (el) => !el.matches(':disabled,[aria-disabled="true"]')
   )
 }

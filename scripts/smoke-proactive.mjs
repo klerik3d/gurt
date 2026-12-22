@@ -214,6 +214,11 @@ try {
   await page.click('.pa-row:has-text("triage")')
   await page.waitForSelector('.task-pane .chat-title:has-text("triage")', { timeout: 5000 })
   assert.equal(await page.locator('.task-pane .seclabel:text-is("RUNS")').count(), 0)
+  // Its history holds only what the sidebar cannot list: the skip and the
+  // collected run, not the kept one.
+  await page.waitForSelector('.pa-run:has-text("10 scopes waiting for you")', { timeout: 5000 })
+  await page.waitForSelector('.pa-run:has-text("nothing new to raise")', { timeout: 5000 })
+  assert.equal(await page.locator('.pa-run:has-text("raised the checkout crash")').count(), 0, 'the kept run is the sidebar\'s')
   await page.waitForSelector('.pa-phrase:has-text("Cron"):has-text("now 1/10")', { timeout: 5000 })
   assert.equal(await page.locator('.task-pane .tp-sec-hint').count(), 0, 'no grey captions')
   assert.ok((await page.locator('.task-pane .info-dot').count()) >= 4, 'hints sit behind "i" marks')

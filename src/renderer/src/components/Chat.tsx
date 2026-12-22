@@ -53,6 +53,7 @@ import { stamp } from '../time'
 import { clearChatJump, useChatJump } from '../chatJump'
 import { clearReviewJump, useReviewJump } from '../reviewJump'
 import { useHotkeys } from '../useHotkeys'
+import { TurnEventsCard } from './TurnEvents'
 import { bindingLabel, bindingMatchesEvent } from '../../../shared/hotkeys'
 
 const log = createLogger('chat')
@@ -147,7 +148,9 @@ export function Chat({
   snapshot?: SessionSnapshot | undefined
   sessionId: string
   log: string[]
-  composerNote?: ComposerNote | undefined
+  /** One row above the composer, or several (an orchestrator's pending
+   *  events above its wake controls). */
+  composerNote?: ComposerNote | readonly ComposerNote[] | undefined
   /** Select another session — where a duplicate's fresh draft is handed to. */
   onSelect: (id: string) => void
   onDeleted: () => void
@@ -802,6 +805,7 @@ function Msg({
           <span className="msg-dot msg-dot-user" />
           <div className="msg-you seclabel">YOU</div>
           <div className="msg-text user">{entry.text}</div>
+          {entry.events && <TurnEventsCard events={entry.events} at={entry.at} />}
           {!readOnly && (onRewind || onBranch) && (
             <div className="msg-actions">
               {onRewind && (
@@ -881,6 +885,7 @@ function Msg({
             <MsgTime at={entry.at} />
             <span className="msg-dot msg-dot-sm msg-dot-idle" />
             <RpmChatLine line={entry.rpm} />
+            {entry.events && <TurnEventsCard events={entry.events} at={entry.at} />}
           </div>
         )
       // A DPM line (docs/requirements-delivery.md §12): the same neutral dot. On a fix message the entry's text is
@@ -892,6 +897,7 @@ function Msg({
             <MsgTime at={entry.at} />
             <span className="msg-dot msg-dot-sm msg-dot-idle" />
             <DpmChatLine line={entry.dpm} entryText={entry.text} />
+            {entry.events && <TurnEventsCard events={entry.events} at={entry.at} />}
           </div>
         )
       return (
@@ -900,6 +906,7 @@ function Msg({
           <MsgTime at={entry.at} />
           <span className="msg-dot msg-dot-sm msg-dot-idle" />
           <div className="msg-sys mono">{entry.text}</div>
+          {entry.events && <TurnEventsCard events={entry.events} at={entry.at} />}
         </div>
       )
   }
@@ -1143,8 +1150,8 @@ function Composer({
    *  on the switch, which stays visible so its absence is never the question. */
   piiNote?: string | undefined
   /** What the session can no longer do, said once above the composer (an
-   *  ended proactive run's closed tools). */
-  note?: ComposerNote | undefined
+   *  ended proactive run's closed tools); an orchestrator's rows. */
+  note?: ComposerNote | readonly ComposerNote[] | undefined
 }) {
   const draft = composerDrafts.get(sessionId)
   const [text, setText] = useState(draft?.text ?? '')
@@ -1510,19 +1517,21 @@ function Composer({
           </div>
         </div>
       )}
-      {note && (
-        <div className="composer-note">
-          <InfoDot text={note.hint} />
-          <span className="composer-note-text" title={note.title ?? note.text}>
-            {note.text}
+      {(note === undefined ? [] : 'text' in note ? [note] : note).map((n, i) => (
+        // By place, not text: a row's text ticks (a countdown), and a remount
+        // would take focus off its button.
+        <div className="composer-note" key={i}>
+          <InfoDot text={n.hint} />
+          <span className="composer-note-text" title={n.title ?? n.text}>
+            {n.text}
           </span>
-          {note.actions?.map((a) => (
+          {n.actions?.map((a) => (
             <button key={a.label} className="btn btn-sm" title={a.title} disabled={a.disabled} onClick={a.onClick}>
               {a.label}
             </button>
           ))}
         </div>
-      )}
+      ))}
       <div className={`composer ${focused ? 'focused' : ''}`}>
         <input
           ref={imgRef}
