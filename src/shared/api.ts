@@ -50,6 +50,15 @@ import type { TerminalInfo, TerminalSnapshot } from './terminal'
 import type { FileDocument, FileEntry, FileImage, FileNavigation, FileNavigationResult } from './files'
 import type { ProactiveConfig } from './proactive'
 import type { WatcherConfig } from './watchers'
+import type { AgentEvent, EventTopic } from './agentEvents'
+
+/** `getEvents`' filter (the Settings → Events log view). */
+export interface EventLogQuery {
+  topics?: string[]
+  /** An event id: only older events (paging back). */
+  before?: string
+  limit?: number
+}
 import type { EntryChoice, RpmBrief, RpmCommand, RpmConfig, RpmConfigPatch, RpmState, RunSummary, Severity, VerdictTo } from '../rpm/core'
 import type { DeliveryView, DpmCommand, DpmConfig, DpmConfigPatch, DpmOverview, QueueView, UnitView } from '../dpm/core'
 
@@ -239,6 +248,22 @@ export interface GurtApi {
   updateMcpServer(ws: string, entry: McpRegistryEntry): Promise<void>
   /** Remove an MCP server (blocked while a session's selection names it). */
   removeMcpServer(ws: string, id: string): Promise<void>
+  /** The workspace's event topics (docs/requirements-agent-events.md §4):
+   *  `builtIn` are gurt's own, read-only; `topics` the workspace registry. */
+  getEventTopics(ws: string): Promise<{ builtIn: EventTopic[]; topics: EventTopic[] }>
+  /** Register an event topic. Rejects a malformed or duplicate id, a built-in
+   *  id or reserved namespace (session., rpm., pr., delivery., proactive.,
+   *  watcher.), a missing label or description. */
+  addEventTopic(ws: string, topic: EventTopic): Promise<void>
+  /** Update an event topic's label and description, matched by its id — an
+   *  id is never renamed. */
+  updateEventTopic(ws: string, topic: EventTopic): Promise<void>
+  /** Remove an event topic. Refused while a proactive agent emits to it or an
+   *  orchestrator subscribes to it; the refusal names them. */
+  removeEventTopic(ws: string, id: string): Promise<void>
+  /** The workspace's event log (retained 7 days), newest first: `topics`
+   *  filters, `before` (an id, exclusive) pages back, `limit` ≤ 500 (default 100). */
+  getEvents(ws: string, query?: EventLogQuery): Promise<AgentEvent[]>
   /**
    * The workspace's skill registry, read off disk
    * (`~/.gurt/<ws>/skills/*`, docs/requirements-skills.md §4.1). An entry whose
@@ -579,7 +604,7 @@ export interface GurtApi {
   proactiveRunNow(ws: string, name: string): Promise<string>
   /** Create a watcher (docs/requirements-watchers.md §2): a scope named `name`
    *  holding one draft session of role `watcher`. */
-  watcherCreate(ws: string, name: string): Promise<void>
+  watcherCreate(ws: string, name: string, opts?: { subscriptions?: string[] }): Promise<void>
   /** Relaunch: a new unstarted watcher with the same settings and start prompt
    *  (docs/requirements-watchers.md §14). Resolves to its name. */
   watcherDuplicate(ws: string, name: string): Promise<string>
@@ -597,6 +622,10 @@ export interface GurtApi {
   watcherCheckNow(ws: string, name: string): Promise<void>
   /** Withdraw the pending wakeup or the watch. */
   watcherCancelWake(ws: string, name: string): Promise<void>
+  /** The composer row's Dismiss (docs/requirements-agent-events.md §8.2): the
+   *  pending events are set aside — a queued event wake withdrawn, the
+   *  position moved past them. */
+  watcherDismissEvents(ws: string, name: string): Promise<void>
   // RPM — review process manager (t3v2 §3.2). Every method takes the executor's id.
   /** The executor's review runs, oldest first. */
   rpmRuns(executor: string): Promise<RunSummary[]>
@@ -736,6 +765,13 @@ const METHODS = {
   addMcpServer: 'write',
   updateMcpServer: 'write',
   removeMcpServer: 'write',
+  getEventTopics: 'read',
+  addEventTopic: 'write',
+  updateEventTopic: 'write',
+  removeEventTopic: 'write',
+  // Event text may carry what a DM said; until PII masking of event text is
+  // settled (docs/requirements-agent-events.md §13) the log is the user's alone.
+  getEvents: 'none',
   getSkills: 'read',
   getSkillDoc: 'read',
   addSkill: 'write',
@@ -873,6 +909,7 @@ const METHODS = {
   watcherWakeNow: 'none',
   watcherCheckNow: 'none',
   watcherCancelWake: 'none',
+  watcherDismissEvents: 'none',
   // RPM (t3v2 §3.2): reading a run is a diagnostic, everything else is the user's.
   rpmRuns: 'read',
   rpmState: 'read',
@@ -971,4 +1008,9 @@ export interface GurtEvents {
   rpm: DomainEvents['rpm']
   /** A delivery unit changed — re-read `dpmState`, `dpmUnits` or `dpmQueue`. */
   dpm: DomainEvents['dpm']
+  /** An event was appended to a workspace's log — re-read `getEvents`; the
+   *  orchestrators' pending counts ride `tree-changed` (their `WatcherView.events`). */
+  'agent-event': DomainEvents['agent.event']
+  /** A workspace's event-topic registry changed — re-read `getEventTopics`. */
+  'event-topics': DomainEvents['agent.topics']
 }

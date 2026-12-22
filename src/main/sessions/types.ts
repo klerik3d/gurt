@@ -20,6 +20,7 @@ import type {
 } from '../../shared/types'
 import type { CreateAction } from '../../shared/api'
 import type { PlanHold } from '../../shared/planUsage'
+import type { AgentEvent, EventTopic, TurnEvents } from '../../shared/agentEvents'
 import type { LivePlanState } from '../../shared/agentPlugin'
 import type {
   WakeLate,
@@ -140,6 +141,21 @@ export interface WatcherHooks {
   config(sessionId: string): WatcherConfig | undefined
   /** The host ended the watcher (`expired`) or it went blind: tell the user. */
   notify(sessionId: string, level: WatcherLevel, text: string, reason: 'expired' | 'blind'): void
+  /** Its pending events, oldest first: past `position` on its subscribed topics
+   *  (docs/requirements-agent-events.md §8.2). Absent hook or none: []. */
+  pendingEvents?(sessionId: string, position: string | undefined): AgentEvent[]
+}
+
+/** The events the drain took with a turn (docs/requirements-agent-events.md
+ *  §8.4), handed from the take to the turn's first round-trip. */
+export interface TakenEvents {
+  /** The event block the agent gets after the prompt's own text. */
+  block: string
+  /** The prompt is the block itself (an event wake): its timeline entry shows
+   *  the block's first line, and nothing is appended. */
+  standalone: boolean
+  /** What the prompt's timeline entry carries. */
+  entry: TurnEvents
 }
 
 /** One clone a session claims (see `SessionManager.claims`). */
@@ -272,6 +288,10 @@ export interface Session {
   wakeHeld?: WakeLate | undefined
   /** A watch's poll is in flight (§6.1): no turn starts until it ends. */
   polling?: boolean | undefined
+  /** Events taken with the turn about to be sent (set by the drain's take,
+   *  consumed by that turn's first round-trip). Memory only: the position
+   *  already moved in the take write. */
+  takenEvents?: TakenEvents | undefined
   modes?: SessionModes | undefined
   plan?: SessionSnapshot['plan'] | undefined
   commands?: SessionSnapshot['commands'] | undefined
@@ -379,6 +399,10 @@ export interface SessionEvents {
   proactiveFor: (ws: string, agent: string, sessionId: string) => ProactiveHooks
   /** A watcher's tools, bound to its own workspace, scope and session id. */
   watcherFor: (ws: string, task: string, sessionId: string) => WatcherToolHooks
+  /** The event topics a session's instructions describe
+   *  (docs/requirements-agent-events.md §6, §9): an orchestrator's
+   *  subscriptions, a proactive run's `emits`. Absent or none: no event text. */
+  eventTopicsFor?: (ws: string, task: string, sessionId: string) => EventTopic[] | undefined
   /** The admin surface for one operator session — the workspace binding of
    *  docs/requirements-session-operator.md §3.2: the session manager passes
    *  its own workspace and id, never anything the agent said. The id is the

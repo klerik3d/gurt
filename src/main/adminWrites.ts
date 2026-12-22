@@ -21,6 +21,7 @@
 import { createHash } from 'node:crypto'
 import type { GurtApi, WriteMethod } from '../shared/api'
 import type { EnvConfig, RepoConfig } from '../shared/types'
+import type { EventTopic } from '../shared/agentEvents'
 import {
   isLocalMcpEntry,
   mcpCredentialUses,
@@ -101,6 +102,9 @@ const ENTITY_OF: Record<WriteMethod, (a: Args) => string> = {
   addMcpServer: (a) => `mcp:${(a['entry'] as McpRegistryEntry).id}`,
   updateMcpServer: (a) => `mcp:${(a['entry'] as McpRegistryEntry).id}`,
   removeMcpServer: (a) => `mcp:${String(a['id'])}`,
+  addEventTopic: (a) => `topic:${String((a['topic'] as EventTopic | undefined)?.id ?? '')}`,
+  updateEventTopic: (a) => `topic:${String((a['topic'] as EventTopic | undefined)?.id ?? '')}`,
+  removeEventTopic: (a) => `topic:${String(a['id'])}`,
   addSkill: (a) => `skill:${String(a['name'])}`,
   updateSkill: (a) => `skill:${String(a['name'])}`,
   removeSkill: (a) => `skill:${String(a['name'])}`,
@@ -126,6 +130,8 @@ async function readEntity(ws: string, entity: string): Promise<unknown> {
       return (await store.getWorkspace(ws)).envs.find((e) => e.name === name)
     case 'mcp':
       return (await store.getMcpServers(ws)).find((e) => e.id === name)
+    case 'topic':
+      return (await store.getEventTopics(ws)).find((t) => t.id === name)
     case 'skill':
       if (!(await store.getSkills(ws)).some((s) => s.name === name)) return undefined
       return store.getSkillDoc(ws, name)
@@ -152,7 +158,7 @@ async function readEntity(ws: string, entity: string): Promise<unknown> {
       return store.getWelcomeMode()
   }
   throw new Error(
-    `unknown entity "${entity}" — one of repo:<name>, env:<name>, mcp:<id>, skill:<name>, ` +
+    `unknown entity "${entity}" — one of repo:<name>, env:<name>, mcp:<id>, topic:<id>, skill:<name>, ` +
       'task:<name>, defaults, agents, notification-prefs, hotkeys, welcome-mode'
   )
 }
@@ -164,6 +170,7 @@ async function allEntities(ws: string): Promise<string[]> {
     ...w.repos.map((r) => `repo:${r.name}`),
     ...w.envs.map((e) => `env:${e.name}`),
     ...(await store.getMcpServers(ws)).map((e) => `mcp:${e.id}`),
+    ...(await store.getEventTopics(ws)).map((t) => `topic:${t.id}`),
     ...(await store.getSkills(ws)).map((s) => `skill:${s.name}`),
     ...(await store.listTasks(ws)).map((t) => `task:${t}`),
     'defaults',
@@ -416,6 +423,18 @@ export function createAdminWrites(kernel: Kernel): AdminWrites {
       removeMcpServer: async (w, id) => {
         await store.removeMcpServer(w, id)
         changed()
+      },
+      addEventTopic: async (w, topic) => {
+        await store.addEventTopic(w, topic)
+        await kernel.events.refreshTopics(w)
+      },
+      updateEventTopic: async (w, topic) => {
+        await store.updateEventTopic(w, topic)
+        await kernel.events.refreshTopics(w)
+      },
+      removeEventTopic: async (w, id) => {
+        await store.removeEventTopic(w, id)
+        await kernel.events.refreshTopics(w)
       },
       addSkill: async (w, name, doc) => {
         await store.addSkill(w, name, doc)
