@@ -26,7 +26,7 @@ Target: gurt Electron app (this repo)
 > count and the composer row (`WatcherPane.tsx`, `TopicPicker.tsx`); the
 > events under a turn's prompt (`TurnEvents.tsx`); Start's text
 > (`orchestratorStartText`, Re-arm passes the wakeups left); the proactive
-> pane's "Emits", "Run only while someone listens" and its run history with
+> pane's "Emits", "Run only while someone listens" and the history of runs no longer kept, with
 > the quiet folds (`ProactivePane.tsx`). Tests: `agent-events-ui.test.mjs`,
 > additions to `settings-a11y.test.mjs`. Where the UI reads beyond §10: the
 > composer row says `— due now` once the 30 s are up (a turn in flight, a plan

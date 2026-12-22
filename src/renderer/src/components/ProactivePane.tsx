@@ -121,6 +121,12 @@ export function ProactivePane({
 
   if (!agent) return <div className="pane-note">Proactive agent not found</div>
 
+  // The history the sidebar cannot show: the runs whose sessions are gone
+  // (skips, quiet folds, collected runs). The kept ones are listed under the
+  // agent there, so they are not repeated here.
+  const kept = new Set(agent.sessions.filter((s) => !s.template).map((s) => s.id))
+  const history = agent.state.runs.filter((r) => !kept.has(r.id))
+
   const update = (patch: Partial<ProactiveConfig>): void => {
     window.gurt.proactiveUpdate(ws, name, patch).catch((e: unknown) => alertDialog(errorText(e)))
   }
@@ -472,12 +478,12 @@ export function ProactivePane({
 
         <div className="tp-section">
           <div className="seclabel-row">
-            <span className="seclabel">RUNS</span>
-            <InfoDot text="Newest first. Skipped slots in a row are one line, and so are an event producer's quiet runs (finished, and published, raised and attached nothing); their sessions are not kept." />
+            <span className="seclabel">HISTORY</span>
+            <InfoDot text="Runs whose sessions are no longer kept, newest first. Skipped slots in a row are one line, and so are an event producer's quiet runs (finished, and published, raised and attached nothing). The runs still kept are listed under the agent in the sidebar." />
           </div>
-          {!agent.state.runs.length && <div className="tp-dashed">No runs yet</div>}
+          {!history.length && <div className="tp-dashed">Nothing yet</div>}
           <ul className="pa-runs">
-            {agent.state.runs.slice(0, runsShown).map((r) => {
+            {history.slice(0, runsShown).map((r) => {
               const folded = !!r.quiet || r.outcome === 'skipped'
               const text = runText(r, Date.now())
               return (
@@ -491,9 +497,9 @@ export function ProactivePane({
               )
             })}
           </ul>
-          {agent.state.runs.length > runsShown && (
+          {history.length > runsShown && (
             <button type="button" className="btn-link pa-more" onClick={() => setRunsShown((n) => n + PAGE * 2)}>
-              show more ({agent.state.runs.length - runsShown})
+              show more ({history.length - runsShown})
             </button>
           )}
         </div>
