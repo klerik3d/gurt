@@ -43,7 +43,7 @@ export function SessionPane({
   queuePosition?: number | undefined
   log: string[]
   /** A line above a started session's composer — see `Chat`. */
-  composerNote?: ComposerNote | undefined
+  composerNote?: ComposerNote | readonly ComposerNote[] | undefined
   /** Select another session — where a duplicate's fresh draft is handed to. */
   onSelect: (id: string) => void
   onDeleted: () => void

@@ -7,7 +7,9 @@ import {
   PROACTIVE_BOUNDS,
   isPendingScope,
   cronError,
-  type ProactiveConfig
+  quietRunsText,
+  type ProactiveConfig,
+  type ProactiveRun
 } from '../../../shared/proactive'
 import { LabelTag } from './tags'
 import { alertDialog, confirmDialog } from '../dialog'
@@ -16,7 +18,27 @@ import { logErr } from '../log'
 import { run } from '../async'
 import { ConfigTab } from './ConfigTab'
 import { Dot, Icon, InfoDot } from './icons'
-import { everyLabel, proactiveDot } from './ProactiveSidebar'
+import { OUTCOME_TONE, everyLabel, proactiveDot, runTime } from './ProactiveSidebar'
+import { TopicPicker, useEventTopics } from './TopicPicker'
+
+/** One line of the run history: how it ended and what it did. A fold of quiet
+ *  runs (agent events §7) and a fold of skipped slots read as one line each. */
+function runText(r: ProactiveRun, now: number): string {
+  // The fold's time is its latest run; the text says since when.
+  if (r.quiet) return quietRunsText(r.quiet, now)
+  if (r.outcome === 'skipped') {
+    const why = r.skip === 'unheard' ? 'nobody listens' : (r.summary ?? '')
+    const until = r.endedAt && r.endedAt !== r.startedAt ? ` · last ${runTime(r.endedAt)}` : ''
+    return `skipped${why ? ` — ${why}` : ''}${until}`
+  }
+  const did = [
+    r.emitted ? `${r.emitted} event${r.emitted === 1 ? '' : 's'}` : '',
+    r.proposed.length ? `${r.proposed.length} raised` : '',
+    r.attached.length ? `${r.attached.length} attached` : ''
+  ].filter(Boolean)
+  const detail = r.error ?? r.summary
+  return [r.outcome, did.join(', '), detail].filter(Boolean).join(' — ')
+}
 
 type NumberKey = keyof typeof PROACTIVE_BOUNDS
 const NUMBER_KEYS = Object.keys(PROACTIVE_BOUNDS) as NumberKey[]
@@ -94,6 +116,8 @@ export function ProactivePane({
   }, [labelKey])
   const [advanced, setAdvanced] = useState(false)
   const [scopesShown, setScopesShown] = useState(PAGE)
+  const [runsShown, setRunsShown] = useState(PAGE)
+  const topics = useEventTopics(ws)
 
   if (!agent) return <div className="pane-note">Proactive agent not found</div>
 
@@ -285,6 +309,50 @@ export function ProactivePane({
 
         <div className="tp-section">
           <div className="seclabel-row">
+            <span className="seclabel">EVENTS</span>
+            <InfoDot
+              text={
+                'An event producer publishes what it finds to topics with `emit_event`, one event per item, and ' +
+                'orchestrators that subscribe to a topic wake on it. Its runs that publish, raise and attach ' +
+                'nothing fold into one quiet line, and it is not skipped when the waiting limit is reached. ' +
+                'Before leaving a producer with a Slack connector on by itself, run it by hand and check that a ' +
+                'post is refused. Topics are defined in Settings → Events.'
+              }
+            />
+          </div>
+          <div className="pa-phrase">
+            <span>Emits</span>
+            <TopicPicker
+              label="Emits"
+              topics={topics}
+              builtIns={false}
+              selected={agent.config.emits ?? []}
+              onChange={(next) => update({ emits: next })}
+            />
+          </div>
+          <label className="rv-check">
+            <input
+              type="checkbox"
+              checked={!!agent.config.onlyWhenSubscribed}
+              disabled={!agent.config.emits?.length}
+              title={agent.config.emits?.length ? undefined : 'Pick a topic it emits first'}
+              onChange={(e) => update({ onlyWhenSubscribed: e.target.checked })}
+            />
+            <span>Run only while someone listens</span>
+            <InfoDot
+              text={
+                'A run starts only while an orchestrator that is running and not paused subscribes to one of the ' +
+                'topics it emits; otherwise the slot is skipped as "nobody listens". When such an orchestrator ' +
+                'starts or resumes, a missed slot runs at once.'
+              }
+            />
+          </label>
+        </div>
+
+        <div className="tp-sep" />
+
+        <div className="tp-section">
+          <div className="seclabel-row">
             <span className="seclabel">LABEL</span>
             <InfoDot text="A short word shown in the sidebar on every scope this agent raises, and next to the agent. Clear the word to remove the label." />
           </div>
@@ -396,6 +464,36 @@ export function ProactivePane({
           {scopes.length > scopesShown && (
             <button type="button" className="btn-link pa-more" onClick={() => setScopesShown((n) => n + PAGE * 2)}>
               show more ({scopes.length - scopesShown})
+            </button>
+          )}
+        </div>
+
+        <div className="tp-sep" />
+
+        <div className="tp-section">
+          <div className="seclabel-row">
+            <span className="seclabel">RUNS</span>
+            <InfoDot text="Newest first. Skipped slots in a row are one line, and so are an event producer's quiet runs (finished, and published, raised and attached nothing); their sessions are not kept." />
+          </div>
+          {!agent.state.runs.length && <div className="tp-dashed">No runs yet</div>}
+          <ul className="pa-runs">
+            {agent.state.runs.slice(0, runsShown).map((r) => {
+              const folded = !!r.quiet || r.outcome === 'skipped'
+              const text = runText(r, Date.now())
+              return (
+                <li key={r.id} className={`queue-row pa-run${folded ? ' folded' : ''}`}>
+                  <Dot tone={r.quiet ? 'faint' : OUTCOME_TONE[r.outcome]} pulse={r.outcome === 'running'} hollow={folded} />
+                  <span className="mono dim pa-run-time">{runTime(r.quiet ? (r.endedAt ?? r.startedAt) : r.startedAt)}</span>
+                  <span className="pa-run-text" title={text}>
+                    {text}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+          {agent.state.runs.length > runsShown && (
+            <button type="button" className="btn-link pa-more" onClick={() => setRunsShown((n) => n + PAGE * 2)}>
+              show more ({agent.state.runs.length - runsShown})
             </button>
           )}
         </div>

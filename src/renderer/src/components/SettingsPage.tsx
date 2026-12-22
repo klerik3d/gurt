@@ -9,6 +9,7 @@ import { ClientsSection } from './settings/ClientsSection'
 import { McpServersSection } from './settings/McpServersSection'
 import { AgentAccessSection } from './settings/AgentAccessSection'
 import { SkillsSection } from './settings/SkillsSection'
+import { EventsSection } from './settings/EventsSection'
 import { NotificationsSection } from './settings/NotificationsSection'
 import { MaskingSection } from './settings/MaskingSection'
 import { HotkeysSection } from './settings/HotkeysSection'
@@ -23,6 +24,7 @@ export const SETTINGS_SECTIONS = [
   'agentAccess',
   'mcp',
   'skills',
+  'events',
   'credentials',
   'masking',
   'notifications',
@@ -51,6 +53,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   agentAccess: 'sliders',
   mcp: 'globe',
   skills: 'folder',
+  events: 'mail',
   credentials: 'key',
   masking: 'eye-lock',
   notifications: 'bell',
@@ -93,7 +96,9 @@ const GENERAL_SECTIONS = [
   'hotkeys'
 ] as const satisfies readonly SettingsSection[]
 
-const ADVANCED_SECTIONS = ['mcp', 'skills'] as const satisfies readonly SettingsSection[]
+// `events`: the topics proactive agents publish to and orchestrators wake on
+// (docs/requirements-agent-events.md §4) — pluggable capability, like the two.
+const ADVANCED_SECTIONS = ['mcp', 'skills', 'events'] as const satisfies readonly SettingsSection[]
 
 /** Nav label for a section — the id capitalized, unless {@link SECTION_LABEL}
  *  overrides it. */
@@ -204,6 +209,7 @@ export function SettingsPage({
         {section === 'agentAccess' && <AgentAccessSection tree={tree} ws={ws} />}
         {section === 'mcp' && <McpServersSection ws={ws} />}
         {section === 'skills' && <SkillsSection tree={tree} ws={ws} />}
+        {section === 'events' && <EventsSection tree={tree} ws={ws} />}
         {section === 'credentials' && <CredentialsSection />}
         {section === 'masking' && <MaskingSection />}
         {section === 'notifications' && <NotificationsSection />}

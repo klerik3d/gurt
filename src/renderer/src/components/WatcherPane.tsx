@@ -18,6 +18,8 @@ import { ConfigTab } from './ConfigTab'
 import type { ComposerNote } from './Chat'
 import { Dot, Icon, InfoDot } from './icons'
 import { WATCHER_TONE } from './WatcherSidebar'
+import { TopicPicker, useEventTopics, useLastEvent } from './TopicPicker'
+import { orchestratorStartText } from '../../../shared/agentEvents'
 
 /** "Watching `cmd` every 60 s for exit0 · 21 checks · last "RUNNING" 14:31 · times out in 12:00" (§5.3). */
 function watchLine(watch: ActiveWatch, now: number): string {
@@ -52,17 +54,21 @@ export function WatcherPane({
   snapshots,
   renderSession,
   onDeleted,
-  onDuplicated
+  onDuplicated,
+  onStale
 }: {
   tree: Tree | null
   ws: string
   name: string
   snapshots: Record<string, SessionSnapshot>
   /** The watcher's session in the ordinary session view. */
-  renderSession: (sessionId: string, composerNote: ComposerNote | undefined) => ReactNode
+  renderSession: (sessionId: string, composerNote: readonly ComposerNote[]) => ReactNode
   onDeleted: () => void
   /** The copy's name, to open it. */
   onDuplicated: (name: string) => void
+  /** The tree's view of it is behind its session (the event position moved):
+   *  re-read the tree. */
+  onStale?: () => void
 }) {
   const view = tree?.workspaces.find((w) => w.name === ws)?.watchers.find((w) => w.name === name)
   const sessionId = view?.sessionId
@@ -100,6 +106,21 @@ export function WatcherPane({
   const [prompt, setPrompt] = useState(snapshot?.info.startPrompt ?? '')
   const [limitsOpen, setLimitsOpen] = useState(false)
   useEffect(() => setPrompt(snapshot?.info.startPrompt ?? ''), [snapshot?.info.startPrompt])
+
+  // Agent events (docs/requirements-agent-events.md §8): the topics on offer,
+  // the newest event on its subscriptions, and its pending count — which the
+  // tree carries (`WatcherView.events`) but a take or Dismiss does not
+  // announce there, only on the session: re-read the tree when they disagree.
+  const topics = useEventTopics(ws)
+  const subscriptions = view?.config.subscriptions ?? []
+  const lastEvent = useLastEvent(ws, subscriptions)
+  const snapPosition = snapshot?.info.watcher?.events?.position
+  const viewPosition = view?.events?.position
+  useEffect(() => {
+    if (snapPosition !== undefined && snapPosition !== viewPosition) onStale?.()
+    // Only a change of either position re-asks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snapPosition, viewPosition])
 
   if (!view) return <div className="pane-note">Orchestrator not found</div>
   const info = snapshot?.info ?? view.session
@@ -140,12 +161,16 @@ export function WatcherPane({
 
   /** Start and Re-arm are one act: the user approving the watcher's own wake turns (§8). */
   const approve = async (rearm: boolean): Promise<void> => {
-    const newDeadline = !!w && Date.parse(w.deadlineAt) <= Date.now() + config.minDelayMinutes * 60_000
+    const at = Date.now()
+    const newDeadline = !!w && Date.parse(w.deadlineAt) <= at + config.minDelayMinutes * 60_000
+    // §9's text: the turns it may run (on a Re-arm, the ones left) and until when.
     const ok = await confirmDialog(
-      `This orchestrator runs turns on its own: at most ${config.maxWakeups}` +
-        `${rearm && w ? ` (${Math.max(0, config.maxWakeups - w.wakeups)} left)` : ''}, ` +
-        `${rearm ? (newDeadline ? `with a new deadline ${config.maxHours} h from now` : `keeping the deadline ${w ? clockText(w.deadlineAt, Date.now()) : ''}`) : `until ${config.maxHours} h after the start`}. ` +
-        'It never changes code; it reads its sources and calls you when something needs you.',
+      orchestratorStartText({
+        maxWakeups: rearm && w ? Math.max(0, config.maxWakeups - w.wakeups) : config.maxWakeups,
+        deadlineAt:
+          rearm && w && !newDeadline ? w.deadlineAt : new Date(at + config.maxHours * 3_600_000).toISOString(),
+        now: at
+      }),
       { title: rearm ? 'Re-arm orchestrator' : 'Start orchestrator', confirmText: rearm ? 'Re-arm' : 'Start' }
     )
     if (!ok) return
@@ -219,7 +244,7 @@ export function WatcherPane({
         ]
   // A row of disabled buttons offers nothing to do (a final wake left only a
   // greyed Wake now): no row then.
-  const composerNote: ComposerNote | undefined = actions.some((a) => !a.disabled)
+  const stateNote: ComposerNote | undefined = actions.some((a) => !a.disabled)
     ? {
         text: phrase.text,
         title: stateLine(),
@@ -227,8 +252,53 @@ export function WatcherPane({
         actions
       }
     : undefined
+  // Its pending events (agent events §8.2, §8.4): when they go out, and Dismiss.
+  const events = view.events
+  const pending = active ? (events?.pending ?? 0) : 0
+  const dueIn = events?.dueAt ? Date.parse(events.dueAt) - now : undefined
+  const eventsWhen = !config.wakeups
+    ? 'paused'
+    : w?.final
+      ? 'with your next message'
+      : dueIn !== undefined && dueIn > 0 && !events?.queued
+        ? `in ${formatCountdown(dueIn)}`
+        : 'due now'
+  const eventsNote: ComposerNote | undefined = pending
+    ? {
+        text: `📨 ${pending} event${pending === 1 ? '' : 's'} pending — ${eventsWhen}`,
+        title:
+          `${pending} event${pending === 1 ? '' : 's'} on ${subscriptions.join(', ')} since ` +
+          `${events?.oldestAt ? clockText(events.oldestAt, now) : '—'}`,
+        hint:
+          'Events wake the orchestrator 30 s after the first of them, as one wake that counts like any wakeup. ' +
+          'A turn that starts sooner takes them along, a message you type included. ' +
+          'Dismiss sets them aside: they are not delivered.',
+        actions: [
+          {
+            label: 'Dismiss',
+            title: 'Set these events aside without waking the orchestrator',
+            onClick: () => guard(window.gurt.watcherDismissEvents(ws, name).then(() => onStale?.()))
+          }
+        ]
+      }
+    : undefined
+  const composerNote: ComposerNote[] = [eventsNote, stateNote].filter((n): n is ComposerNote => !!n)
+  /** "3 events pending · last event 14:09" — the pane's word on its subscriptions. */
+  const eventsTitle = subscriptions.length
+    ? [
+        active ? (pending ? `${pending} event${pending === 1 ? '' : 's'} pending` : 'No events pending') : '',
+        lastEvent ? `last event ${clockText(lastEvent.at, now)}` : 'no event on these topics in the last 7 days'
+      ]
+        .filter(Boolean)
+        .join(' · ')
+        .replace(/^./, (c) => c.toUpperCase())
+    : 'Subscribed to no topics'
 
-  const headTitle = [stateLine(), w ? `wakeups ${w.wakeups}/${config.maxWakeups} · deadline ${clockText(w.deadlineAt, now)}` : '']
+  const headTitle = [
+    stateLine(),
+    w ? `wakeups ${w.wakeups}/${config.maxWakeups} · deadline ${clockText(w.deadlineAt, now)}` : '',
+    subscriptions.length ? `wake on ${subscriptions.join(', ')} · ${eventsTitle}` : ''
+  ]
     .filter(Boolean)
     .join('\n')
   const head = (
@@ -241,6 +311,19 @@ export function WatcherPane({
       <span className="dim pa-head-status" title={headTitle}>
         {phrase.text}
       </span>
+      {!draft && subscriptions.length > 0 && (
+        <button
+          type="button"
+          className={`wp-events${pending ? ' on' : ''}`}
+          title={`Wake on ${subscriptions.join(', ')}\n${eventsTitle}`}
+          aria-label={`Wake on ${subscriptions.join(', ')}. ${eventsTitle}`}
+          aria-expanded={limitsOpen}
+          onClick={() => setLimitsOpen((o) => !o)}
+        >
+          <Icon name="mail" size={12} className="icon-fixed" />
+          <span className="mono">{pending}</span>
+        </button>
+      )}
       <span className="spacer" />
       {draft && !w?.end && (
         <button className="btn btn-sm btn-primary" disabled={!snapshot} onClick={run(() => approve(false))}>
@@ -265,7 +348,7 @@ export function WatcherPane({
       {!draft && (
         <button
           className={`icon-sq bordered${limitsOpen ? ' active' : ''}`}
-          title="Limits: wakeups, deadline, delay between looks"
+          title="Limits and topics: wakeups, deadline, delay between looks, what wakes it"
           aria-pressed={limitsOpen}
           onClick={() => setLimitsOpen((o) => !o)}
         >
@@ -278,6 +361,35 @@ export function WatcherPane({
       <button className="icon-sq bordered" title="Delete orchestrator" onClick={run(del)}>
         <Icon name="trash" size={13} />
       </button>
+    </div>
+  )
+
+  const subscriptionsPhrase = (
+    <div className="pa-phrase wp-settings">
+      <span>Wake on</span>
+      <TopicPicker
+        label="Wake on"
+        topics={topics}
+        selected={subscriptions}
+        title={eventsTitle}
+        onChange={(next) => update({ subscriptions: next })}
+      />
+      {/* Pending only means something once it runs (Start begins at the head). */}
+      {subscriptions.length > 0 && (active || lastEvent) && (
+        <span className="dim pa-now" title={eventsTitle}>
+          ({[active ? `${pending} pending` : '', lastEvent ? `last event ${clockText(lastEvent.at, now)}` : '']
+            .filter(Boolean)
+            .join(' · ')}
+          )
+        </span>
+      )}
+      <InfoDot
+        text={
+          'A new event on one of these topics wakes the orchestrator 30 s after it arrives — a burst is one wake, ' +
+          'counted like any wakeup — and the events ride whatever turn starts first, a message you type included. ' +
+          'Start and Re-arm begin at the newest event: nothing from before is delivered. Topics are defined in Settings → Events.'
+        }
+      />
     </div>
   )
 
@@ -319,6 +431,13 @@ export function WatcherPane({
           <div className="tp-sep" />
           <div className="tp-section">
             <div className="seclabel-row">
+              <span className="seclabel">EVENTS</span>
+            </div>
+            {subscriptionsPhrase}
+          </div>
+          <div className="tp-sep" />
+          <div className="tp-section">
+            <div className="seclabel-row">
               <span className="seclabel" id={instructionsLabelId}>INSTRUCTIONS</span>
               <InfoDot text="What to watch, how to look, when to call you. This is the first turn; further instructions are typed into the chat." />
             </div>
@@ -351,7 +470,12 @@ export function WatcherPane({
   return (
     <div className="task-pane">
       {head}
-      {limitsOpen && settings}
+      {limitsOpen && (
+        <div className="wp-settings-group">
+          {settings}
+          {subscriptionsPhrase}
+        </div>
+      )}
       <div className="wp-session">{sessionId && renderSession(sessionId, composerNote)}</div>
     </div>
   )

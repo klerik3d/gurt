@@ -25,7 +25,7 @@ export function proactiveDot(a: ProactiveAgentView): {
 }
 
 /** A run's dot, by how it ended. */
-const OUTCOME_TONE: Record<ProactiveRun['outcome'], Tone> = {
+export const OUTCOME_TONE: Record<ProactiveRun['outcome'], Tone> = {
   running: 'accent',
   skipped: 'faint',
   finished: 'green',
@@ -46,7 +46,7 @@ export function everyLabel(minutes: number): string {
 }
 
 /** A run's start: the time alone today, the date and time before. */
-function runTime(iso: string): string {
+export function runTime(iso: string): string {
   const d = new Date(iso)
   return d.toDateString() === new Date().toDateString()
     ? d.toLocaleTimeString(undefined, { timeStyle: 'short' })

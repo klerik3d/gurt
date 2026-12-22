@@ -1,6 +1,6 @@
 # Requirements: agent events — topics, an event log, and waking on them
 
-Status: **backend built (§4–§10; §12 items 1–7 and 9), UI not built** ·
+Status: **built (§4–§10; §12 items 1–7 and 9)** ·
 Target: gurt Electron app (this repo)
 
 > **Built (backend), 2026-12-22.** The registry in `workspace.json` with store
@@ -20,10 +20,22 @@ Target: gurt Electron app (this repo)
 > `watcher-events.test.mjs`, and additions to `gurt-mcp`, `proactive`,
 > `watchers` and `dpm-engine` tests.
 >
-> **Not built:** the UI (Settings → Events, the pane's subscriptions, the
-> composer row, the proactive pane, Start's confirmation in the renderer: the
-> text is exported, `orchestratorStartText`). §7.1 / §12 item 8 (by hand,
-> never done here). PII masking of event text (§10, still open).
+> **UI built, 2026-12-22.** Settings → Events (`settings/EventsSection.tsx`:
+> the registry, the referencer refusal as `role="alert"`, the log paged and
+> filtered by topic); the orchestrator pane's "Wake on" picker, the header's
+> count and the composer row (`WatcherPane.tsx`, `TopicPicker.tsx`); the
+> events under a turn's prompt (`TurnEvents.tsx`); Start's text
+> (`orchestratorStartText`, Re-arm passes the wakeups left); the proactive
+> pane's "Emits", "Run only while someone listens" and its run history with
+> the quiet folds (`ProactivePane.tsx`). Tests: `agent-events-ui.test.mjs`,
+> additions to `settings-a11y.test.mjs`. Where the UI reads beyond §10: the
+> composer row says `— due now` once the 30 s are up (a turn in flight, a plan
+> hold) and `— with your next message` only after the final wake; a new event
+> re-reads the tree in the renderer (`WatcherView.events` rides `tree-changed`,
+> which an event, a take or Dismiss does not send).
+>
+> **Not built:** §7.1 / §12 item 8 (by hand, never done here). PII masking of
+> event text (§10, still open).
 >
 > **Where the build differs from the text below:**
 >

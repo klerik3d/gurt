@@ -407,8 +407,18 @@ export function App() {
         prev.map((n) => (n.sessionId === sessionId && !n.read ? { ...n, read: true } : n))
       )
     })
+    // A new event can change an orchestrator's pending count, which rides the
+    // tree (`WatcherView.events`) but not `tree-changed`: re-read it, once per
+    // burst (a producer run may emit 20 in a row).
+    let eventTimer: ReturnType<typeof setTimeout> | undefined
+    const offAgentEvent = window.gurt.onAgentEvent(() => {
+      clearTimeout(eventTimer)
+      eventTimer = setTimeout(refreshTree, 300)
+    })
     return () => {
       offTree()
+      offAgentEvent()
+      clearTimeout(eventTimer)
       offSession()
       offSessionLog()
       offTurn()
@@ -1584,6 +1594,7 @@ export function App() {
                   )}
                   onDeleted={() => setWatcherName(null)}
                   onDuplicated={(n) => setWatcherName(n)}
+                  onStale={refreshTree}
                 />
               )}
               {workMode === 'watchers' && !openWatcher && (
